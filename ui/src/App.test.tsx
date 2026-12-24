@@ -35,7 +35,7 @@ const rowOf = (name: string) => within(screen.getByText(name).closest("tr")!);
 test("the logs page says there is nothing yet and leads to the hosts", async () => {
   hosts.mockResolvedValue([]);
   render(<App />);
-  expect(screen.getByText("No logs yet")).toBeInTheDocument();
+  expect(screen.getByText("No log viewer yet")).toBeInTheDocument();
   expect(await screen.findByText("jan")).toBeInTheDocument();
   const form = screen.getByRole("button", { name: "Sign out" }).closest("form");
   expect(form).toHaveAttribute("method", "post");
@@ -56,8 +56,15 @@ test("lists hosts with state, agent and containers", async () => {
     host({
       reportedName: "web1.lan",
       containers: [
-        { runtime: "docker", name: "flow", image: "flow:1" },
-        { runtime: "docker", name: "trakk", image: "trakk:1" },
+        {
+          runtime: "docker",
+          name: "flow",
+          image: "flow:1",
+          id: "c1",
+          excluded: false,
+          error: "",
+          lastLog: null,
+        },
       ],
     }),
     host({ name: "db1", state: "stale", error: "socket /x.sock: down" }),
@@ -67,7 +74,7 @@ test("lists hosts with state, agent and containers", async () => {
   expect(await screen.findByText("web1.lan")).toBeInTheDocument();
   expect(rowOf("web1").getByText("reporting")).toBeInTheDocument();
   expect(rowOf("web1").getByText("just now")).toBeInTheDocument();
-  expect(rowOf("web1").getByText("flow, trakk")).toBeInTheDocument();
+  expect(rowOf("web1").getByText("flow")).toBeInTheDocument();
   expect(rowOf("db1").getByText("silent")).toHaveClass("warn-t");
   expect(rowOf("db1").getByText("socket /x.sock: down")).toBeInTheDocument();
   expect(rowOf("new1").getByText("never reported")).toBeInTheDocument();

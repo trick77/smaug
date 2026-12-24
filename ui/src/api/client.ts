@@ -6,7 +6,18 @@ const base = "/api/v1";
 // nobody to name.
 export type Me = { name: string; authDisabled: boolean };
 
-export type Container = { runtime: string; name: string; image: string };
+export type Container = {
+  runtime: string;
+  name: string;
+  image: string;
+  // "" from an agent too old to send it.
+  id: string;
+  excluded: boolean;
+  // Why its log cannot be read, "" when it can.
+  error: string;
+  // When the hub last stored a line of it, null when never.
+  lastLog: string | null;
+};
 
 export type Host = {
   name: string;

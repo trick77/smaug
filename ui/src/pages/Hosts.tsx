@@ -1,6 +1,6 @@
 // Hosts: every enrolled host, whether its agent still reports, and which
-// containers it sees.
-import { getHosts, type Host } from "../api/client";
+// containers it sees, with the state of each one's log.
+import { getHosts, type Container, type Host } from "../api/client";
 import { Cell } from "../components/Cell";
 import { Dot } from "../components/Dot";
 import { Empty, SkeletonRows } from "../components/Empty";
@@ -14,6 +14,26 @@ const states = {
   stale: { tone: "warn", text: "silent", className: "warn-t" },
   never: { tone: undefined, text: "never reported", className: "text-faint" },
 } as const;
+
+function LogStatus({ c }: { c: Container }) {
+  if (c.excluded) return <span className="text-faint">excluded</span>;
+  if (!c.lastLog) return <span>no logs yet</span>;
+  return (
+    <span>
+      last log <RelTime at={c.lastLog} />
+    </span>
+  );
+}
+
+function ContainerRow({ c }: { c: Container }) {
+  return (
+    <li>
+      <span className="clist-name">{c.name}</span>
+      <LogStatus c={c} />
+      {c.error && <span className="l2 warn-t">{c.error}</span>}
+    </li>
+  );
+}
 
 function HostRow({ h }: { h: Host }) {
   const state = states[h.state];
@@ -44,12 +64,14 @@ function HostRow({ h }: { h: Host }) {
       <Cell label="Agent">
         {h.agentVersion ? <span className="ver">{h.agentVersion}</span> : "—"}
       </Cell>
-      <Cell label="Containers">
+      <Cell label="Containers" className="cell-list">
         {h.lastSeen ? h.containers.length : "—"}
         {h.containers.length > 0 && (
-          <span className="l2">
-            {h.containers.map((c) => c.name).join(", ")}
-          </span>
+          <ul className="clist">
+            {h.containers.map((c) => (
+              <ContainerRow key={`${c.runtime}/${c.name}/${c.id}`} c={c} />
+            ))}
+          </ul>
         )}
       </Cell>
     </tr>

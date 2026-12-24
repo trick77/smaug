@@ -1,4 +1,4 @@
-import { ApiError, getHosts, getMe } from "./client";
+import { ApiError, getHosts, getMe, type Host } from "./client";
 
 function stubFetch(status: number, body: string, statusText = "") {
   const fetched = vi.fn(async () => new Response(body, { status, statusText }));
@@ -11,8 +11,27 @@ afterEach(() => {
 });
 
 test("reads the hosts out of their envelope", async () => {
-  const fetched = stubFetch(200, '{"hosts":[{"name":"web1"}]}');
-  expect(await getHosts()).toEqual([{ name: "web1" }]);
+  const web1: Host = {
+    name: "web1",
+    reportedName: "web1.lan",
+    state: "ok",
+    lastSeen: "2026-12-04T12:00:00Z",
+    agentVersion: "0.1.0",
+    containers: [
+      {
+        runtime: "docker",
+        name: "flow",
+        image: "flow:1",
+        id: "c1",
+        excluded: false,
+        error: "",
+        lastLog: "2026-12-04T11:59:00Z",
+      },
+    ],
+    error: "",
+  };
+  const fetched = stubFetch(200, JSON.stringify({ hosts: [web1] }));
+  expect(await getHosts()).toEqual([web1]);
   expect(fetched).toHaveBeenCalledWith("/api/v1/hosts", expect.anything());
 });
 
