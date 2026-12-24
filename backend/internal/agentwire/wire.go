@@ -1,4 +1,4 @@
-// Package agentwire is the JSON document an agent posts to the hub.
+// Package agentwire is the JSON documents an agent and the hub exchange.
 package agentwire
 
 import "time"
@@ -24,7 +24,8 @@ const (
 	MaxErrors     = 16
 )
 
-// Hello says that an agent is alive and which containers it could read logs from. It carries no log lines.
+// Hello says that an agent is alive and which containers it could read logs from. It carries no log lines,
+// those travel in a Batch.
 type Hello struct {
 	Schema       int         `json:"schema"`
 	AgentVersion string      `json:"agent_version"`
@@ -35,7 +36,10 @@ type Hello struct {
 
 // Container is one running container.
 type Container struct {
-	Runtime string `json:"runtime"` // docker | podman
-	Name    string `json:"name"`
-	Image   string `json:"image"`
+	Runtime  string `json:"runtime"` // docker | podman
+	Name     string `json:"name"`
+	Image    string `json:"image"`
+	ID       string `json:"id,omitempty"`       // the runtime's container id
+	Excluded bool   `json:"excluded,omitempty"` // label smaug.exclude=true: its lines are not collected
+	Error    string `json:"error,omitempty"`    // why its log could not be read, "" when it can
 }
