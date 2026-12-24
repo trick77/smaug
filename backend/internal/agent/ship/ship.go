@@ -1,0 +1,191 @@
+// Package ship brings the containers' log lines to the hub: a supervisor per socket keeps a reader on every container,
+// all readers fill one bounded buffer, one sender empties it.
+package ship
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"log/slog"
+	"maps"
+	"math/rand/v2"
+	"net/http"
+	"sync"
+	"time"
+
+	"github.com/trick77/ship/kit/logging"
+
+	"github.com/trick77/smaug/internal/agent/client"
+	"github.com/trick77/smaug/internal/agent/collect"
+	"github.com/trick77/smaug/internal/agentwire"
+)
+
+// flushTimeout bounds the last flush at shutdown; Docker kills a container 10 s after the SIGTERM.
+const flushTimeout = 5 * time.Second
+
+// Hub is what the pipeline needs of a client.Client.
+type Hub interface {
+	PostLogs(ctx context.Context, b agentwire.Batch) (agentwire.BatchResult, error)
+	Cursors(ctx context.Context) (agentwire.Cursors, error)
+}
+
+// Runtime is what the pipeline needs of a collect.Runtime.
+type Runtime interface {
+	List(ctx context.Context) ([]collect.State, error)
+	Logs(ctx context.Context, id string, opt collect.LogOptions, emit func(agentwire.Line) error) error
+	Events(ctx context.Context, emit func(collect.Event)) error
+}
+
+// Options configure a Pipeline.
+type Options struct {
+	Hub      Hub
+	Runtimes []Runtime
+	Backfill time.Duration // how far before the start a container the hub does not know is read
+	Buffer   int           // bytes held while the hub is away
+	Log      *slog.Logger
+}
+
+// Pipeline reads logs and sends them.
+type Pipeline struct {
+	opt    Options
+	buf    *buffer
+	status *status
+}
+
+// New builds a Pipeline; Run starts it.
+func New(opt Options) *Pipeline {
+	return &Pipeline{opt: opt, buf: newBuffer(opt.Buffer), status: &status{errs: map[string]string{}}}
+}
+
+// Status is for the hello: why a container's log cannot be read, by container id, and what else the host's owner
+// should know. It never waits for the hub or a socket.
+func (p *Pipeline) Status() (containerErrors map[string]string, notes []string) {
+	return p.status.get()
+}
+
+// Run ships until ctx ends, then stops the readers and flushes what is buffered for at most flushTimeout. What does
+// not arrive is read again after the next start: the hub's cursors are behind it. To be called once.
+func (p *Pipeline) Run(ctx context.Context) {
+	since := time.Now().Add(-p.opt.Backfill)
+	sendCtx, stopSending := context.WithCancel(context.WithoutCancel(ctx))
+	defer stopSending()
+	drain := make(chan struct{})
+	var sending, reading sync.WaitGroup
+	sending.Go(func() {
+		s := &sender{hub: p.opt.Hub, buf: p.buf, status: p.status, log: p.opt.Log,
+			outage: outage{log: p.opt.Log, broken: "sending logs failed, retrying", repaired: "sending logs works again"}}
+		s.run(sendCtx, drain)
+	})
+	for _, rt := range p.opt.Runtimes {
+		reading.Go(func() { newSupervisor(rt, p, since).run(ctx) })
+	}
+	<-ctx.Done()
+	reading.Wait() // nothing may enter the buffer behind the sender's back
+	defer time.AfterFunc(flushTimeout, stopSending).Stop()
+	close(drain)
+	sending.Wait()
+	if n := p.buf.lines(); n > 0 {
+		p.opt.Log.Info("stopping with unsent lines, the next start reads them again", "lines", n)
+	}
+}
+
+// status is what the hello reports about the pipeline.
+type status struct {
+	mu      sync.Mutex
+	errs    map[string]string // by container id
+	batches int               // refused by the hub
+	lines   int
+	last    string
+}
+
+func (s *status) get() (map[string]string, []string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	errs := maps.Clone(s.errs)
+	if s.batches == 0 {
+		return errs, nil
+	}
+	return errs, []string{fmt.Sprintf("%d batches (%d lines) refused by the hub, last: %s", s.batches, s.lines, s.last)}
+}
+
+func (s *status) refused(lines int, reason string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.batches++
+	s.lines += lines
+	s.last = reason
+}
+
+// fail records a container's error and reports whether it had none.
+func (s *status) fail(id, reason string) (isNew bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, had := s.errs[id]
+	s.errs[id] = reason
+	return !had
+}
+
+// clear drops a container's error and reports whether it had one.
+func (s *status) clear(id string) (had bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, had = s.errs[id]
+	delete(s.errs, id)
+	return had
+}
+
+// outage logs only when something starts and stops failing: the agent's own log is collected too, a line per attempt
+// would feed the pipeline it complains about.
+type outage struct {
+	log              *slog.Logger
+	broken, repaired string
+	failing          bool
+}
+
+func (o *outage) fail(err error) {
+	level := slog.LevelWarn
+	if o.failing {
+		level = slog.LevelDebug
+	}
+	o.failing = true
+	o.log.Log(context.Background(), level, o.broken, logging.Err(err))
+}
+
+func (o *outage) end() {
+	if o.failing {
+		o.failing = false
+		o.log.Info(o.repaired)
+	}
+}
+
+// backoff doubles from first to limit.
+type backoff struct{ first, limit, cur time.Duration }
+
+func (b *backoff) next() time.Duration {
+	b.cur = min(max(2*b.cur, b.first), b.limit)
+	return b.cur
+}
+
+func (b *backoff) reset() { b.cur = 0 }
+
+// The waits after a failed request to the hub.
+const (
+	hubRetryFirst = time.Second
+	hubRetryMax   = time.Minute
+	retryAfterMax = 5 * time.Minute
+)
+
+func newHubBackoff() backoff { return backoff{first: hubRetryFirst, limit: hubRetryMax} }
+
+// after is the wait a failed request to the hub asks for, up to 10 % longer: agents a restarted hub has thrown out
+// together should not come back together.
+func (b *backoff) after(err error) time.Duration {
+	var d time.Duration
+	var se *client.StatusError
+	if errors.As(err, &se) && se.Code == http.StatusServiceUnavailable && se.RetryAfter > 0 {
+		d = min(se.RetryAfter, retryAfterMax)
+	} else {
+		d = b.next()
+	}
+	return d + time.Duration(rand.Float64()*0.1*float64(d)) //nolint:gosec // G404: spreads agents, not a secret
+}

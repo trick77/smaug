@@ -6,8 +6,10 @@ import (
 	"errors"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/trick77/smaug/internal/agentwire"
 )
@@ -58,6 +60,89 @@ func TestPost_statuses(t *testing.T) {
 		if err != nil && strings.Contains(err.Error(), token) {
 			t.Errorf("status %d: error holds the token", c.code)
 		}
+	}
+}
+
+func TestPostLogs(t *testing.T) {
+	batch := agentwire.Batch{Schema: agentwire.LogsSchema, Containers: []agentwire.ContainerLines{{ID: "a", Name: "n",
+		Lines: []agentwire.Line{{TS: time.Date(2026, 1, 2, 3, 4, 5, 6, time.UTC), Stream: "stdout", Text: "<x>"}}}}}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != agentwire.LogsPath ||
+			r.Header.Get("Authorization") != "Bearer "+token || r.Header.Get("User-Agent") != "smaug-agent/1.2.3" ||
+			r.Header.Get("Content-Encoding") != "gzip" || r.Header.Get("Content-Type") != "application/json" {
+			t.Errorf("request %s %s %v", r.Method, r.URL.Path, r.Header)
+		}
+		if got, err := agentwire.DecodeBatch(r.Body); err != nil || !reflect.DeepEqual(got, batch) {
+			t.Errorf("batch %+v, %v", got, err)
+		}
+		_, _ = w.Write([]byte(`{"stored":1,"duplicate":2}`))
+	}))
+	defer srv.Close()
+	res, err := New(srv.URL, token, "1.2.3", nil).PostLogs(t.Context(), batch)
+	if err != nil || res != (agentwire.BatchResult{Stored: 1, Duplicate: 2}) {
+		t.Errorf("PostLogs = %+v, %v", res, err)
+	}
+}
+
+func TestCursors(t *testing.T) {
+	want := agentwire.Cursors{Containers: map[string]agentwire.StreamCursors{
+		"a": {Stdout: agentwire.Cursor{TS: time.Date(2026, 1, 2, 3, 4, 5, 6, time.UTC), N: 7}}}}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != agentwire.CursorsPath ||
+			r.Header.Get("Authorization") != "Bearer "+token || r.ContentLength != 0 {
+			t.Errorf("request %s %s %v", r.Method, r.URL.Path, r.Header)
+		}
+		_ = json.NewEncoder(w).Encode(want)
+	}))
+	defer srv.Close()
+	if got, err := New(srv.URL, token, "v", nil).Cursors(t.Context()); err != nil || !reflect.DeepEqual(got, want) {
+		t.Errorf("Cursors = %+v, %v, want %+v", got, err, want)
+	}
+}
+
+func TestLogs_faults(t *testing.T) {
+	for name, tc := range map[string]struct {
+		code       int
+		retryAfter string
+		body       string
+		want       StatusError // Code 0: another error
+	}{
+		"retry after":     {503, "5", "busy", StatusError{503, "busy", 5 * time.Second}},
+		"no retry after":  {503, "", "busy", StatusError{503, "busy", 0}},
+		"negative":        {503, "-5", "", StatusError{503, "", 0}},
+		"a date":          {503, "Wed, 21 Oct 2026 07:28:00 GMT", "", StatusError{503, "", 0}},
+		"beyond an int64": {503, "99999999999999999999", "", StatusError{503, "", 0}},
+		"echoed token":    {400, "", "no " + token, StatusError{400, "no [token]", 0}},
+		"a proxy's page":  {200, "", "<html>sign in</html>", StatusError{}},
+		"answer cut off":  {200, "", `{"stored":`, StatusError{}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				if tc.retryAfter != "" {
+					w.Header().Set("Retry-After", tc.retryAfter)
+				}
+				w.WriteHeader(tc.code)
+				_, _ = w.Write([]byte(tc.body))
+			}))
+			defer srv.Close()
+			c := New(srv.URL, token, "v", nil)
+			_, postErr := c.PostLogs(t.Context(), agentwire.Batch{})
+			_, cursorsErr := c.Cursors(t.Context())
+			for _, err := range []error{postErr, cursorsErr} {
+				var se *StatusError
+				if err == nil || errors.As(err, &se) != (tc.want.Code != 0) || se != nil && *se != tc.want {
+					t.Errorf("err = %v (%+v), want %+v", err, se, tc.want)
+				}
+			}
+		})
+	}
+}
+
+// Logs may take longer than a hello, whose client must not wait that long.
+func TestNew_timeouts(t *testing.T) {
+	c := New("http://hub", token, "v", nil)
+	if c.hello.Timeout != 30*time.Second || c.logs.Timeout != 60*time.Second {
+		t.Errorf("timeouts %s and %s", c.hello.Timeout, c.logs.Timeout)
 	}
 }
 
