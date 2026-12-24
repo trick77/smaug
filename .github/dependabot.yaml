@@ -1,0 +1,154 @@
+version: 2
+updates:
+  - package-ecosystem: gomod
+    directory: /backend
+    commit-message: { prefix: deps }   # Go style: "deps: bump …"
+    schedule:
+      interval: weekly
+      day: tuesday
+      time: "08:00"
+      timezone: Europe/Zurich
+    cooldown:
+      default-days: 7
+      # kit and toolkit are ours and tag several times a week: with the
+      # cooldown a consumer trailed them by up to two weeks. No wait for them.
+      exclude:
+        - "github.com/trick77/ship/kit*"
+        - "github.com/trick77/toolkit*"
+    open-pull-requests-limit: 5
+    # `// indirect` too: by default Dependabot bumps only direct requirements,
+    # and an indirect one stays at whatever floor a dependency set (a
+    # vulnerable go-jose behind go-oidc reached the images that way).
+    allow:
+      - dependency-type: all
+    groups:
+      # kit and toolkit are ours and v0.x: a minor may break. One PR for both,
+      # never inside the catch-all (first matching group wins).
+      own:
+        patterns:
+          - "github.com/trick77/ship/kit"
+          - "github.com/trick77/ship/kit/*"
+          - "github.com/trick77/toolkit"
+          - "github.com/trick77/toolkit/*"
+      gomod-non-major:
+        patterns:
+          - "*"
+        update-types:
+          - patch
+          - minor
+      gomod-major:
+        patterns:
+          - "*"
+        update-types:
+          - major
+
+  - package-ecosystem: npm
+    directory: /ui
+    commit-message: { prefix: deps }   # Go style: "deps: bump …"
+    schedule:
+      interval: weekly
+      day: tuesday
+      time: "08:00"
+      timezone: Europe/Zurich
+    cooldown:
+      default-days: 7
+    open-pull-requests-limit: 5
+    groups:
+      # No group per tool: every npm PR rewrites package-lock.json, so the
+      # first to land leaves the others waiting for a rebase. Packages that
+      # pin each other (vite, vitest, @vitest/coverage-v8, @tailwindcss/vite
+      # and tailwindcss) fail npm ci when bumped alone: no group for one.
+      # A major needing a plugin's minor is red until npm-non-major landed;
+      # one nothing supports yet blocks the other majors: ship.yaml
+      # dependabot.ignore until then.
+      npm-non-major:
+        patterns:
+          - "*"
+        update-types:
+          - patch
+          - minor
+      npm-major:
+        patterns:
+          - "*"
+        update-types:
+          - major
+    ignore:
+      # typescript-eslint's peer dependency takes typescript <6.1.0: any newer
+      # one, minor included, fails npm ci on ERESOLVE. Lift this (and
+      # conform's typescriptCap) once typescript-eslint supports newer TS.
+      - dependency-name: "typescript"
+        versions: [">=6.1.0"]
+
+  # Base images in the Containerfile.
+  - package-ecosystem: docker
+    directory: /backend
+    commit-message: { prefix: deps }   # Go style: "deps: bump …"
+    schedule:
+      interval: weekly
+      day: tuesday
+      time: "08:00"
+      timezone: Europe/Zurich
+    cooldown:
+      default-days: 7
+    open-pull-requests-limit: 5
+    groups:
+      docker-non-major:
+        patterns:
+          - "*"
+        update-types:
+          - patch
+          - minor
+      docker-major:
+        patterns:
+          - "*"
+        update-types:
+          - major
+
+  # Images the compose files pin by tag.
+  - package-ecosystem: docker-compose
+    directory: /
+    commit-message: { prefix: deps }   # Go style: "deps: bump …"
+    schedule:
+      interval: weekly
+      day: tuesday
+      time: "08:00"
+      timezone: Europe/Zurich
+    cooldown:
+      default-days: 7
+    open-pull-requests-limit: 5
+    groups:
+      compose-non-major:
+        patterns:
+          - "*"
+        update-types:
+          - patch
+          - minor
+      compose-major:
+        patterns:
+          - "*"
+        update-types:
+          - major
+
+  - package-ecosystem: github-actions
+    directory: /
+    commit-message: { prefix: deps }   # Go style: "deps: bump …"
+    schedule:
+      interval: weekly
+      day: tuesday
+      time: "08:00"
+      timezone: Europe/Zurich
+    cooldown:
+      default-days: 7
+    open-pull-requests-limit: 5
+    groups:
+      actions-non-major:
+        patterns:
+          - "*"
+        update-types:
+          - patch
+          - minor
+      actions-major:
+        patterns:
+          - "*"
+        update-types:
+          - major

@@ -1,0 +1,87 @@
+# Local stack built from this checkout: no Traefik, no sign-in, reachable from this machine only.
+#
+#   docker compose -f compose.dev.yaml up --build        then open http://localhost:8140
+#
+# Port 8140, not 8080: another app often holds that one, and OrbStack publishes a taken port without an error.
+#
+# With the agent, which reads this machine's Docker socket:
+#
+#   docker compose -f compose.dev.yaml exec smaug /smaug host add dev      prints a token, put it into .env as AGENT_TOKEN
+#   docker compose -f compose.dev.yaml --profile agent up --build
+#
+# `make dev` runs the hub and the UI outside containers with hot reload and takes only VictoriaLogs from here.
+name: smaug-dev
+
+services:
+  smaug:
+    build:
+      context: .
+      dockerfile: backend/Containerfile
+    user: "65532:65532"
+    read_only: true
+    tmpfs:
+      - /tmp:size=64m,mode=1777
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      BACKEND_AUTH_DISABLED: "true"
+      BACKEND_LOGDB_URL: http://victorialogs:9428
+      BACKEND_LOG_LEVEL: ${BACKEND_LOG_LEVEL:-debug}
+    volumes:
+      - ./data/compose-dev/hub:/data
+    healthcheck:
+      test: ["CMD", "/smaug", "healthcheck"]
+      interval: 5s
+      timeout: 5s
+      retries: 6
+    # Loopback only: there is no sign-in.
+    ports:
+      - "127.0.0.1:8140:8080"
+    depends_on:
+      - victorialogs
+
+  victorialogs:
+    image: docker.io/victoriametrics/victoria-logs:v1.56.0
+    user: "65532:65532"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    command:
+      - -storageDataPath=/data
+      - -retentionPeriod=30d
+    volumes:
+      - ./data/compose-dev/victorialogs:/data
+    healthcheck:
+      test: ["CMD", "/victoria-logs-prod", "-healthcheck"]
+      interval: 5s
+      timeout: 5s
+      retries: 6
+    # Loopback only: it has no authentication. For `make dev` and its own query UI, /select/vmui.
+    ports:
+      - "127.0.0.1:9428:9428"
+
+  smaug-agent:
+    profiles: [agent]
+    build:
+      context: .
+      dockerfile: backend/Containerfile
+      target: smaug-agent
+    # Reported to the hub; without it the container id.
+    hostname: dev
+    user: "65532:65532"
+    # Docker Desktop and OrbStack hand the socket into containers as root:root.
+    group_add: ["0"]
+    read_only: true
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      AGENT_HUB_URL: http://smaug:8080
+      # Empty without the profile; the agent refuses to start without it.
+      AGENT_TOKEN: ${AGENT_TOKEN:-}
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+    depends_on:
+      - smaug

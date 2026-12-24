@@ -1,0 +1,31 @@
+# Tool caches a run from the repository root leaves behind.
+/node_modules/
+/coverage/
+
+# Local builds (make build, make dev)
+/bin/
+
+# Local data, config and secrets.
+/data/
+/conf/
+.env
+.env.*
+!.env.example
+
+# macOS, editors
+.DS_Store
+.vscode/
+.idea/
+
+# Local agent tooling (machine-specific)
+.claude/
+
+# ship:begin (owned by ship init; the repo's own lines go above the begin marker)
+# What the gate and the UI build write into the tree.
+coverage/ui/
+ui/node_modules/
+ui/*.tsbuildinfo
+# The UI build the Go binary embeds; .gitkeep stays tracked so go:embed's dir exists in a fresh clone.
+backend/web/dist/*
+!backend/web/dist/.gitkeep
+# ship:end

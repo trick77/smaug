@@ -1,0 +1,16 @@
+go:
+  dir: backend
+  # SQLite is Go generated from wasm: -race instruments each of its memory accesses and slows every store test down.
+  # -race=false drops the compiler's checkptr with it, -d=checkptr keeps that. A pattern that matches no package is
+  # silent: a go-sqlite3 bump that moves the generated module needs the path here.
+  testflags: ["-gcflags=github.com/ncruces/go-sqlite3-wasm/...=-race=false -d=checkptr"]
+ui:
+  embed: backend/web/dist
+steps:
+  # Hub and agent share one go.mod: nothing in the compiler keeps hub code out of the agent binary.
+  - { name: agent imports, run: ./scripts/agent-imports.sh }
+images:
+  - { containerfile: backend/Containerfile }
+  # The agent, same version as the hub it talks to; ship's default containerfile is the root one.
+  - { suffix: -agent, target: smaug-agent, containerfile: backend/Containerfile }
+visibility: public

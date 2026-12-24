@@ -1,0 +1,54 @@
+# syntax=docker/dockerfile:1
+# Build from the repository root: docker build -f backend/Containerfile .
+# Two images from one file. The hub is the LAST stage, so a build without
+# --target produces it; the agent is built with --target smaug-agent.
+
+# --- Hub: build the SPA ---
+FROM node:26-alpine AS node
+WORKDIR /app
+COPY ui/package.json ui/package-lock.json ./ui/
+RUN npm --prefix ui ci
+COPY ui/ ./ui/
+# ui/vite.config.ts builds straight to ../backend/web/dist: /app/backend/web/dist
+# here.
+RUN npm --prefix ui run build
+
+# --- Go sources, shared by both binaries (pure Go, no cgo) ---
+FROM golang:1.27-alpine AS gosrc
+WORKDIR /app/backend
+COPY backend/go.mod backend/go.sum ./
+RUN go mod download
+COPY backend/ ./
+
+# --- Agent: build the binary (no UI stage: nothing to embed) ---
+FROM gosrc AS agent-build
+# Declared after the module download: it changes on every release.
+ARG VERSION=dev
+RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -X github.com/trick77/ship/kit/version.Version=${VERSION}" -o /out/smaug-agent ./cmd/smaug-agent
+
+# --- Agent: runtime ---
+# No EXPOSE: the agent only calls out and listens on nothing.
+FROM gcr.io/distroless/static-debian13:nonroot AS smaug-agent
+COPY --from=agent-build /out/smaug-agent /smaug-agent
+# distroless nonroot's own uid, never 1000 (the host's first user).
+USER 65532:65532
+ENTRYPOINT ["/smaug-agent"]
+
+# --- Hub: build the binary with the embedded SPA ---
+FROM gosrc AS build
+# The context leaves the host's web/dist out (.dockerignore): //go:embed all:dist
+# bakes this stage's build into the binary.
+COPY --from=node /app/backend/web/dist ./web/dist
+# ship release passes the release version; declared late so a new version
+# rebuilds only the link step.
+ARG VERSION=dev
+RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -X github.com/trick77/ship/kit/version.Version=${VERSION}" -o /out/smaug ./cmd/smaug
+
+# --- Hub: minimal runtime ---
+FROM gcr.io/distroless/static-debian13:nonroot
+COPY --from=build /out/smaug /smaug
+# distroless nonroot's own uid, never 1000 (the host's first user).
+USER 65532:65532
+ENV BACKEND_DATA_DIR=/data BACKEND_ADDR=:8080
+EXPOSE 8080
+ENTRYPOINT ["/smaug"]

@@ -1,0 +1,26 @@
+# Smaug agent, one per Docker host. In a directory of its own on that host:
+#
+#   1. on the hub: docker compose exec smaug /smaug host add <name>     prints the token
+#   2. cp .env.example .env && chmod 600 .env                           then fill it in
+#   3. docker compose up -d
+#
+# Access to the Docker socket is root-equivalent, and a read-only bind does not make the API read-only (it only stops
+# replacing the socket file). Hence a read-only, capability-less container that listens on nothing: no ports, no
+# healthcheck.
+services:
+  smaug-agent:
+    image: ghcr.io/trick77/smaug-agent:latest
+    restart: unless-stopped
+    # distroless nonroot; the socket is root:docker 0660, so it needs the host's docker gid.
+    user: "65532:65532"
+    group_add:
+      - "${DOCKER_GID:?set DOCKER_GID in .env, see .env.example}"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    env_file: .env
+    volumes:
+      - /var/run/docker.sock:/var/run/docker.sock:ro
+      # The host's name; inside the container the hostname is the container id.
+      - /etc/hostname:/host/etc/hostname:ro

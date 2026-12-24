@@ -1,0 +1,86 @@
+# Production: the released image behind an existing Traefik (entrypoint websecure, external network `traefik`).
+# Start, in this directory:
+#
+#   1. cp .env.example .env                              (then fill it in, every line is explained there)
+#   2. mkdir -p data/hub data/victorialogs && sudo chown -R 65532:65532 data
+#   3. docker compose pull && docker compose up -d --remove-orphans
+#   4. docker compose exec smaug /smaug host add <name>  (prints the token for that host's agent, see deploy/agent)
+#
+# No port is published: Traefik reaches the hub on the shared `traefik` network, VictoriaLogs has no way in from
+# outside. The host comes from .env only: without PUBLIC_FQDN every compose command refuses to run.
+services:
+  smaug:
+    image: ghcr.io/trick77/smaug:latest
+    restart: unless-stopped
+    # Not service_healthy: the hub runs without the log store and says so on /readyz.
+    depends_on:
+      - victorialogs
+    # distroless nonroot's own uid, never 1000 (the host's first user). Host ./data must belong to it.
+    user: "65532:65532"
+    read_only: true
+    # read_only leaves no writable /tmp: SQLite puts its temp files there and fails without it.
+    tmpfs:
+      - /tmp:size=64m,mode=1777
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    env_file: .env
+    environment:
+      # Derived from the one hostname in PUBLIC_FQDN; a BACKEND_PUBLIC_URL line in .env is ignored. The OIDC redirect
+      # URI follows from it: https://${PUBLIC_FQDN}/auth/callback
+      BACKEND_PUBLIC_URL: https://${PUBLIC_FQDN}
+      BACKEND_LOGDB_URL: http://victorialogs:9428
+    volumes:
+      - ./data/hub:/data
+    healthcheck:
+      # Exec form: distroless has no shell.
+      test: ["CMD", "/smaug", "healthcheck"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+    expose:
+      - "8080"
+    networks:
+      - traefik
+      - logs
+    labels:
+      traefik.enable: "true"
+      traefik.docker.network: traefik
+      traefik.http.services.smaug.loadbalancer.server.port: "8080"
+      traefik.http.routers.smaug.rule: Host(`${PUBLIC_FQDN:?set PUBLIC_FQDN in .env, the hostname Traefik routes Smaug on}`)
+      traefik.http.routers.smaug.entrypoints: websecure
+      # No certresolver: the server's Traefik picks the certificate and redirects `web` to `websecure` for every host.
+      traefik.http.routers.smaug.tls: "true"
+      ship.deploy: "true"
+
+  # The log lines. It has no authentication: only the hub may reach it, hence the internal network and no `ports:`.
+  victorialogs:
+    image: docker.io/victoriametrics/victoria-logs:v1.56.0
+    restart: unless-stopped
+    user: "65532:65532"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt:
+      - no-new-privileges:true
+    command:
+      - -storageDataPath=/data
+      # Whichever comes first. Without the flag VictoriaLogs keeps 7 days.
+      - -retentionPeriod=${LOGS_RETENTION:-90d}
+      - -retention.maxDiskSpaceUsageBytes=${LOGS_MAX_DISK:-20GiB}
+    volumes:
+      - ./data/victorialogs:/data
+    healthcheck:
+      test: ["CMD", "/victoria-logs-prod", "-healthcheck"]
+      interval: 30s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+    networks:
+      - logs
+
+networks:
+  traefik:
+    external: true
+  logs:
+    internal: true
