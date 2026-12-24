@@ -44,8 +44,12 @@ func main() {
 		}
 		return
 	}
+	opts := logging.Options{Format: logging.ECS, Service: "smaug", LevelVar: "BACKEND_LOG_LEVEL"}
+	// At the default level first, so the line about a bad level is ECS too.
+	_, _ = logging.Setup(opts)
 	// A bad BACKEND_LOG_LEVEL fails boot instead of logging at info.
-	log, err := logging.Setup(logging.Options{Level: os.Getenv("BACKEND_LOG_LEVEL"), LevelVar: "BACKEND_LOG_LEVEL"})
+	opts.Level = os.Getenv("BACKEND_LOG_LEVEL")
+	log, err := logging.Setup(opts)
 	if err != nil {
 		slog.Error("fatal", logging.Err(err))
 		os.Exit(1)
@@ -54,6 +58,7 @@ func main() {
 		log.Error("fatal", logging.Err(err))
 		os.Exit(1)
 	}
+	log.Info("stopped")
 }
 
 // openStore opens the hub's own database in the data directory.
@@ -105,25 +110,26 @@ func discoverOIDC(ctx context.Context, cfg config.Config) (*kitauth.OIDC, error)
 // start must not take Smaug down with it: the admin token signs in while discovery retries in the background, and the
 // Sign-in button appears once it succeeds. The retries stop with ctx; wg waits for them.
 func browserSignIn(ctx context.Context, cfg config.Config, log *slog.Logger, wg *sync.WaitGroup) *atomic.Pointer[kitauth.OIDC] {
+	log = log.With("area", "login")
 	svc := new(atomic.Pointer[kitauth.OIDC])
 	if cfg.AuthDisabled {
 		log.Warn("sign-in is off (BACKEND_AUTH_DISABLED): everyone who reaches this address is admin")
 		return svc
 	}
 	if !cfg.OIDC.Enabled() {
-		log.Info("browser sign-in: admin token only")
+		log.Info("browser sign-in with the admin token only")
 		return svc
 	}
 	ready := func(s *kitauth.OIDC) {
 		svc.Store(s)
-		log.Info("browser sign-in: OIDC", "issuer", cfg.OIDC.Issuer, "redirect", cfg.RedirectURL())
+		log.Info("browser sign-in with OIDC", "issuer", cfg.OIDC.Issuer, "redirect", cfg.RedirectURL())
 	}
 	s, err := discoverOIDC(ctx, cfg)
 	if err == nil {
 		ready(s)
 		return svc
 	}
-	log.Warn("browser sign-in: OIDC discovery failed, admin token only until it succeeds", "issuer", cfg.OIDC.Issuer,
+	log.Warn("OIDC discovery failed, admin token only until it succeeds", "issuer", cfg.OIDC.Issuer,
 		logging.Err(err))
 	wg.Go(func() {
 		for delay := oidcRetryFirst; run.Sleep(ctx, delay); {
@@ -136,7 +142,7 @@ func browserSignIn(ctx context.Context, cfg config.Config, log *slog.Logger, wg 
 				return
 			}
 			delay = min(delay*2, oidcRetryMax)
-			log.Warn("browser sign-in: OIDC discovery failed again", "issuer", cfg.OIDC.Issuer, "retry_in", delay,
+			log.Warn("OIDC discovery failed again", "issuer", cfg.OIDC.Issuer, "retry_in", delay,
 				logging.Err(err))
 		}
 	})
@@ -144,7 +150,7 @@ func browserSignIn(ctx context.Context, cfg config.Config, log *slog.Logger, wg 
 }
 
 func serve(log *slog.Logger) error {
-	log.Info("starting smaug hub", "version", version.String())
+	log.Info("starting", "version", version.String())
 	cfg, err := config.Load(os.Getenv)
 	if err != nil {
 		return err
@@ -177,6 +183,6 @@ func serve(log *slog.Logger) error {
 	srv := httpx.NewServer(cfg.Addr, httpapi.New(httpapi.Deps{Log: log, Dist: web.Dist(), Store: st,
 		PingLogDB: logs.Ping, AdminToken: cfg.AdminToken, AuthDisabled: cfg.AuthDisabled, TrustedHops: hops,
 		OIDC: browserSignIn(ctx, cfg, log, &background)}))
-	log.Info("listening", "addr", cfg.Addr)
+	log.Info("started", "addr", cfg.Addr)
 	return httpx.Serve(ctx, srv, shutdownTimeout)
 }

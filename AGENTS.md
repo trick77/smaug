@@ -11,7 +11,8 @@ Collects the app logs of self-hosted services (netra, ipverse-core, trakk, flow,
 
 ## State
 
-- Scaffold: agents send a hello (version, hostname, running containers), no log lines yet. The common log format is not decided; settle it before building ingest.
+- Scaffold: agents send a hello (version, hostname, running containers), no log lines yet.
+- Common log format: ECS Logging as `kit/logging`'s `ECS` writes it (kit's `ecs.go` holds the field names), app fields under `labels`; other containers' lines stay raw.
 - ipverse-core runs as `docker compose run --rm`: such a container's logs are gone when it ends, so the agent must follow containers live, never collect afterwards.
 
 ## Rules

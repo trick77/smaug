@@ -18,8 +18,12 @@ import (
 )
 
 func main() {
+	opts := logging.Options{Format: logging.ECS, Service: "smaug-agent", LevelVar: "AGENT_LOG_LEVEL"}
+	// At the default level first, so the line about a bad level is ECS too.
+	_, _ = logging.Setup(opts)
 	// A bad AGENT_LOG_LEVEL fails boot instead of logging at info.
-	log, err := logging.Setup(logging.Options{Level: os.Getenv("AGENT_LOG_LEVEL"), LevelVar: "AGENT_LOG_LEVEL"})
+	opts.Level = os.Getenv("AGENT_LOG_LEVEL")
+	log, err := logging.Setup(opts)
 	if err != nil {
 		slog.Error("fatal", logging.Err(err))
 		os.Exit(1)
@@ -35,9 +39,10 @@ func main() {
 	}
 	ctx, stop := run.Context(context.Background())
 	defer stop()
-	log.Info("starting smaug-agent", "version", version.String(), "hub", cfg.HubURL, "sockets", cfg.Sockets)
+	log.Info("started", "version", version.String(), "url", cfg.HubURL, "sockets", cfg.Sockets)
 	hub := client.New(cfg.HubURL, cfg.Token, version.String(), nil)
 	agent.Run(ctx, hub.Post, func(ctx context.Context) agentwire.Hello {
 		return agent.Collect(ctx, cfg, runtimes, version.String())
 	}, log)
+	log.Info("stopped")
 }

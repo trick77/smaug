@@ -222,7 +222,7 @@ func TestLoggedClientAddress(t *testing.T) {
 		fx := newFixture(t, func(d *Deps) { d.Log, d.TrustedHops = log, hops })
 		fx.form("/login", url.Values{"token": {"wrong"}}, "X-Forwarded-For", "198.51.100.1, 203.0.113.7")
 		slog.SetDefault(old)
-		if out := logs.String(); !strings.Contains(out, "remote="+want) || !strings.Contains(out, "ip="+want) {
+		if out := logs.String(); strings.Count(out, " ip="+want+" ")+strings.Count(out, " ip="+want+"\n") != 2 {
 			t.Errorf("%d hops: want %s in both lines:\n%s", hops, want, out)
 		}
 	}

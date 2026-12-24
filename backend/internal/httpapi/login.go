@@ -12,6 +12,7 @@ import (
 
 	kitauth "github.com/trick77/ship/kit/auth"
 	"github.com/trick77/ship/kit/httpx"
+	"github.com/trick77/ship/kit/logging"
 	kitsecret "github.com/trick77/ship/kit/secret"
 
 	"github.com/trick77/smaug/internal/config"
@@ -94,11 +95,11 @@ func (h *loginHandler) oidcCallback(w http.ResponseWriter, r *http.Request) {
 		err = h.sessions.Issue(w, claims)
 	}
 	if err != nil {
-		slog.Warn("login: oidc callback", "err", err)
+		slog.WarnContext(r.Context(), "OIDC sign-in failed", "area", "login", logging.Err(err))
 		h.fail(w, r, http.StatusUnauthorized, "Sign-in did not complete.", false)
 		return
 	}
-	slog.Info("login: oidc sign-in", "user", claims.Username(), "subject", claims.Subject)
+	slog.InfoContext(r.Context(), "OIDC sign-in", "area", "login", "user", claims.Username(), "subject", claims.Subject)
 	http.Redirect(w, r, takeNext(w, r), http.StatusSeeOther) //nolint:gosec // G710: takeNext returns only safeNext-checked local paths
 }
 
@@ -124,9 +125,9 @@ func (h *loginHandler) submit(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, r, http.StatusBadRequest, "Could not read the form.", true)
 		return
 	}
-	remote := httpx.ClientIP(r, h.trustedHops)
+	ip := httpx.ClientIP(r, h.trustedHops)
 	if !kitsecret.Match(r.PostFormValue("token"), h.adminToken) {
-		slog.Warn("login: wrong admin token", "remote", remote)
+		slog.WarnContext(r.Context(), "wrong admin token", "area", "login", "ip", ip)
 		h.fail(w, r, http.StatusUnauthorized, "That is not the admin token.", true)
 		return
 	}
@@ -135,7 +136,7 @@ func (h *loginHandler) submit(w http.ResponseWriter, r *http.Request) {
 		httpx.ServerError(w, r, fmt.Errorf("login: issue session: %w", err), "could not sign in")
 		return
 	}
-	slog.Info("login: admin token sign-in", "remote", remote)
+	slog.InfoContext(r.Context(), "admin token sign-in", "area", "login", "ip", ip)
 	http.Redirect(w, r, takeNext(w, r), http.StatusSeeOther) //nolint:gosec // G710: takeNext returns only safeNext-checked local paths
 }
 
@@ -163,6 +164,6 @@ func (h *loginHandler) render(w http.ResponseWriter, r *http.Request, status int
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(status)
 	if _, err := buf.WriteTo(w); err != nil {
-		slog.ErrorContext(r.Context(), "login: write response", "err", err)
+		slog.ErrorContext(r.Context(), "write response failed", "area", "login", logging.Err(err))
 	}
 }

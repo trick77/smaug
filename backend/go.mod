@@ -4,7 +4,7 @@ go 1.27.4
 
 require (
 	github.com/ncruces/go-sqlite3 v0.39.0
-	github.com/trick77/ship/kit v0.26.1
+	github.com/trick77/ship/kit v0.26.2
 	github.com/trick77/ship/kit/auth v0.4.8
 )
 
