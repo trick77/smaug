@@ -1,0 +1,240 @@
+package httpapi
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"path/filepath"
+	"strings"
+	"testing"
+	"testing/fstest"
+	"time"
+
+	"github.com/trick77/ship/kit/version"
+
+	"github.com/trick77/smaug/internal/enroll"
+	"github.com/trick77/smaug/internal/store"
+)
+
+const (
+	adminToken = "0123456789abcdef0123456789abcdef"
+	hostToken  = "agt_web1"
+)
+
+// fixture is the hub's handler over a real database with one enrolled host, web1.
+type fixture struct {
+	h     http.Handler
+	store *store.Store
+	now   time.Time
+	// logDB is what the log store's health check answers.
+	logDB error
+}
+
+func newFixture(t *testing.T, change ...func(*Deps)) *fixture {
+	t.Helper()
+	st, err := store.Open(t.Context(), filepath.Join(t.TempDir(), "app.db"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	fx := &fixture{store: st, now: time.Date(2026, 12, 24, 10, 0, 0, 0, time.UTC)}
+	if err := st.AddHost(t.Context(), "web1", enroll.Hash(hostToken), fx.now); err != nil {
+		t.Fatal(err)
+	}
+	d := Deps{Log: slog.New(slog.NewTextHandler(io.Discard, nil)), Store: st, AdminToken: adminToken,
+		Dist:      fstest.MapFS{"index.html": {Data: []byte("<!doctype html><title>Smaug</title>")}},
+		PingLogDB: func(context.Context) error { return fx.logDB },
+		Now:       func() time.Time { return fx.now }}
+	for _, c := range change {
+		c(&d)
+	}
+	fx.h = New(d)
+	return fx
+}
+
+// do sends a request as a caller on this host would (kit's probes answer only loopback peers). headers are name,
+// value pairs.
+func (fx *fixture) do(method, path, body string, headers ...string) *httptest.ResponseRecorder {
+	req := httptest.NewRequest(method, path, strings.NewReader(body))
+	req.RemoteAddr = "127.0.0.1:40000"
+	for i := 0; i+1 < len(headers); i += 2 {
+		req.Header.Add(headers[i], headers[i+1])
+	}
+	rec := httptest.NewRecorder()
+	fx.h.ServeHTTP(rec, req)
+	return rec
+}
+
+// admin reads path with the admin token and decodes the answer into v.
+func (fx *fixture) admin(t *testing.T, path string, v any) {
+	t.Helper()
+	rec := fx.do(http.MethodGet, path, "", "Authorization", "Bearer "+adminToken)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET %s = %d %s", path, rec.Code, rec.Body)
+	}
+	if err := json.Unmarshal(rec.Body.Bytes(), v); err != nil {
+		t.Fatalf("GET %s: %v", path, err)
+	}
+}
+
+func (fx *fixture) form(path string, values url.Values, headers ...string) *httptest.ResponseRecorder {
+	return fx.do(http.MethodPost, path, values.Encode(),
+		append(headers, "Content-Type", "application/x-www-form-urlencoded")...)
+}
+
+// cookie is the response's cookie called name, nil without one.
+func cookie(rec *httptest.ResponseRecorder, name string) *http.Cookie {
+	for _, c := range rec.Result().Cookies() {
+		if c.Name == name {
+			return c
+		}
+	}
+	return nil
+}
+
+func TestVersionAndMe(t *testing.T) {
+	fx := newFixture(t)
+	var v map[string]string
+	if fx.admin(t, "/api/v1/version", &v); v["version"] != version.String() {
+		t.Errorf("version = %v", v)
+	}
+	var me meResponse
+	if fx.admin(t, "/api/v1/me", &me); me != (meResponse{Name: "admin token"}) {
+		t.Errorf("Bearer: me = %+v", me)
+	}
+	rec := fx.do(http.MethodGet, "/api/v1/me", "", "Cookie", NewSessionCookieForTest(adminToken, "jan").String())
+	if !strings.Contains(rec.Body.String(), `"name":"jan"`) {
+		t.Errorf("session: me = %d %s", rec.Code, rec.Body)
+	}
+}
+
+// The log store down makes the hub not ready, never dead: a restart would not bring it back.
+func TestProbes(t *testing.T) {
+	fx := newFixture(t)
+	if rec := fx.do(http.MethodGet, "/readyz", ""); rec.Code != http.StatusOK {
+		t.Errorf("/readyz = %d %s", rec.Code, rec.Body)
+	}
+	fx.logDB = errors.New("down")
+	if rec := fx.do(http.MethodGet, "/readyz", ""); rec.Code != http.StatusServiceUnavailable {
+		t.Errorf("/readyz without the log store = %d, want 503", rec.Code)
+	}
+	if rec := fx.do(http.MethodGet, "/healthz", ""); rec.Code != http.StatusOK {
+		t.Errorf("/healthz without the log store = %d, want 200", rec.Code)
+	}
+}
+
+func TestSignedOut(t *testing.T) {
+	fx := newFixture(t)
+	rec := fx.do(http.MethodGet, "/hosts", "")
+	if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/login" {
+		t.Errorf("a page = %d %q, want 303 /login", rec.Code, rec.Header().Get("Location"))
+	}
+	if rec.Header().Get("Content-Security-Policy") == "" || rec.Header().Get("X-Request-Id") == "" {
+		t.Errorf("headers = %v: security headers or access log not wired", rec.Header())
+	}
+	for _, path := range []string{"/api/v1/version", "/api/v1/me", "/api/v1/hosts", "/api/v1/nope"} {
+		if rec := fx.do(http.MethodGet, path, ""); rec.Code != http.StatusUnauthorized {
+			t.Errorf("%s = %d, want 401", path, rec.Code)
+		}
+	}
+	// The CSP blocks inline scripts: the sign-in page must work without one.
+	if rec := fx.do(http.MethodGet, "/login", ""); rec.Code != http.StatusOK || strings.Contains(rec.Body.String(), "<script") {
+		t.Errorf("/login = %d, or it has a script", rec.Code)
+	}
+}
+
+func TestAuthDisabled(t *testing.T) {
+	fx := newFixture(t, func(d *Deps) { d.AdminToken, d.AuthDisabled = "", true })
+	for path, want := range map[string]string{"/": "<title>Smaug", "/hosts": "<title>Smaug",
+		"/api/v1/hosts": `"web1"`, "/api/v1/me": `"authDisabled":true`} {
+		if rec := fx.do(http.MethodGet, path, ""); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), want) {
+			t.Errorf("%s = %d %s, want %s", path, rec.Code, rec.Body, want)
+		}
+	}
+	// The agents' own token still counts.
+	if rec := fx.do(http.MethodPost, "/api/agent/v1/hello", "{}"); rec.Code != http.StatusUnauthorized {
+		t.Errorf("hello without a token = %d, want 401", rec.Code)
+	}
+}
+
+func TestLogin(t *testing.T) {
+	fx := newFixture(t)
+	rec := fx.form("/login", url.Values{"token": {"hunter2"}})
+	if rec.Code != http.StatusUnauthorized || strings.Contains(rec.Body.String(), "hunter2") ||
+		cookie(rec, "app_session") != nil {
+		t.Errorf("wrong token = %d, echoed or signed in", rec.Code)
+	}
+	if rec := fx.form("/login", url.Values{"token": {strings.Repeat("x", maxLoginBodyBytes)}}); rec.Code != http.StatusRequestEntityTooLarge {
+		t.Errorf("huge form = %d, want 413", rec.Code)
+	}
+	rec = fx.form("/login", url.Values{"token": {adminToken}})
+	session := cookie(rec, "app_session")
+	if rec.Code != http.StatusSeeOther || rec.Header().Get("Location") != "/" || session == nil {
+		t.Fatalf("login = %d %q, session %v", rec.Code, rec.Header().Get("Location"), session)
+	}
+	if rec := fx.do(http.MethodGet, "/", "", "Cookie", session.String()); rec.Code != http.StatusOK {
+		t.Errorf("/ with the session = %d", rec.Code)
+	}
+	if rec := fx.do(http.MethodGet, "/login", "", "Cookie", session.String()); rec.Code != http.StatusSeeOther {
+		t.Errorf("/login with the session = %d, want 303", rec.Code)
+	}
+	rec = fx.form("/logout", nil, "Cookie", session.String())
+	if c := cookie(rec, "app_session"); rec.Header().Get("Location") != "/login" || c == nil || c.MaxAge >= 0 {
+		t.Errorf("logout = %d, cookie %v", rec.Code, c)
+	}
+}
+
+// A page opened signed out comes back after sign-in; the sign-in page's own sub-requests leave it alone, and a forged
+// cookie cannot send the browser off the host.
+func TestLogin_returnPath(t *testing.T) {
+	fx := newFixture(t)
+	next := cookie(fx.do(http.MethodGet, "/hosts?q=1", "", "Sec-Fetch-Mode", "navigate"), "app_next")
+	if next == nil {
+		t.Fatal("no app_next cookie")
+	}
+	if c := cookie(fx.do(http.MethodGet, "/favicon.ico", "", "Sec-Fetch-Mode", "no-cors"), "app_next"); c != nil {
+		t.Errorf("/favicon.ico set app_next = %q", c.Value)
+	}
+	rec := fx.form("/login", url.Values{"token": {adminToken}}, "Cookie", next.String())
+	if c := cookie(rec, "app_next"); rec.Header().Get("Location") != "/hosts?q=1" || c == nil || c.MaxAge >= 0 {
+		t.Errorf("Location = %q, app_next = %v", rec.Header().Get("Location"), c)
+	}
+	rec = fx.form("/login", url.Values{"token": {adminToken}}, "Cookie", "app_next="+url.QueryEscape("//evil.example"))
+	if rec.Header().Get("Location") != "/" {
+		t.Errorf("forged next: Location = %q, want /", rec.Header().Get("Location"))
+	}
+}
+
+// Behind Traefik the TCP peer is Traefik: a guess at the token must be logged with the address Traefik saw, never one
+// the caller put in front of it.
+func TestLoggedClientAddress(t *testing.T) {
+	for hops, want := range map[int]string{0: "127.0.0.1", 1: "203.0.113.7"} {
+		var logs bytes.Buffer
+		log := slog.New(slog.NewTextHandler(&logs, nil))
+		old := slog.Default()
+		slog.SetDefault(log)
+		fx := newFixture(t, func(d *Deps) { d.Log, d.TrustedHops = log, hops })
+		fx.form("/login", url.Values{"token": {"wrong"}}, "X-Forwarded-For", "198.51.100.1, 203.0.113.7")
+		slog.SetDefault(old)
+		if out := logs.String(); !strings.Contains(out, "remote="+want) || !strings.Contains(out, "ip="+want) {
+			t.Errorf("%d hops: want %s in both lines:\n%s", hops, want, out)
+		}
+	}
+}
+
+// A form on a sibling subdomain must not sign the admin out, or sign a browser in with the attacker's token.
+func TestLogin_crossOriginPostsRefused(t *testing.T) {
+	fx := newFixture(t)
+	for site, want := range map[string]int{"same-site": http.StatusForbidden, "cross-site": http.StatusForbidden,
+		"same-origin": http.StatusSeeOther} {
+		if rec := fx.form("/login", url.Values{"token": {adminToken}}, "Sec-Fetch-Site", site); rec.Code != want {
+			t.Errorf("POST /login from %s = %d, want %d", site, rec.Code, want)
+		}
+	}
+}

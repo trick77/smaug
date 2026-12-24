@@ -1,0 +1,182 @@
+// Command smaug is the hub: the JSON API, the agents' endpoint and the embedded UI.
+package main
+
+import (
+	"context"
+	"fmt"
+	"log/slog"
+	"os"
+	"path/filepath"
+	"sync"
+	"sync/atomic"
+	"time"
+
+	kitauth "github.com/trick77/ship/kit/auth"
+	"github.com/trick77/ship/kit/httpx"
+	"github.com/trick77/ship/kit/logging"
+	"github.com/trick77/ship/kit/run"
+	"github.com/trick77/ship/kit/version"
+
+	"github.com/trick77/smaug/internal/config"
+	"github.com/trick77/smaug/internal/enroll"
+	"github.com/trick77/smaug/internal/httpapi"
+	"github.com/trick77/smaug/internal/logdb"
+	"github.com/trick77/smaug/internal/store"
+	"github.com/trick77/smaug/web"
+)
+
+// shutdownTimeout lets in-flight requests finish on SIGTERM.
+const shutdownTimeout = 5 * time.Second
+
+func main() {
+	if len(os.Args) > 1 && os.Args[1] == "healthcheck" {
+		cfg, err := config.Load(os.Getenv)
+		if err != nil {
+			os.Exit(1)
+		}
+		os.Exit(httpx.Healthcheck(httpx.LocalURL(cfg.Addr, "/healthz")))
+	}
+	// Run by hand: the error goes to stderr as plain text, not through the logger.
+	if len(os.Args) > 1 && os.Args[1] == "host" {
+		if err := hostCmd(os.Args[2:]); err != nil {
+			fmt.Fprintf(os.Stderr, "smaug host: %v\n", err)
+			os.Exit(1)
+		}
+		return
+	}
+	// A bad BACKEND_LOG_LEVEL fails boot instead of logging at info.
+	log, err := logging.Setup(logging.Options{Level: os.Getenv("BACKEND_LOG_LEVEL"), LevelVar: "BACKEND_LOG_LEVEL"})
+	if err != nil {
+		slog.Error("fatal", logging.Err(err))
+		os.Exit(1)
+	}
+	if err := serve(log); err != nil {
+		log.Error("fatal", logging.Err(err))
+		os.Exit(1)
+	}
+}
+
+// openStore opens the hub's own database in the data directory.
+func openStore(ctx context.Context, cfg config.Config) (*store.Store, error) {
+	return store.Open(ctx, filepath.Join(cfg.DataDir, "app.db"))
+}
+
+// hostCmd runs one `smaug host` verb against the hub's database.
+func hostCmd(args []string) error {
+	cfg, err := config.Load(os.Getenv)
+	if err != nil {
+		return err
+	}
+	ctx := context.Background()
+	st, err := openStore(ctx, cfg)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = st.Close() }()
+	return enroll.Run(ctx, st, args, os.Stdout, time.Now())
+}
+
+// oidcDiscoveryTimeout bounds one discovery attempt: an issuer that drops packets would otherwise hang it forever.
+const oidcDiscoveryTimeout = 15 * time.Second
+
+// Retry backoff after a failed discovery, doubling from the first to the last.
+const (
+	oidcRetryFirst = 30 * time.Second
+	oidcRetryMax   = 5 * time.Minute
+)
+
+// discoverOIDC runs one discovery against the provider.
+func discoverOIDC(ctx context.Context, cfg config.Config) (*kitauth.OIDC, error) {
+	discovery, cancel := context.WithTimeout(ctx, oidcDiscoveryTimeout)
+	defer cancel()
+	return kitauth.NewOIDC(discovery, kitauth.OIDCConfig{
+		Issuer:       cfg.OIDC.Issuer,
+		ClientID:     cfg.OIDC.ClientID,
+		ClientSecret: cfg.OIDC.ClientSecret,
+		RedirectURL:  cfg.RedirectURL(),
+		// No "groups": everyone who gets in is an admin, the claim would be requested and ignored.
+		Scopes:       []string{"openid", "profile", "email"},
+		CookiePrefix: "app_",
+		Secure:       true,
+	})
+}
+
+// browserSignIn sets up the OIDC sign-in; the pointer stays empty when no issuer is configured. A provider down at
+// start must not take Smaug down with it: the admin token signs in while discovery retries in the background, and the
+// Sign-in button appears once it succeeds. The retries stop with ctx; wg waits for them.
+func browserSignIn(ctx context.Context, cfg config.Config, log *slog.Logger, wg *sync.WaitGroup) *atomic.Pointer[kitauth.OIDC] {
+	svc := new(atomic.Pointer[kitauth.OIDC])
+	if cfg.AuthDisabled {
+		log.Warn("sign-in is off (BACKEND_AUTH_DISABLED): everyone who reaches this address is admin")
+		return svc
+	}
+	if !cfg.OIDC.Enabled() {
+		log.Info("browser sign-in: admin token only")
+		return svc
+	}
+	ready := func(s *kitauth.OIDC) {
+		svc.Store(s)
+		log.Info("browser sign-in: OIDC", "issuer", cfg.OIDC.Issuer, "redirect", cfg.RedirectURL())
+	}
+	s, err := discoverOIDC(ctx, cfg)
+	if err == nil {
+		ready(s)
+		return svc
+	}
+	log.Warn("browser sign-in: OIDC discovery failed, admin token only until it succeeds", "issuer", cfg.OIDC.Issuer,
+		logging.Err(err))
+	wg.Go(func() {
+		for delay := oidcRetryFirst; run.Sleep(ctx, delay); {
+			s, err := discoverOIDC(ctx, cfg)
+			if err == nil {
+				ready(s)
+				return
+			}
+			if ctx.Err() != nil {
+				return
+			}
+			delay = min(delay*2, oidcRetryMax)
+			log.Warn("browser sign-in: OIDC discovery failed again", "issuer", cfg.OIDC.Issuer, "retry_in", delay,
+				logging.Err(err))
+		}
+	})
+	return svc
+}
+
+func serve(log *slog.Logger) error {
+	log.Info("starting smaug hub", "version", version.String())
+	cfg, err := config.Load(os.Getenv)
+	if err != nil {
+		return err
+	}
+	ctx, stop := run.Context(context.Background())
+	defer stop()
+	st, err := openStore(ctx, cfg)
+	if err != nil {
+		return err
+	}
+	defer func() {
+		if err := st.Close(); err != nil {
+			log.Error("close store", logging.Err(err))
+		}
+	}()
+	// Not fatal: the hub serves its pages without the log store, /readyz says it is not ready.
+	logs := logdb.New(cfg.LogDBURL)
+	log.Info("log store", "url", cfg.LogDBURL)
+
+	var background sync.WaitGroup
+	defer func() {
+		stop()
+		background.Wait()
+	}()
+	// A public URL means Traefik in front, one proxy.
+	hops := 0
+	if cfg.PublicURL != "" {
+		hops = 1
+	}
+	srv := httpx.NewServer(cfg.Addr, httpapi.New(httpapi.Deps{Log: log, Dist: web.Dist(), Store: st,
+		PingLogDB: logs.Ping, AdminToken: cfg.AdminToken, AuthDisabled: cfg.AuthDisabled, TrustedHops: hops,
+		OIDC: browserSignIn(ctx, cfg, log, &background)}))
+	log.Info("listening", "addr", cfg.Addr)
+	return httpx.Serve(ctx, srv, shutdownTimeout)
+}
