@@ -290,6 +290,38 @@ body {
     border-bottom: 0;
   }
 
+  /* A host's containers: names in one column, log states in the next, an
+     error on its own line below. */
+  .clist {
+    display: grid;
+    grid-template-columns: auto 1fr;
+    gap: 2px 16px;
+    margin-top: 4px;
+    color: var(--color-muted);
+    font-size: 13px;
+  }
+  .clist > li {
+    display: grid;
+    grid-column: 1 / -1;
+    grid-template-columns: subgrid;
+    align-items: baseline;
+  }
+  .clist > li > * {
+    white-space: nowrap;
+  }
+  .clist > li > .clist-name {
+    color: var(--color-text);
+    overflow-wrap: anywhere;
+    white-space: normal;
+  }
+  /* No width of its own: a long error would squeeze the other columns. */
+  .clist > li > .l2 {
+    grid-column: 1 / -1;
+    width: 0;
+    min-width: 100%;
+    white-space: pre-line;
+  }
+
   .skeleton {
     display: block;
     height: 12px;
@@ -368,5 +400,24 @@ body {
     padding-bottom: 6px;
     text-align: left;
     font-size: 15px;
+  }
+  /* The list gets the card's full width below the label and count. */
+  .t tr > td.cell-list:is(td, :first-child, :last-child) {
+    display: block;
+    text-align: left;
+  }
+  .t td.cell-list::before {
+    float: left;
+    line-height: 21px;
+  }
+  .t td.cell-list > div {
+    text-align: right;
+  }
+  .clist {
+    clear: both;
+    text-align: left;
+  }
+  .clist > li > :nth-child(2) {
+    text-align: right;
   }
 }
