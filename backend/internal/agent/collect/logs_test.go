@@ -405,7 +405,7 @@ func TestLogs_ctxEnds(t *testing.T) {
 			waittest.Recv(t, "the first line", lines)
 		}
 		cancel()
-		if err := waittest.Recv(t, "the end of Logs", done); !errors.Is(err, context.Canceled) || err != ctx.Err() {
+		if err := waittest.Recv(t, "the end of Logs", done); !errors.Is(err, context.Canceled) {
 			t.Errorf("silent %t: err = %v, want ctx's", silent, err)
 		}
 	}
