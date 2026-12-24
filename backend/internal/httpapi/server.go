@@ -7,6 +7,7 @@ import (
 	"io/fs"
 	"log/slog"
 	"net/http"
+	"strings"
 	"sync/atomic"
 	"time"
 
@@ -15,6 +16,7 @@ import (
 	"github.com/trick77/ship/kit/version"
 
 	"github.com/trick77/smaug/internal/agentwire"
+	"github.com/trick77/smaug/internal/logdb"
 	"github.com/trick77/smaug/internal/store"
 	"github.com/trick77/smaug/web"
 )
@@ -27,6 +29,8 @@ type Deps struct {
 	Store *store.Store
 	// PingLogDB is the log store's health check, part of /readyz.
 	PingLogDB func(context.Context) error
+	// InsertLogs writes records to the log store, nil only once they are stored. Without it the logs route answers 503.
+	InsertLogs func(ctx context.Context, streamFields []string, recs []logdb.Record) error
 	// Now is the clock; nil is time.Now.
 	Now func() time.Time
 	// AdminToken guards /api/v1/ and the UI, as a Bearer header or through the session cookie it signs; "" denies
@@ -42,8 +46,11 @@ type Deps struct {
 	TrustedHops int
 }
 
-// api holds the handlers' dependencies.
-type api struct{ d Deps }
+// api holds the handlers' dependencies and the batches in work.
+type api struct {
+	d     Deps
+	slots batchSlots
+}
 
 // New returns the hub's root handler.
 //
@@ -72,6 +79,8 @@ func New(d Deps) http.Handler {
 		httpx.Check{Name: "logstore", Run: d.PingLogDB})
 	// The agent authenticates by its host's own token, never by the admin credential.
 	mux.HandleFunc("POST "+agentwire.Path, a.postHello)
+	mux.HandleFunc("POST "+agentwire.LogsPath, a.postLogs)
+	mux.HandleFunc("GET "+agentwire.CursorsPath, a.getCursors)
 
 	ui := web.Handler(d.Dist)
 	if d.AuthDisabled {
@@ -91,15 +100,48 @@ func New(d Deps) http.Handler {
 
 	// CrossOrigin: SameSite=Lax still sends the session cookie on a form POST from a sibling subdomain, so a
 	// cross-origin browser mutation is refused everywhere, /login and /logout included. An agent sends neither
-	// Sec-Fetch-Site nor Origin and passes. MaxBody bounds body reads at the largest body a route takes.
+	// Sec-Fetch-Site nor Origin and passes. MaxBody bounds body reads at the largest body a route takes;
+	// only a log batch may be larger than the rest.
 	return httpx.Chain(mux,
-		httpx.AccessLog(d.Log, httpx.AccessLogOptions{RoutineLevel: slog.LevelInfo,
-			ClientIP: func(r *http.Request) string { return httpx.ClientIP(r, d.TrustedHops) }}),
+		either(isAgentPath, accessLog(d, agentLogLevel), accessLog(d, logLevel)),
 		httpx.SecurityHeaders(httpx.DefaultCSP),
 		httpx.Recover(d.Log),
 		httpx.CrossOrigin,
-		httpx.MaxBody(agentwire.MaxBody),
+		either(func(r *http.Request) bool { return r.URL.Path == agentwire.LogsPath },
+			httpx.MaxBody(agentwire.MaxLogsBody), httpx.MaxBody(agentwire.MaxBody)),
 	)
+}
+
+// either sends a request through yes when match reports true, else through no.
+func either(match func(*http.Request) bool, yes, no func(http.Handler) http.Handler) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		y, n := yes(next), no(next)
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if match(r) {
+				y.ServeHTTP(w, r)
+				return
+			}
+			n.ServeHTTP(w, r)
+		})
+	}
+}
+
+func accessLog(d Deps, level func(status int) slog.Level) func(http.Handler) http.Handler {
+	return httpx.AccessLog(d.Log, httpx.AccessLogOptions{Level: level,
+		ClientIP: func(r *http.Request) string { return httpx.ClientIP(r, d.TrustedHops) }})
+}
+
+func isAgentPath(r *http.Request) bool { return strings.HasPrefix(r.URL.Path, "/api/agent/") }
+
+func logLevel(status int) slog.Level { return httpx.StatusLevel(status, slog.LevelInfo) }
+
+// agentLogLevel hides what agents do successfully: the agent on the hub's host ships the hub's own log too, a line per
+// batch would be the next batch, for ever.
+func agentLogLevel(status int) slog.Level {
+	if status >= 200 && status <= 299 {
+		return slog.LevelDebug
+	}
+	return logLevel(status)
 }
 
 // failed logs err and answers 500.

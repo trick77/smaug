@@ -10,7 +10,7 @@ import (
 	"time"
 
 	"github.com/trick77/smaug/internal/agentwire"
-	"github.com/trick77/smaug/internal/store"
+	"github.com/trick77/smaug/internal/logdb"
 )
 
 func (fx *fixture) hello(t *testing.T, token string, h agentwire.Hello) *httptest.ResponseRecorder {
@@ -39,7 +39,7 @@ func TestHello_showsOnTheHost(t *testing.T) {
 		}
 		return got.Hosts[0]
 	}
-	want := hostRow{Name: "web1", State: stateNever, Containers: []store.Container{}}
+	want := hostRow{Name: "web1", State: stateNever, Containers: []containerRow{}}
 	if got := row(); !reflect.DeepEqual(got, want) {
 		t.Errorf("before the first hello: %+v, want %+v", got, want)
 	}
@@ -48,7 +48,7 @@ func TestHello_showsOnTheHost(t *testing.T) {
 	}
 	seen := fx.now
 	want = hostRow{Name: "web1", ReportedName: "web1.lan", State: stateOK, LastSeen: &seen, AgentVersion: "0.1.0",
-		Containers: []store.Container{{Runtime: "docker", Name: "flow", Image: "flow:1"}}, Error: "socket /b.sock: down"}
+		Containers: []containerRow{{Runtime: "docker", Name: "flow", Image: "flow:1"}}, Error: "socket /b.sock: down"}
 	if got := row(); !reflect.DeepEqual(got, want) {
 		t.Errorf("after a hello: %+v, want %+v", got, want)
 	}
@@ -59,6 +59,40 @@ func TestHello_showsOnTheHost(t *testing.T) {
 	fx.now = fx.now.Add(time.Second)
 	if got := row().State; got != stateStale {
 		t.Errorf("past the limit: %s, want stale", got)
+	}
+}
+
+func TestHosts_containers(t *testing.T) {
+	var recs []logdb.Record
+	fx := newFixture(t, keep(&recs))
+	h := validHello()
+	h.Containers = []agentwire.Container{
+		{Runtime: "docker", Name: "flow", Image: "flow:1", ID: "c1"},
+		{Runtime: "docker", Name: "netra", Image: "netra:1", ID: "c2", Excluded: true},
+		{Runtime: "podman", Name: "trakk", Image: "trakk:1", ID: "c3", Error: "log driver none"},
+		{Runtime: "docker", Name: "old", Image: "old:1"},
+	}
+	if rec := fx.hello(t, hostToken, h); rec.Code != http.StatusNoContent {
+		t.Fatalf("hello = %d %s", rec.Code, rec.Body)
+	}
+	// stdout moves last, though stderr comes after it in the store: the newer of the two counts.
+	wantResult(t, fx.post(hostToken, encode(t, batch(line(0, "stderr", "a")))), agentwire.BatchResult{Stored: 1})
+	fx.now = fx.now.Add(time.Minute)
+	last := fx.now
+	wantResult(t, fx.post(hostToken, encode(t, batch(line(0, "stdout", "b")))), agentwire.BatchResult{Stored: 1})
+	fx.now = fx.now.Add(time.Minute)
+	wantResult(t, fx.post(hostToken, encode(t, batch(line(0, "stdout", "b")))), agentwire.BatchResult{Duplicate: 1})
+
+	var got struct{ Hosts []hostRow }
+	fx.admin(t, "/api/v1/hosts", &got)
+	want := []containerRow{
+		{Runtime: "docker", Name: "flow", Image: "flow:1", ID: "c1", LastLog: &last},
+		{Runtime: "docker", Name: "netra", Image: "netra:1", ID: "c2", Excluded: true},
+		{Runtime: "podman", Name: "trakk", Image: "trakk:1", ID: "c3", Error: "log driver none"},
+		{Runtime: "docker", Name: "old", Image: "old:1"},
+	}
+	if len(got.Hosts) != 1 || !reflect.DeepEqual(got.Hosts[0].Containers, want) {
+		t.Errorf("hosts = %+v, want containers %+v", got.Hosts, want)
 	}
 }
 
@@ -81,17 +115,22 @@ func TestHello_unauthorized(t *testing.T) {
 func TestHello_refused(t *testing.T) {
 	fx := newFixture(t)
 	long := strings.Repeat("x", agentwire.MaxField+1)
-	for want, change := range map[string]func(*agentwire.Hello){
-		"schema 2":            func(h *agentwire.Hello) { h.Schema = 2 },
-		"more than 500":       func(h *agentwire.Hello) { h.Containers = make([]agentwire.Container, 501) },
-		"more than 16 errors": func(h *agentwire.Hello) { h.Errors = make([]string, 17) },
-		"has no name":         func(h *agentwire.Hello) { h.Containers[0].Name = "" },
-		"longer than 512":     func(h *agentwire.Hello) { h.Containers[0].Image = long },
+	for _, tc := range []struct {
+		want   string
+		change func(*agentwire.Hello)
+	}{
+		{"schema 2", func(h *agentwire.Hello) { h.Schema = 2 }},
+		{"more than 500", func(h *agentwire.Hello) { h.Containers = make([]agentwire.Container, 501) }},
+		{"more than 16 errors", func(h *agentwire.Hello) { h.Errors = make([]string, 17) }},
+		{"has no name", func(h *agentwire.Hello) { h.Containers[0].Name = "" }},
+		{"longer than 512", func(h *agentwire.Hello) { h.Containers[0].Image = long }},
+		{"longer than 512", func(h *agentwire.Hello) { h.Containers[0].ID = long }},
+		{"longer than 512", func(h *agentwire.Hello) { h.Containers[0].Error = long }},
 	} {
 		h := validHello()
-		change(&h)
-		if rec := fx.hello(t, hostToken, h); rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), want) {
-			t.Errorf("%s: %d %s", want, rec.Code, rec.Body)
+		tc.change(&h)
+		if rec := fx.hello(t, hostToken, h); rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), tc.want) {
+			t.Errorf("%s: %d %s", tc.want, rec.Code, rec.Body)
 		}
 	}
 	if rec := fx.do(http.MethodPost, agentwire.Path, "{", "Authorization", "Bearer "+hostToken); rec.Code != http.StatusBadRequest {
