@@ -65,7 +65,10 @@ func TestPutHello_containers(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	flow := []Container{{Runtime: "docker", Name: "flow", Image: "ghcr.io/trick77/flow:latest"}}
+	flow := []Container{
+		{Runtime: "docker", Name: "flow", Image: "ghcr.io/trick77/flow:latest", ID: "c1", Error: "permission denied"},
+		{Runtime: "docker", Name: "proxy", Image: "caddy:2", ID: "c2", Excluded: true},
+	}
 	for _, step := range []struct {
 		hello Hello
 		want  []Container
@@ -86,6 +89,26 @@ func TestPutHello_containers(t *testing.T) {
 			got.AgentVersion != step.hello.AgentVersion || got.LastSeen == nil || !got.LastSeen.Equal(now) {
 			t.Errorf("after %+v: host = %+v, want containers %+v", step.hello, got, step.want)
 		}
+	}
+}
+
+// A list stored before containers had id, excluded and error still reads.
+func TestHosts_oldContainerJSON(t *testing.T) {
+	s, ctx := open(t), t.Context()
+	if err := s.AddHost(ctx, "web1", []byte("h"), now); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.db.ExecContext(ctx, `UPDATE host SET containers = ?`,
+		`[{"runtime":"docker","name":"flow","image":"flow:1"}]`); err != nil {
+		t.Fatal(err)
+	}
+	hosts, err := s.Hosts(ctx)
+	if err != nil || len(hosts) != 1 {
+		t.Fatalf("Hosts = %+v, %v", hosts, err)
+	}
+	want := []Container{{Runtime: "docker", Name: "flow", Image: "flow:1"}}
+	if !reflect.DeepEqual(hosts[0].Containers, want) {
+		t.Errorf("containers = %+v, want %+v", hosts[0].Containers, want)
 	}
 }
 
