@@ -21,6 +21,11 @@ type Container struct {
 	Runtime string `json:"runtime"`
 	Name    string `json:"name"`
 	Image   string `json:"image"`
+	ID      string `json:"id"`
+	// Excluded is set when the agent does not read this container's log.
+	Excluded bool `json:"excluded"`
+	// Error is why the agent cannot read this container's log, empty when it can.
+	Error string `json:"error"`
 }
 
 // Hello is one accepted agent hello.
@@ -68,7 +73,8 @@ func (s *Store) SetHostToken(ctx context.Context, name string, tokenHash []byte)
 	return oneRow(res, err, ErrNoHost)
 }
 
-// DeleteHost removes a host; ErrNoHost when it is unknown. Its log lines stay until the log store's retention.
+// DeleteHost removes a host and, by cascade, its log cursors; ErrNoHost when it is unknown. Its log lines stay until
+// the log store's retention.
 func (s *Store) DeleteHost(ctx context.Context, name string) error {
 	res, err := s.db.ExecContext(ctx, `DELETE FROM host WHERE name = ?`, name)
 	return oneRow(res, err, ErrNoHost)

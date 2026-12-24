@@ -2,7 +2,7 @@
 
 # Database schema
 
-1 table; the diagram is at the end. Go types are the `model.go` structs whose rows they hold.
+2 tables; the diagram is at the end. Go types are the `model.go` structs whose rows they hold.
 
 ## host
 
@@ -27,6 +27,28 @@ Indexes:
 - `sqlite_autoindex_host_1` (`name`) unique
 - `sqlite_autoindex_host_2` (`token_hash`) unique
 
+## log_cursor
+
+Go types:
+
+- `store.LogCursor` (internal/store): LogCursor is how far the hub has stored one container's log.
+
+| Column | Type | Null | Default | PK |
+| --- | --- | --- | --- | --- |
+| `host_id` | INTEGER | no |  | 1 |
+| `container_id` | TEXT | no |  | 2 |
+| `ts` | INTEGER | no |  |  |
+| `n` | INTEGER | no |  |  |
+| `updated_at` | INTEGER | no |  |  |
+
+Foreign keys:
+
+- `host_id` → `host` (`id`), on delete CASCADE
+
+Indexes:
+
+- `log_cursor_updated` (`updated_at`)
+
 ## Diagram
 
 ```mermaid
@@ -42,4 +64,12 @@ erDiagram
         TEXT containers
         TEXT collect_error
     }
+    log_cursor {
+        INTEGER host_id PK, FK
+        TEXT container_id PK
+        INTEGER ts
+        INTEGER n
+        INTEGER updated_at
+    }
+    log_cursor }o--|| host : "host_id"
 ```
