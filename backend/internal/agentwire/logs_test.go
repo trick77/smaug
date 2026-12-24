@@ -84,6 +84,50 @@ func TestCursor_Less(t *testing.T) {
 	}
 }
 
+func TestStreamCursors(t *testing.T) {
+	ts := time.Date(2026, 12, 24, 10, 0, 0, 5, time.UTC)
+	low, high := Cursor{ts, 1}, Cursor{ts, 2}
+	for name, tc := range map[string]struct {
+		s      StreamCursors
+		latest Cursor
+		json   string
+	}{
+		"none":         {StreamCursors{}, Cursor{}, `{}`},
+		"stdout only":  {StreamCursors{Stdout: low}, low, `{"stdout":{"ts":"2026-12-24T10:00:00.000000005Z","n":1}}`},
+		"stderr only":  {StreamCursors{Stderr: low}, low, `{"stderr":{"ts":"2026-12-24T10:00:00.000000005Z","n":1}}`},
+		"stdout ahead": {StreamCursors{Stdout: high, Stderr: low}, high, ""},
+		"stderr ahead": {StreamCursors{Stdout: low, Stderr: high}, high,
+			`{"stdout":{"ts":"2026-12-24T10:00:00.000000005Z","n":1},` +
+				`"stderr":{"ts":"2026-12-24T10:00:00.000000005Z","n":2}}`},
+	} {
+		if got := tc.s.Latest(); got != tc.latest || got.IsZero() != (name == "none") {
+			t.Errorf("%s: Latest = %+v, want %+v", name, got, tc.latest)
+		}
+		raw, err := json.Marshal(tc.s)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if tc.json != "" && string(raw) != tc.json {
+			t.Errorf("%s: JSON %s, want %s", name, raw, tc.json)
+		}
+		var back StreamCursors
+		if err := json.Unmarshal(raw, &back); err != nil || back != tc.s {
+			t.Errorf("%s: came back as %+v, %v", name, back, err)
+		}
+	}
+
+	for stream, want := range map[string]StreamCursors{
+		StreamStdout: {Stdout: high, Stderr: low}, StreamStderr: {Stdout: low, Stderr: high},
+		"": {Stdout: high, Stderr: low}, "x": {Stdout: high, Stderr: low},
+	} {
+		s := StreamCursors{Stdout: low, Stderr: low}
+		s.Set(stream, high)
+		if s != want || s.Of(stream) != high {
+			t.Errorf("Set(%q) = %+v, Of = %+v", stream, s, s.Of(stream))
+		}
+	}
+}
+
 func TestDecodeBatch_limit(t *testing.T) {
 	const doc = `{"schema":1,"containers":[]}`
 	padded := func(size int) []byte { return pack(t, strings.NewReader(doc+strings.Repeat(" ", size-len(doc)))) }

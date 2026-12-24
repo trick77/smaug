@@ -10,6 +10,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
@@ -156,8 +157,8 @@ func TestLogs_framed(t *testing.T) {
 		{at(3), 1, "a\nb \r\r\n"}, {at(1), 2, "late\n"}, {at(4), 1, ""}, {at(5), 1, "no newline"},
 	}), LogOptions{})
 	wantLines(t, "framed", got, []agentwire.Line{
-		line(1, 0, out, "one"), line(2, 0, errOut, "two"), line(2, 1, out, "same time"), line(2, 2, out, ""),
-		line(3, 0, out, "a\nb \r"), line(1, 1, errOut, "late"), line(4, 0, out, ""), line(5, 0, out, "no newline"),
+		line(1, 0, out, "one"), line(2, 0, errOut, "two"), line(2, 0, out, "same time"), line(2, 1, out, ""),
+		line(3, 0, out, "a\nb \r"), line(1, 0, errOut, "late"), line(4, 0, out, ""), line(5, 0, out, "no newline"),
 	})
 }
 
@@ -258,23 +259,72 @@ func TestLogs_resume(t *testing.T) {
 			t.Fatalf("tty %t: %d lines, want %d:\n%s", tty, len(all), len(msgs)+1, brief(all))
 		}
 		for i, l := range all {
-			got := mustRead(t, r, LogOptions{After: l.Pos(), Since: at(1 << 40)})
+			got := mustRead(t, r, LogOptions{After: agentwire.StreamCursors{Stdout: l.Pos()}, Since: at(1 << 40)})
 			wantLines(t, fmt.Sprintf("tty %t, after line %d", tty, i), got, all[i+1:])
 		}
 	}
 }
 
+// stderr lags behind stdout in the runtime's order. Nothing is lost: not on an uninterrupted read, and not on a resume
+// from the cursors as they are after any line.
+func TestLogs_resumeInterleaved(t *testing.T) {
+	const sec = 1_000_000_000
+	long := strings.Repeat("y", agentwire.MaxLineBytes+10)
+	window := int(reorderWindow)
+	msgs := []msg{
+		{at(-3 * window), 1, "old\n"}, {at(-3 * window), 2, "old\n"},
+		{at(5), 1, "a\n"}, {at(9), 1, "b\n"}, {at(9), 1, "c\n"}, {at(3), 2, "late\n"}, {at(5), 2, "equal across\n"},
+		{at(5), 2, "equal within\n"}, {at(9), 1, "d\n"}, {at(9), 2, long + "\n"}, {at(9), 2, "\n"},
+		{at(sec + 5), 1, "next second\n"}, {at(sec - 5), 2, "second before\n"},
+		// As late as the window covers: the request starts on the whole second of it.
+		{at(window + sec + 7), 1, "far ahead\n"}, {at(sec), 2, "still found\n"}, {at(sec), 2, "and this\n"},
+		{at(3 * window), 2, "stderr leads\n"}, {at(2*window + sec), 1, "stdout lags\n"}, {at(3 * window), 1, "end\n"},
+	}
+	r := logOf(t, false, msgs)
+	all := mustRead(t, r, LogOptions{})
+	if len(all) != len(msgs)+1 { // the long one is two
+		t.Fatalf("%d lines, want %d:\n%s", len(all), len(msgs)+1, brief(all))
+	}
+	var after agentwire.StreamCursors
+	for i, l := range all {
+		if !after.Of(l.Stream).Less(l.Pos()) {
+			t.Errorf("line %d is not above its stream's cursor: %s", i, brief(all[i:i+1]))
+		}
+		after.Set(l.Stream, l.Pos())
+		wantLines(t, fmt.Sprintf("after line %d", i), mustRead(t, r, LogOptions{After: after}), all[i+1:])
+	}
+}
+
+// With one cursor set, everything the window holds of the other stream is new.
+func TestLogs_resumeOneCursor(t *testing.T) {
+	r := logOf(t, false, []msg{{at(5), 1, "a\n"}, {at(6), 2, "b\n"}, {at(5), 2, "c\n"}, {at(7), 1, "d\n"}})
+	all := mustRead(t, r, LogOptions{})
+	for name, tc := range map[string]struct {
+		after agentwire.StreamCursors
+		want  []agentwire.Line
+	}{
+		"stdout": {agentwire.StreamCursors{Stdout: agentwire.Cursor{TS: at(5)}}, all[1:]},
+		"stderr": {agentwire.StreamCursors{Stderr: agentwire.Cursor{TS: at(6)}}, []agentwire.Line{all[0], all[3]}},
+	} {
+		wantLines(t, name, mustRead(t, r, LogOptions{After: tc.after}), tc.want)
+	}
+}
+
 func TestLogs_query(t *testing.T) {
-	sec := base.Unix()
+	sec, window := base.Unix(), int64(reorderWindow/time.Second)
+	low, high := agentwire.Cursor{TS: at(-5_000_000_000)}, agentwire.Cursor{TS: at(999_999_999), N: 3}
 	for name, tc := range map[string]struct {
 		opt           LogOptions
 		follow, since string
 	}{
 		"everything": {LogOptions{}, "0", ""},
 		"since":      {LogOptions{Since: at(5), Follow: true}, "1", fmt.Sprintf("%d.000000005", sec)},
-		"after wins": {LogOptions{Since: at(5), After: agentwire.Cursor{TS: at(999_999_999), N: 3}}, "0",
-			strconv.FormatInt(sec-1, 10)},
-		"after the epoch": {LogOptions{After: agentwire.Cursor{TS: time.Unix(1, 0)}}, "0", ""},
+		"stdout only": {LogOptions{Since: at(5), After: agentwire.StreamCursors{Stdout: high}}, "0",
+			strconv.FormatInt(sec-window, 10)},
+		"stderr ahead": {LogOptions{Since: at(5), After: agentwire.StreamCursors{Stdout: low, Stderr: high}}, "0",
+			strconv.FormatInt(sec-window, 10)},
+		"after the epoch": {LogOptions{After: agentwire.StreamCursors{Stdout: agentwire.Cursor{TS: time.Unix(1, 0)}}},
+			"0", ""},
 	} {
 		queries := make(chan url.Values, 1)
 		r := container(t, false, func(_ http.ResponseWriter, req *http.Request) { queries <- req.URL.Query() })
@@ -405,6 +455,11 @@ func TestLogs_unreadableTimestamp(t *testing.T) {
 			line(1, 0, out, "one"), line(1, 1, out, strings.TrimSpace(junk)), line(1, 2, out, "word"),
 			line(1, 3, out, "one")})
 	}
+	body := slices.Concat(frame(1, good), frame(2, "first\n"), frame(2, msg{ts: at(3), text: "two\n"}.stamped()),
+		frame(1, msg{ts: at(4), text: "three\n"}.stamped()), frame(2, "own\n"))
+	wantLines(t, "per stream", mustRead(t, serving(t, false, body), LogOptions{}), []agentwire.Line{
+		line(1, 0, out, "one"), line(1, 0, errOut, "first"), line(3, 0, errOut, "two"), line(4, 0, out, "three"),
+		line(3, 1, errOut, "own")})
 	if _, got := read(t, serving(t, true, []byte("word\n")), LogOptions{}); got == nil ||
 		!strings.Contains(got.Error(), "without a timestamp") {
 		t.Errorf("as the first message: err = %v", got)
@@ -446,19 +501,18 @@ func TestLogs_faults(t *testing.T) {
 }
 
 // The pieces of a long stdout line keep counting, however many stderr lines come between them.
-func TestNumbers_bounded(t *testing.T) {
-	var s numbers
+func TestLogs_piecesInterleaved(t *testing.T) {
+	const between = 500
+	var msgs []msg
+	var want []agentwire.Line
 	for piece := range 3 {
-		if n := s.next(out, at(0)); n != piece {
-			t.Fatalf("piece %d has number %d", piece, n)
-		}
-		for i := range 3 * maxStamps {
-			if n := s.next(errOut, at(1+piece*3*maxStamps+i)); n != 0 {
-				t.Fatalf("a new timestamp starts at %d", n)
-			}
+		msgs = append(msgs, msg{at(0), 1, "piece"})
+		want = append(want, line(0, piece, out, "piece"))
+		for i := range between {
+			ts := 1 + piece*between + i
+			msgs = append(msgs, msg{at(ts), 2, "x\n"})
+			want = append(want, line(ts, 0, errOut, "x"))
 		}
 	}
-	if len(s.seen) != maxStamps {
-		t.Errorf("%d timestamps remembered, want %d", len(s.seen), maxStamps)
-	}
+	wantLines(t, "pieces", mustRead(t, logOf(t, false, msgs), LogOptions{}), want)
 }

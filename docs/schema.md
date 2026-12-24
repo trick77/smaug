@@ -31,12 +31,13 @@ Indexes:
 
 Go types:
 
-- `store.LogCursor` (internal/store): LogCursor is how far the hub has stored one container's log.
+- `store.LogCursor` (internal/store): LogCursor is how far the hub has stored one stream of one container's log.
 
 | Column | Type | Null | Default | PK |
 | --- | --- | --- | --- | --- |
 | `host_id` | INTEGER | no |  | 1 |
 | `container_id` | TEXT | no |  | 2 |
+| `stream` | TEXT | no |  | 3 |
 | `ts` | INTEGER | no |  |  |
 | `n` | INTEGER | no |  |  |
 | `updated_at` | INTEGER | no |  |  |
@@ -48,6 +49,10 @@ Foreign keys:
 Indexes:
 
 - `log_cursor_updated` (`updated_at`)
+
+Checks:
+
+- `CHECK (stream IN ('stdout', 'stderr'))`
 
 ## Diagram
 
@@ -67,6 +72,7 @@ erDiagram
     log_cursor {
         INTEGER host_id PK, FK
         TEXT container_id PK
+        TEXT stream PK
         INTEGER ts
         INTEGER n
         INTEGER updated_at

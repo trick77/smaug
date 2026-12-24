@@ -8,10 +8,10 @@ import (
 	"github.com/ncruces/go-sqlite3"
 )
 
-// Cursors lists a host's log cursors by container id.
+// Cursors lists a host's log cursors by container id, then stream.
 func (s *Store) Cursors(ctx context.Context, hostID int64) ([]LogCursor, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT host_id, container_id, ts, n, updated_at FROM log_cursor
-		WHERE host_id = ? ORDER BY container_id`, hostID)
+	rows, err := s.db.QueryContext(ctx, `SELECT host_id, container_id, stream, ts, n, updated_at FROM log_cursor
+		WHERE host_id = ? ORDER BY container_id, stream`, hostID)
 	if err != nil {
 		return nil, err
 	}
@@ -22,7 +22,7 @@ func (s *Store) Cursors(ctx context.Context, hostID int64) ([]LogCursor, error) 
 			c           LogCursor
 			ts, updated int64
 		)
-		if err := rows.Scan(&c.HostID, &c.ContainerID, &ts, &c.N, &updated); err != nil {
+		if err := rows.Scan(&c.HostID, &c.ContainerID, &c.Stream, &ts, &c.N, &updated); err != nil {
 			return nil, err
 		}
 		c.TS, c.UpdatedAt = time.Unix(0, ts).UTC(), time.Unix(updated, 0).UTC()
@@ -45,12 +45,12 @@ func (s *Store) PutCursors(ctx context.Context, hostID int64, cs []LogCursor, no
 	// No SELECT for the host first: a deferred transaction that starts by reading can fail its first write with
 	// SQLITE_BUSY, past the busy timeout. The foreign key answers instead.
 	for _, c := range cs {
-		_, err := tx.ExecContext(ctx, `INSERT INTO log_cursor (host_id, container_id, ts, n, updated_at)
-			VALUES (?, ?, ?, ?, ?)
-			ON CONFLICT (host_id, container_id) DO UPDATE
+		_, err := tx.ExecContext(ctx, `INSERT INTO log_cursor (host_id, container_id, stream, ts, n, updated_at)
+			VALUES (?, ?, ?, ?, ?, ?)
+			ON CONFLICT (host_id, container_id, stream) DO UPDATE
 			SET ts = excluded.ts, n = excluded.n, updated_at = excluded.updated_at
 			WHERE (excluded.ts, excluded.n) > (log_cursor.ts, log_cursor.n)`,
-			hostID, c.ContainerID, c.TS.UnixNano(), c.N, now.Unix())
+			hostID, c.ContainerID, c.Stream, c.TS.UnixNano(), c.N, now.Unix())
 		if errors.Is(err, sqlite3.CONSTRAINT_FOREIGNKEY) {
 			return ErrNoHost
 		}

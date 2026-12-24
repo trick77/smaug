@@ -51,7 +51,8 @@ type Batch struct {
 	Containers []ContainerLines `json:"containers"`
 }
 
-// ContainerLines is one container's lines, ascending by position.
+// ContainerLines is one container's lines in the order the runtime delivered them: ascending by position only within
+// one stream, the other one may be ahead.
 type ContainerLines struct {
 	ID      string `json:"id"` // the runtime's container id
 	Name    string `json:"name"`
@@ -60,7 +61,7 @@ type ContainerLines struct {
 	Lines   []Line `json:"lines"`
 }
 
-// Line is one log line. (TS, N) is its position in the container's log, see Cursor.
+// Line is one log line. (TS, N) is its position in its stream of the container's log, see Cursor.
 type Line struct {
 	TS     time.Time `json:"ts"`
 	N      int       `json:"n"`
@@ -68,23 +69,60 @@ type Line struct {
 	Text   string    `json:"text"`
 }
 
-// Cursor is a position in one container's log: the runtime's timestamp (nanoseconds) and the running number among that
-// container's lines with exactly this timestamp, starting at 0. The hub keeps the highest stored position per container
-// and drops what is not above it, so an agent may send lines again.
+// Cursor is a position in one stream of one container's log: the runtime's timestamp (nanoseconds) and the running
+// number among that stream's lines with exactly this timestamp, starting at 0. The hub keeps the highest stored
+// position per container and stream and drops what is not above it, so an agent may send lines again.
+//
+// Per stream, because only there the runtime's order is the timestamps' order: with both streams busy Docker delivers
+// lines after some of the other stream with a higher timestamp, one cursor for both would drop them.
 type Cursor struct {
 	TS time.Time `json:"ts"`
 	N  int       `json:"n"`
 }
 
+// StreamCursors is one container's cursors. A stream's zero Cursor: nothing stored of it.
+type StreamCursors struct {
+	Stdout Cursor `json:"stdout,omitzero"`
+	Stderr Cursor `json:"stderr,omitzero"`
+}
+
 // Cursors is how far the hub has stored each container, by container id.
 type Cursors struct {
-	Containers map[string]Cursor `json:"containers"`
+	Containers map[string]StreamCursors `json:"containers"`
 }
 
 // BatchResult says what became of a batch's lines.
 type BatchResult struct {
 	Stored    int `json:"stored"`
-	Duplicate int `json:"duplicate"` // dropped: not above the container's cursor
+	Duplicate int `json:"duplicate"` // dropped: not above the cursor of its container and stream
+}
+
+// IsZero reports whether c is no position: every line has a timestamp.
+func (c Cursor) IsZero() bool { return c.TS.IsZero() }
+
+// Of is the cursor of a Line.Stream; what is not stderr counts as stdout.
+func (s StreamCursors) Of(stream string) Cursor {
+	if stream == StreamStderr {
+		return s.Stderr
+	}
+	return s.Stdout
+}
+
+// Set replaces the cursor Of returns.
+func (s *StreamCursors) Set(stream string, c Cursor) {
+	if stream == StreamStderr {
+		s.Stderr = c
+	} else {
+		s.Stdout = c
+	}
+}
+
+// Latest is the higher of the two cursors, zero when neither is set.
+func (s StreamCursors) Latest() Cursor {
+	if s.Stdout.Less(s.Stderr) {
+		return s.Stderr
+	}
+	return s.Stdout
 }
 
 // Pos is the line's position.
