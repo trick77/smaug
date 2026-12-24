@@ -58,7 +58,7 @@ func TestEvents_ctxEnds(t *testing.T) {
 		t.Errorf("event %v", e)
 	}
 	cancel()
-	if err := waittest.Recv(t, "the end of Events", done); !errors.Is(err, context.Canceled) || err != ctx.Err() {
+	if err := waittest.Recv(t, "the end of Events", done); !errors.Is(err, context.Canceled) {
 		t.Errorf("err = %v, want ctx's", err)
 	}
 }

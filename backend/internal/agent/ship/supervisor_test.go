@@ -161,9 +161,10 @@ func TestSupervisor_streamEndsWhileRunning(t *testing.T) {
 		for _, wait := range []time.Duration{readRetryFirst, 2 * readRetryFirst} {
 			s.end <- nil
 			rt.none(t, "at once")
-			time.Sleep(wait - 1)
+			// Fake time: the synctest bubble's clock, no real waiting.
+			time.Sleep(wait - time.Nanosecond)
 			rt.none(t, "just before the wait is over")
-			time.Sleep(1)
+			time.Sleep(time.Nanosecond)
 			s = rt.open(t, "a", true)
 		}
 	})
