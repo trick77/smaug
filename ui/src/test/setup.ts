@@ -5,3 +5,6 @@ import { configure } from "@testing-library/react";
 
 // A hang guard: findBy* and waitFor must not fail because a loaded machine is slow.
 configure({ asyncUtilTimeout: 30_000 });
+
+// jsdom has no layout: its scrollTo only prints "Not implemented".
+window.scrollTo = () => {};

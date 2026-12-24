@@ -21,7 +21,7 @@ export function parseRoute(pathname: string): Route {
 // navigate moves to an in-app URL.
 export function navigate(to: string) {
   window.history.pushState(null, "", to);
-  window.scrollTo?.(0, 0);
+  window.scrollTo(0, 0);
   window.dispatchEvent(new Event(navEvent));
 }
 
