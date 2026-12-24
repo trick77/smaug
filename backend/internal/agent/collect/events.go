@@ -7,19 +7,26 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"time"
 )
 
 // Event is a change of one container's life.
 type Event struct{ Action, ID string } // Action: "start" | "die" | "destroy"
 
 // eventsPath asks for exactly the events Event describes.
-var eventsPath = "/events?" + url.Values{
-	"filters": {`{"type":["container"],"event":["start","die","destroy"]}`}}.Encode()
+func eventsPath(since time.Time) string {
+	q := url.Values{"filters": {`{"type":["container"],"event":["start","die","destroy"]}`}}
+	if !since.IsZero() {
+		q.Set("since", sinceParam(since))
+	}
+	return "/events?" + q.Encode()
+}
 
-// Events follows the runtime's container events and calls emit for each. It returns ctx's error when ctx ended,
-// otherwise why the stream broke (io.EOF wrapped included): the caller reconnects and reconciles with List.
-func (r *Runtime) Events(ctx context.Context, emit func(Event)) error {
-	err := r.readEvents(ctx, emit)
+// Events follows the runtime's container events and calls emit for each, first for those the runtime remembers from
+// since on (Docker: the last 256 of all kinds; zero = only new ones). It returns ctx's error when ctx ended, otherwise
+// why the stream broke (io.EOF wrapped included): the caller reconnects and reconciles with List.
+func (r *Runtime) Events(ctx context.Context, since time.Time, emit func(Event)) error {
+	err := r.readEvents(ctx, since, emit)
 	if ctx.Err() != nil {
 		return ctx.Err()
 	}
@@ -27,12 +34,12 @@ func (r *Runtime) Events(ctx context.Context, emit func(Event)) error {
 }
 
 // readEvents runs one events request; it never returns nil.
-func (r *Runtime) readEvents(ctx context.Context, emit func(Event)) error {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, apiBase+eventsPath, nil)
+func (r *Runtime) readEvents(ctx context.Context, since time.Time, emit func(Event)) error {
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, apiBase+eventsPath(since), nil)
 	if err != nil {
 		return err
 	}
-	resp, err := r.stream.Do(req)
+	resp, err := r.events.Do(req)
 	if err != nil {
 		return err
 	}

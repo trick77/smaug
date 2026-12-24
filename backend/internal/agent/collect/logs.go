@@ -57,12 +57,28 @@ type LogOptions struct {
 	After  agentwire.StreamCursors // neither set: read from Since
 	Since  time.Time               // used only without After; zero = everything the runtime has
 	Follow bool                    // keep reading until the container stops or ctx ends
+	// ClockBack, if set, is told once when a stream's timestamps go back from mark to ts, before the line at ts: what
+	// comes until they pass mark is not above a cursor at mark.
+	ClockBack func(stream string, mark, ts time.Time)
+}
+
+// ErrGone is Logs' answer for a container that is removed, or being removed: Docker refuses its log with 409 then.
+// There is nothing to try again.
+var ErrGone = errors.New("the container is gone")
+
+// goneError marks err with ErrGone when it stands for a removed container.
+func goneError(err error) error {
+	var ae *answerError
+	if errors.As(err, &ae) && (ae.code == http.StatusNotFound || ae.code == http.StatusConflict) {
+		return fmt.Errorf("%w: %w", ErrGone, err)
+	}
+	return err
 }
 
 // Logs reads container id's log and calls emit for each line, in the runtime's order. It returns nil when the stream
 // ended (not following: all read; following: the container stopped), ctx's error when ctx ended, emit's error when emit
 // failed, any other error for a runtime fault (the error names socket and container; a log driver without reading
-// support, status 501, says so).
+// support, status 501, says so; ErrGone is in it when the container is gone).
 //
 // A line's position is reproducible: its TS is the runtime's, its N counts its stream's lines with exactly this TS.
 // What the runtime delivers as one message is one line, cut only above agentwire.MaxLineBytes; a line the runtime
@@ -80,14 +96,14 @@ func (r *Runtime) Logs(ctx context.Context, id string, opt LogOptions, emit func
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		return err // names the socket, and the container in its path
+		return goneError(err) // names the socket, and the container in its path
 	}
 	var emitErr error
-	m := &message{after: opt.After, emit: func(l agentwire.Line) error {
+	m := &message{after: opt.After, clockBack: opt.ClockBack, emit: func(l agentwire.Line) error {
 		emitErr = emit(l)
 		return emitErr
 	}}
-	err := r.readLogs(ctx, path+"/logs?"+logsQuery(opt), opt.Follow, info.Config.Tty, m)
+	err := r.readLogs(ctx, path+"/logs?"+logsQuery(opt), info.Config.Tty, m)
 	switch {
 	case err == nil:
 		return nil
@@ -96,8 +112,11 @@ func (r *Runtime) Logs(ctx context.Context, id string, opt LogOptions, emit func
 	case ctx.Err() != nil:
 		return ctx.Err()
 	}
-	return fmt.Errorf("socket %s: container %s: logs: %w", r.socket, id, err)
+	return fmt.Errorf("socket %s: container %s: logs: %w", r.socket, id, goneError(err))
 }
+
+// sinceParam is t as the API's since, exact to the nanosecond.
+func sinceParam(t time.Time) string { return fmt.Sprintf("%d.%09d", t.Unix(), t.Nanosecond()) }
 
 // logsQuery is the query of a logs request.
 //
@@ -116,22 +135,18 @@ func logsQuery(opt LogOptions) string {
 			q.Set("since", strconv.FormatInt(s, 10))
 		}
 	case opt.Since.Unix() > 0: // a zero time lies far before the epoch
-		q.Set("since", fmt.Sprintf("%d.%09d", opt.Since.Unix(), opt.Since.Nanosecond()))
+		q.Set("since", sinceParam(opt.Since))
 	}
 	return q.Encode()
 }
 
 // readLogs runs one logs request and feeds its messages to m.
-func (r *Runtime) readLogs(ctx context.Context, path string, follow, tty bool, m *message) error {
+func (r *Runtime) readLogs(ctx context.Context, path string, tty bool, m *message) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, apiBase+path, nil)
 	if err != nil {
 		return err
 	}
-	hc := r.stream
-	if follow {
-		hc = r.follow
-	}
-	resp, err := hc.Do(req)
+	resp, err := r.logs.Do(req)
 	if err != nil {
 		return err
 	}
@@ -159,7 +174,7 @@ func statusError(resp *http.Response) error {
 	if fault.Message != "" {
 		msg += ": " + fault.Message[:min(len(fault.Message), maxFault)]
 	}
-	return errors.New(msg)
+	return &answerError{code: resp.StatusCode, msg: msg}
 }
 
 // readFramed reads Docker's multiplexed stream: one message per frame.
@@ -267,10 +282,13 @@ func startsWith(br *bufio.Reader, p []byte) bool {
 
 // message turns the bytes of one runtime message after the other into lines. It holds at most one line's text.
 type message struct {
-	after agentwire.StreamCursors
-	emit  func(agentwire.Line) error
+	after     agentwire.StreamCursors
+	emit      func(agentwire.Line) error
+	clockBack func(stream string, mark, ts time.Time) // may be nil
 
-	next agentwire.StreamCursors // each stream's last timestamp and the next number in it; kept across messages
+	// Kept across messages, per stream:
+	next agentwire.StreamCursors // the last timestamp and the next number in it
+	high agentwire.StreamCursors // the highest timestamp; N = 1 once clockBack was told that it is behind that
 
 	stream  string
 	ts      time.Time
@@ -361,6 +379,7 @@ func (m *message) convert(hold int) error {
 // line numbers text and emits it when it is above its stream's cursor. A stream's equal timestamps come in a row,
 // whatever the other stream has in between, so the last one is all there is to remember.
 func (m *message) line() error {
+	m.watchClock()
 	pos := m.next.Of(m.stream)
 	if !pos.TS.Equal(m.ts) {
 		pos = agentwire.Cursor{TS: m.ts}
@@ -372,4 +391,21 @@ func (m *message) line() error {
 		return nil
 	}
 	return m.emit(l)
+}
+
+// watchClock tells clockBack when the message's timestamp is the first behind its stream's highest one. Not when the
+// cursor is past that mark already: a resume reads the lines around an old step once more.
+func (m *message) watchClock() {
+	high := m.high.Of(m.stream)
+	if !m.ts.Before(high.TS) {
+		if m.ts.After(high.TS) {
+			m.high.Set(m.stream, agentwire.Cursor{TS: m.ts})
+		}
+		return
+	}
+	if high.N > 0 || m.clockBack == nil || high.TS.Before(m.after.Of(m.stream).TS) {
+		return
+	}
+	m.high.Set(m.stream, agentwire.Cursor{TS: high.TS, N: 1})
+	m.clockBack(m.stream, high.TS, m.ts)
 }

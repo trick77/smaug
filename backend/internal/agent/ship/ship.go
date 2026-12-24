@@ -33,7 +33,7 @@ type Hub interface {
 type Runtime interface {
 	List(ctx context.Context) ([]collect.State, error)
 	Logs(ctx context.Context, id string, opt collect.LogOptions, emit func(agentwire.Line) error) error
-	Events(ctx context.Context, emit func(collect.Event)) error
+	Events(ctx context.Context, since time.Time, emit func(collect.Event)) error
 }
 
 // Options configure a Pipeline.
@@ -54,7 +54,8 @@ type Pipeline struct {
 
 // New builds a Pipeline; Run starts it.
 func New(opt Options) *Pipeline {
-	return &Pipeline{opt: opt, buf: newBuffer(opt.Buffer), status: &status{errs: map[string]string{}}}
+	return &Pipeline{opt: opt, buf: newBuffer(opt.Buffer),
+		status: &status{errs: map[string]string{}, behind: map[stream]clockStep{}}}
 }
 
 // Status is for the hello: why a container's log cannot be read, by container id, and what else the host's owner
@@ -66,7 +67,7 @@ func (p *Pipeline) Status() (containerErrors map[string]string, notes []string) 
 // Run ships until ctx ends, then stops the readers and flushes what is buffered for at most flushTimeout. What does
 // not arrive is read again after the next start: the hub's cursors are behind it. To be called once.
 func (p *Pipeline) Run(ctx context.Context) {
-	since := time.Now().Add(-p.opt.Backfill)
+	begun := time.Now()
 	sendCtx, stopSending := context.WithCancel(context.WithoutCancel(ctx))
 	defer stopSending()
 	drain := make(chan struct{})
@@ -77,7 +78,7 @@ func (p *Pipeline) Run(ctx context.Context) {
 		s.run(sendCtx, drain)
 	})
 	for _, rt := range p.opt.Runtimes {
-		reading.Go(func() { newSupervisor(rt, p, since).run(ctx) })
+		reading.Go(func() { newSupervisor(rt, p, begun).run(ctx) })
 	}
 	<-ctx.Done()
 	reading.Wait() // nothing may enter the buffer behind the sender's back
@@ -93,15 +94,43 @@ func (p *Pipeline) Run(ctx context.Context) {
 type status struct {
 	mu      sync.Mutex
 	errs    map[string]string // by container id
-	batches int               // refused by the hub
+	behind  map[stream]clockStep
+	batches int // refused by the hub
 	lines   int
 	last    string
+}
+
+// stream is one stream of one container.
+type stream struct{ id, name string }
+
+// clockStep is a clock that was set back while a stream was read. The hub drops the stream's lines up to mark: its
+// cursor is there, and their positions look stored.
+type clockStep struct {
+	mark time.Time // the highest timestamp before
+	back time.Duration
+}
+
+func (c clockStep) String() string {
+	return fmt.Sprintf("timestamps went back by %s at %s: lines may be dropped until the clock catches up", c.back,
+		c.mark.Format(time.RFC3339Nano))
 }
 
 func (s *status) get() (map[string]string, []string) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	errs := maps.Clone(s.errs)
+	for of := range s.behind {
+		out, err := s.behind[stream{of.id, agentwire.StreamStdout}], s.behind[stream{of.id, agentwire.StreamStderr}]
+		if of.name == agentwire.StreamStdout && err.mark.After(out.mark) ||
+			of.name == agentwire.StreamStderr && !err.mark.After(out.mark) {
+			continue // one step moves both streams: the later mark says it all
+		}
+		text := s.behind[of].String()
+		if errs[of.id] != "" {
+			text = errs[of.id] + "; " + text
+		}
+		errs[of.id] = text
+	}
 	if s.batches == 0 {
 		return errs, nil
 	}
@@ -125,7 +154,35 @@ func (s *status) fail(id, reason string) (isNew bool) {
 	return !had
 }
 
-// clear drops a container's error and reports whether it had one.
+// wentBack records a clock step and reports whether it is the container's first.
+func (s *status) wentBack(of stream, step clockStep) (isNew bool) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	_, out := s.behind[stream{of.id, agentwire.StreamStdout}]
+	_, err := s.behind[stream{of.id, agentwire.StreamStderr}]
+	s.behind[of] = step
+	return !out && !err
+}
+
+// reached drops a stream's clock step once a line is past its mark.
+func (s *status) reached(of stream, ts time.Time) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if step, ok := s.behind[of]; ok && ts.After(step.mark) {
+		delete(s.behind, of)
+	}
+}
+
+// forget drops everything about a container.
+func (s *status) forget(id string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	delete(s.errs, id)
+	delete(s.behind, stream{id, agentwire.StreamStdout})
+	delete(s.behind, stream{id, agentwire.StreamStderr})
+}
+
+// clear drops a container's read error and reports whether it had one.
 func (s *status) clear(id string) (had bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

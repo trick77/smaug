@@ -25,7 +25,8 @@ const (
 	podmanPing = "http://docker/libpod/_ping"
 	// requestTimeout bounds one call to the socket.
 	requestTimeout = 10 * time.Second
-	// headerTimeout bounds the wait for a stream's response headers.
+	// headerTimeout bounds the wait for the events stream's response headers: Docker 29.10 sends them at once, before
+	// any event (measured).
 	headerTimeout = 30 * time.Second
 	// maxBody caps a response body read from the socket.
 	maxBody = 32 << 20
@@ -37,8 +38,8 @@ const (
 type Runtime struct {
 	socket string
 	hc     *http.Client // short calls, bounded as a whole
-	stream *http.Client // logs read once, events: no total timeout, ctx ends them
-	follow *http.Client // logs followed live: no header timeout either, see New
+	events *http.Client // no total timeout, ctx ends the stream
+	logs   *http.Client // no header timeout either, see New
 }
 
 // New builds the Runtime for socket. Its http.Clients live as long as the Runtime: a transport per call would leak a
@@ -58,28 +59,31 @@ func New(socket string) *Runtime {
 	return &Runtime{
 		socket: socket,
 		hc:     &http.Client{Transport: transport(0), Timeout: requestTimeout},
-		stream: &http.Client{Transport: transport(headerTimeout)},
-		// Docker 29 sends a followed log's response headers only with its first line (measured): a header timeout would
-		// break off every container that is silent for that long.
-		follow: &http.Client{Transport: transport(0)},
+		events: &http.Client{Transport: transport(headerTimeout)},
+		// Docker 29 sends a log's response headers only with its first line (measured, followed). A header timeout would
+		// break off every container that is silent for that long, and a log so big that finding the first line takes
+		// longer would be scanned again and again.
+		logs: &http.Client{Transport: transport(0)},
 	}
 }
 
 // State is one container, running or not.
 type State struct {
-	agentwire.Container // Error stays ""
-	Running             bool
+	agentwire.Container           // Error stays ""
+	Running             bool      // as Docker counts: paused and restarting too
+	Created             time.Time // whole seconds; zero when the runtime does not say
 }
 
 // List returns every container, sorted by name; one without a name is left out, the hub refuses it. The error names
 // the socket.
 func (r *Runtime) List(ctx context.Context) ([]State, error) {
 	var cs []struct {
-		ID     string            `json:"Id"`
-		Names  []string          `json:"Names"`
-		Image  string            `json:"Image"`
-		State  string            `json:"State"`
-		Labels map[string]string `json:"Labels"`
+		ID      string            `json:"Id"`
+		Names   []string          `json:"Names"`
+		Image   string            `json:"Image"`
+		State   string            `json:"State"`
+		Created int64             `json:"Created"` // unix seconds
+		Labels  map[string]string `json:"Labels"`
 	}
 	if err := r.get(ctx, "/containers/json?all=1", &cs); err != nil {
 		return nil, err
@@ -91,8 +95,16 @@ func (r *Runtime) List(ctx context.Context) ([]State, error) {
 		if name == "" {
 			continue
 		}
-		out = append(out, State{Running: c.State == "running", Container: agentwire.Container{Runtime: kind,
-			Name: name, Image: c.Image, ID: c.ID, Excluded: c.Labels[agentwire.ExcludeLabel] == "true"}})
+		st := State{Container: agentwire.Container{Runtime: kind, Name: name, Image: c.Image, ID: c.ID,
+			Excluded: c.Labels[agentwire.ExcludeLabel] == "true"}}
+		switch c.State {
+		case "running", "paused", "restarting":
+			st.Running = true
+		}
+		if c.Created > 0 {
+			st.Created = time.Unix(c.Created, 0).UTC()
+		}
+		out = append(out, st)
 	}
 	slices.SortStableFunc(out, func(a, b State) int { return strings.Compare(a.Name, b.Name) })
 	return out, nil
@@ -142,6 +154,14 @@ func (r *Runtime) kind(ctx context.Context) string {
 	return "docker"
 }
 
+// answerError is a runtime's answer other than 200.
+type answerError struct {
+	code int
+	msg  string
+}
+
+func (e *answerError) Error() string { return e.msg }
+
 // get decodes the JSON answer of a GET into v.
 func (r *Runtime) get(ctx context.Context, path string, v any) error {
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, apiBase+path, nil)
@@ -155,7 +175,8 @@ func (r *Runtime) get(ctx context.Context, path string, v any) error {
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusOK {
 		_, _ = io.Copy(io.Discard, io.LimitReader(resp.Body, 4096))
-		return fmt.Errorf("socket %s: GET %s: status %d", r.socket, path, resp.StatusCode)
+		return fmt.Errorf("socket %s: GET %s: %w", r.socket, path,
+			&answerError{code: resp.StatusCode, msg: fmt.Sprintf("status %d", resp.StatusCode)})
 	}
 	if err := json.NewDecoder(io.LimitReader(resp.Body, maxBody)).Decode(v); err != nil {
 		return fmt.Errorf("socket %s: GET %s: decode: %w", r.socket, path, err)

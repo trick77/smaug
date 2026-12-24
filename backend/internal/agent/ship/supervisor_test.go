@@ -3,7 +3,9 @@ package ship
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
+	"log/slog"
 	"slices"
 	"strings"
 	"testing"
@@ -57,18 +59,53 @@ func TestSupervisor_whereReadingStarts(t *testing.T) {
 	}
 }
 
+// Until the hub's cursors are there only a container it cannot know is read: at once, it may be gone soon.
 func TestSupervisor_waitsForTheCursors(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
-		hub, rt := &fakeHub{cursorErrs: []error{errDown, errDown}}, newRuntime(state("a", true))
+		known := agentwire.StreamCursors{Stdout: line(5).Pos()}
+		hub := &fakeHub{cursors: agentwire.Cursors{Containers: map[string]agentwire.StreamCursors{"a": known}}}
+		for range 6 { // 1 to 32 s apart: over a minute
+			hub.cursorErrs = append(hub.cursorErrs, errDown)
+		}
+		begun := time.Now()
+		old, job := state("a", true), state("job", true)
+		old.Created = begun.Add(-time.Hour)
+		rt := newRuntime(old)
 		launch(t, hub, rt, nil)
 		rt.none(t, "without cursors")
-		time.Sleep(2 * time.Second) // the second attempt has failed too
-		rt.none(t, "without cursors")
-		if rt.looks() != 0 {
-			t.Error("containers listed before the cursors are there")
+		time.Sleep(3 * time.Second)
+
+		job.Created = begun.Add(3 * time.Second)
+		rt.set(old, job)
+		rt.events <- collect.Event{Action: "start", ID: "job"}
+		s := rt.open(t, "job", true)
+		if !s.opt.After.Latest().IsZero() || !s.opt.Since.IsZero() {
+			t.Errorf("a new container is read with %+v, want from its beginning", s.opt)
 		}
-		time.Sleep(10 * time.Second)
-		rt.open(t, "a", true)
+		s.lines <- line(7)
+		// The other one's events do not start a reader either.
+		rt.events <- collect.Event{Action: "die", ID: "a"}
+		rt.events <- collect.Event{Action: "start", ID: "a"}
+		rt.none(t, "without cursors")
+		rt.set(old)
+		rt.events <- collect.Event{Action: "die", ID: "job"}
+		synctest.Wait() // the supervisor has it before the reader ends
+		s.end <- nil
+		rt.open(t, "job", false).end <- nil
+		looks := rt.looks()
+		time.Sleep(reconcileEvery)
+		rt.none(t, "without cursors")
+		if rt.looks() == looks {
+			t.Fatal("no look since")
+		}
+
+		time.Sleep(time.Minute)
+		if s := rt.open(t, "a", true); s.opt.After != known {
+			t.Errorf("after %+v, want the hub's %+v", s.opt.After, known)
+		}
+		if got := hub.texts("job"); !slices.Equal(got, []string{"line 7"}) {
+			t.Errorf("the new container's lines %q", got)
+		}
 	})
 }
 
@@ -130,6 +167,11 @@ func TestSupervisor_restart(t *testing.T) {
 
 		rt.set(state("a", false))
 		s.end <- nil
+		s = rt.open(t, "a", false) // the follower's end proves nothing
+		if s.opt.After != want {
+			t.Errorf("the last read is after %+v, want %+v", s.opt.After, want)
+		}
+		s.end <- nil
 		rt.events <- collect.Event{Action: "die", ID: "a"}
 		rt.none(t, "read to its end")
 
@@ -166,6 +208,171 @@ func TestSupervisor_streamEndsWhileRunning(t *testing.T) {
 			rt.none(t, "just before the wait is over")
 			time.Sleep(time.Nanosecond)
 			s = rt.open(t, "a", true)
+		}
+	})
+}
+
+// A stream that ended early, and a container that dies before the next reader: its last lines are read at once, with
+// the event as well as without.
+func TestSupervisor_diesAfterAnEarlyEnd(t *testing.T) {
+	for _, event := range []bool{true, false} {
+		synctest.Test(t, func(t *testing.T) {
+			rt := newRuntime(state("a", true), state("other", false))
+			launch(t, &fakeHub{}, rt, nil)
+			var s *session
+			for _, o := range rt.opened() {
+				if o.id == "a" {
+					s = o
+				} else {
+					o.end <- nil
+				}
+			}
+			s.lines <- line(1)
+			s.end <- nil
+			rt.none(t, "still running")
+			rt.set(state("a", false), state("other", false))
+			if event {
+				rt.events <- collect.Event{Action: "die", ID: "a"}
+			} else {
+				rt.events <- collect.Event{Action: "start", ID: "unknown"} // any reason for a look
+			}
+			s = rt.open(t, "a", false)
+			if s.opt.After.Stdout != line(1).Pos() {
+				t.Errorf("event %t: read with %+v", event, s.opt)
+			}
+			s.end <- nil
+			looks := rt.looks()
+			time.Sleep(2 * reconcileEvery)
+			rt.none(t, "read to its end")
+			if rt.looks() == looks {
+				t.Error("no look since")
+			}
+		})
+	}
+}
+
+// What happens between a look and the runtime's taking the subscription is made up for, at the start and after a break;
+// an event that was seen already does no harm.
+func TestSupervisor_eventsBeforeTheSubscription(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		rt := newRuntime(state("a", false))
+		release := rt.hold()
+		launch(t, &fakeHub{}, rt, nil)
+		rt.open(t, "a", false).end <- nil
+		rt.none(t, "read to its end")
+		time.Sleep(time.Second)
+		rt.unseen("a", "start", "die")
+		rt.none(t, "before the subscription")
+		release()
+		rt.open(t, "a", false).end <- nil
+		rt.none(t, "read to its end")
+
+		release = rt.hold()
+		rt.broken <- io.EOF
+		time.Sleep(eventsRetryFirst)
+		rt.open(t, "a", false).end <- nil // for what may have happened before the look
+		rt.none(t, "read to its end")
+		time.Sleep(time.Second)
+		rt.unseen("a", "start", "die")
+		release()
+		rt.open(t, "a", false).end <- nil
+		rt.events <- collect.Event{Action: "die", ID: "a"}
+		rt.none(t, "a die that is dealt with")
+
+		// Replayed to a reader that is on the current run already.
+		rt.set(state("a", true))
+		rt.events <- collect.Event{Action: "start", ID: "a"}
+		s := rt.open(t, "a", true)
+		rt.events <- collect.Event{Action: "die", ID: "a"}
+		rt.events <- collect.Event{Action: "start", ID: "a"}
+		rt.none(t, "one reader is enough")
+		rt.set(state("a", false))
+		rt.events <- collect.Event{Action: "die", ID: "a"}
+		s.end <- nil
+		rt.open(t, "a", false).end <- nil
+		rt.none(t, "read to its end")
+	})
+}
+
+// The log of a container that is being removed is gone: no retry, no error, no warning.
+func TestSupervisor_containerGone(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		rt := newRuntime(state("a", true))
+		book := &logbook{}
+		p := launch(t, &fakeHub{}, rt, func(o *Options) {
+			o.Log = slog.New(slog.NewTextHandler(book, &slog.HandlerOptions{Level: slog.LevelDebug}))
+		})
+		s := rt.open(t, "a", true)
+		s.end <- errDown
+		synctest.Wait()
+		if errs, _ := p.Status(); errs["a"] == "" {
+			t.Fatal("no error of an ordinary fault")
+		}
+		before := strings.Count(book.String(), "\n")
+		rt.set(state("a", false)) // still listed
+		rt.events <- collect.Event{Action: "die", ID: "a"}
+		rt.open(t, "a", false).end <- fmt.Errorf("status 409: %w", collect.ErrGone)
+		synctest.Wait()
+		if errs, _ := p.Status(); len(errs) != 0 {
+			t.Errorf("errors %q", errs)
+		}
+		looks := rt.looks()
+		rt.events <- collect.Event{Action: "die", ID: "a"}
+		time.Sleep(2 * reconcileEvery)
+		rt.none(t, "gone")
+		if rt.looks() == looks {
+			t.Error("no look since")
+		}
+		added := strings.Split(strings.TrimSpace(book.String()), "\n")[before:]
+		if len(added) != 1 || !strings.Contains(added[0], "level=DEBUG") {
+			t.Errorf("logged %q, want one line at debug", added)
+		}
+	})
+}
+
+// A clock set back shows in the hello until the timestamps are past the old mark, whatever else the reader does.
+func TestSupervisor_clockBack(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		rt := newRuntime(state("a", true))
+		p := launch(t, &fakeHub{}, rt, nil)
+		status := func() string {
+			synctest.Wait()
+			errs, _ := p.Status()
+			return errs["a"]
+		}
+		const want = "timestamps went back by 6ns at 2026-01-01T00:00:00.000000009Z: lines may be dropped until the " +
+			"clock catches up"
+		s := rt.open(t, "a", true)
+		s.lines <- line(9)
+		if got := status(); got != "" {
+			t.Fatalf("status %q before the step", got)
+		}
+		s.opt.ClockBack(agentwire.StreamStdout, line(9).TS, line(3).TS)
+		s.lines <- line(3)
+		s.lines <- line(9) // not past it
+		if got := status(); got != want {
+			t.Errorf("status %q, want %q", got, want)
+		}
+
+		// The next reader comes across the same step again; its own fault is told too.
+		s.end <- errDown
+		if got := status(); got != errDown.Error()+"; "+want {
+			t.Errorf("status %q after a fault", got)
+		}
+		time.Sleep(readRetryFirst)
+		s = rt.open(t, "a", true)
+		s.opt.ClockBack(agentwire.StreamStdout, line(9).TS, line(3).TS)
+		s.lines <- agentwire.Line{TS: line(12).TS, Stream: agentwire.StreamStderr} // the other stream says nothing
+		if got := status(); got != want {
+			t.Errorf("status %q of the next reader, want %q", got, want)
+		}
+		if n := strings.Count(p.log.String(), "timestamps went back"); n != 1 ||
+			!strings.Contains(p.log.String(), "level=WARN msg=\"a container's timestamps went back") {
+			t.Errorf("%d warnings, want one:\n%s", n, p.log)
+		}
+		s.lines <- line(10)
+		if got := status(); got != "" {
+			t.Errorf("status %q once the clock has caught up", got)
 		}
 	})
 }

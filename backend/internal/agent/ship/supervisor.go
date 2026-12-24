@@ -2,6 +2,7 @@ package ship
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"strings"
 	"sync"
@@ -35,14 +36,17 @@ type supervisor struct {
 	buf    *buffer
 	status *status
 	log    *slog.Logger
+	begun  time.Time // the agent's start
 	since  time.Time // where a container without a position is read from
 
-	wg     sync.WaitGroup // readers and the events follower
-	events chan collect.Event
-	resync chan struct{} // the events stream is being opened again
-	done   chan ended
+	wg      sync.WaitGroup // readers, the events follower and the cursors' fetcher
+	events  chan collect.Event
+	resync  chan struct{} // the events stream is being opened again
+	done    chan ended
+	fetched chan map[string]agentwire.StreamCursors // the hub's cursors, once
 
-	cursors    map[string]agentwire.StreamCursors // the hub's, until the first look has handed them to the containers
+	known      bool                               // the hub's cursors have arrived
+	cursors    map[string]agentwire.StreamCursors // those of containers no look has seen yet; nil after the next one
 	containers map[string]*container
 	looked     time.Time // start of the last look
 	next       time.Time // the next look at the latest
@@ -52,10 +56,13 @@ type supervisor struct {
 // container is one container's state, kept until it is gone from the runtime's list.
 type container struct {
 	collect.State
+	fresh   bool                    // created after the agent's start: the hub cannot have a cursor for it
 	pos     agentwire.StreamCursors // how far it is read: in the buffer or stored
-	handled bool                    // it stands still and is read to its end
+	handled bool                    // it stands still and was read to its end since: by a reader that did not follow
+	gone    bool                    // the runtime refuses its log for good; still listed until the removal is through
 
 	reading   bool
+	followed  bool      // the last reader followed: the end of the log may be missing
 	started   time.Time // of the last reader
 	restarted bool      // a start event while reading: the reader may end with the previous run
 	died      bool      // a die event while reading
@@ -73,12 +80,13 @@ type ended struct {
 	err    error
 }
 
-// newSupervisor: since is the same for all containers and taken once, at the start. Counted back from the moment a
+// newSupervisor: the backfill counts from begun, the agent's start, for all containers. Counted back from the moment a
 // container is first seen, a short backfill would skip what a new one wrote before the agent got to it.
-func newSupervisor(rt Runtime, p *Pipeline, since time.Time) *supervisor {
-	return &supervisor{rt: rt, hub: p.opt.Hub, buf: p.buf, status: p.status, log: p.opt.Log, since: since,
+func newSupervisor(rt Runtime, p *Pipeline, begun time.Time) *supervisor {
+	return &supervisor{rt: rt, hub: p.opt.Hub, buf: p.buf, status: p.status, log: p.opt.Log,
+		begun: begun, since: begun.Add(-p.opt.Backfill),
 		events: make(chan collect.Event), resync: make(chan struct{}), done: make(chan ended),
-		containers: map[string]*container{},
+		fetched: make(chan map[string]agentwire.StreamCursors), containers: map[string]*container{},
 		listing: outage{log: p.opt.Log, broken: "listing containers failed, retrying",
 			repaired: "listing containers works again"}}
 }
@@ -86,10 +94,9 @@ func newSupervisor(rt Runtime, p *Pipeline, since time.Time) *supervisor {
 // run ends with ctx, after all its goroutines.
 func (s *supervisor) run(ctx context.Context) {
 	defer s.wg.Wait()
-	if !s.fetchCursors(ctx) {
-		return
-	}
-	s.wg.Go(func() { s.followEvents(ctx) })
+	from := time.Now() // before the first look
+	s.wg.Go(func() { s.followEvents(ctx, from) })
+	s.wg.Go(func() { s.fetchCursors(ctx) })
 	for {
 		s.look(ctx)
 		if !s.wait(ctx) {
@@ -98,35 +105,41 @@ func (s *supervisor) run(ctx context.Context) {
 	}
 }
 
-// fetchCursors asks the hub until it answers: reading before would send everything since the backfill again.
-func (s *supervisor) fetchCursors(ctx context.Context) bool {
+// fetchCursors asks the hub until it answers and hands the cursors to the loop. Until then only fresh containers are
+// read: any other would send everything since the backfill again.
+func (s *supervisor) fetchCursors(ctx context.Context) {
 	o := outage{log: s.log, broken: "fetching the hub's log cursors failed, retrying",
 		repaired: "fetched the hub's log cursors"}
 	wait := newHubBackoff()
 	for {
 		cs, err := s.hub.Cursors(ctx)
 		if ctx.Err() != nil {
-			return false
+			return
 		}
 		if err == nil {
 			o.end()
-			s.cursors = cs.Containers
-			return true
+			select {
+			case s.fetched <- cs.Containers:
+			case <-ctx.Done():
+			}
+			return
 		}
 		o.fail(err)
 		if !run.Sleep(ctx, wait.after(err)) {
-			return false
+			return
 		}
 	}
 }
 
-// followEvents hands the runtime's events to the loop and opens the stream again when it breaks.
-func (s *supervisor) followEvents(ctx context.Context) {
+// followEvents hands the runtime's events to the loop and opens the stream again when it breaks. Each stream starts
+// with the events since from, a time before the look that goes with it: what happens between that look and the
+// runtime's taking the subscription would be seen by neither. An event that the look has covered too does no harm.
+func (s *supervisor) followEvents(ctx context.Context, from time.Time) {
 	o := outage{log: s.log, broken: "container events broke off, reconnecting"}
 	wait := backoff{first: eventsRetryFirst, limit: eventsRetryMax}
 	for {
 		opened := time.Now()
-		err := s.rt.Events(ctx, func(e collect.Event) {
+		err := s.rt.Events(ctx, from, func(e collect.Event) {
 			select {
 			case s.events <- e:
 			case <-ctx.Done():
@@ -143,6 +156,7 @@ func (s *supervisor) followEvents(ctx context.Context) {
 		if !run.Sleep(ctx, wait.next()) {
 			return
 		}
+		from = time.Now()
 		select {
 		case s.resync <- struct{}{}:
 		case <-ctx.Done():
@@ -167,6 +181,13 @@ func (s *supervisor) wait(ctx context.Context) bool {
 				c.handled = false
 			}
 			need = true
+		case s.cursors = <-s.fetched:
+			s.known, need = true, true
+			for id, c := range s.containers {
+				if !c.fresh {
+					c.pos = s.cursors[id]
+				}
+			}
 		case r := <-s.done:
 			need = s.ended(ctx, r)
 		}
@@ -221,7 +242,8 @@ func (s *supervisor) look(ctx context.Context) {
 		seen[st.ID] = true
 		c := s.containers[st.ID]
 		if c == nil {
-			c = &container{pos: s.cursors[st.ID], backoff: backoff{first: readRetryFirst, limit: readRetryMax}}
+			c = &container{fresh: st.Created.After(s.begun), pos: s.cursors[st.ID],
+				backoff: backoff{first: readRetryFirst, limit: readRetryMax}}
 			s.containers[st.ID] = c
 		}
 		c.State = st
@@ -231,15 +253,18 @@ func (s *supervisor) look(ctx context.Context) {
 	for id, c := range s.containers {
 		if !seen[id] && !c.reading { // a reader may still be busy with the rest of a removed container
 			delete(s.containers, id)
-			s.status.clear(id)
+			s.status.forget(id)
 		}
 	}
 }
 
+// waits reports whether c's position is not known yet.
+func (s *supervisor) waits(c *container) bool { return !s.known && !c.fresh }
+
 // check starts the reader a listed container lacks.
 func (s *supervisor) check(ctx context.Context, c *container) {
 	switch {
-	case c.Excluded:
+	case c.Excluded, c.gone, s.waits(c):
 	case c.reading:
 		// A followed log shows no sign of life before its first line, so staying connected counts as reading again.
 		if s.looked.Sub(c.started) >= reconcileEvery {
@@ -247,7 +272,7 @@ func (s *supervisor) check(ctx context.Context, c *container) {
 		}
 	case !c.Running && c.handled:
 		c.retryAt = time.Time{}
-	case c.retryAt.After(s.looked):
+	case c.retryAt.After(s.looked) && (c.Running || !c.followed): // the end of a log cannot wait, it may be removed
 	default:
 		s.start(ctx, c, c.Running)
 	}
@@ -262,7 +287,7 @@ func (s *supervisor) event(ctx context.Context, e collect.Event) bool {
 		return false
 	case c == nil:
 		return true // only the list knows its name and labels
-	case c.Excluded:
+	case c.Excluded, c.gone, s.waits(c):
 		return false
 	case e.Action == "start":
 		if c.reading {
@@ -281,13 +306,18 @@ func (s *supervisor) event(ctx context.Context, e collect.Event) bool {
 
 // start begins to read c where it was left.
 func (s *supervisor) start(ctx context.Context, c *container, follow bool) {
-	c.reading, c.started = true, time.Now()
+	c.reading, c.followed, c.started = true, follow, time.Now()
 	c.handled, c.restarted, c.died, c.retryAt = false, false, false, time.Time{}
-	opt := collect.LogOptions{After: c.pos, Follow: follow}
-	if c.pos.Latest().IsZero() {
+	src := &source{id: c.ID, name: cut(c.Name), image: cut(c.Image), runtime: c.Runtime}
+	opt := collect.LogOptions{After: c.pos, Follow: follow, ClockBack: func(name string, mark, ts time.Time) {
+		step := clockStep{mark: mark, back: mark.Sub(ts)}
+		if s.status.wentBack(stream{src.id, name}, step) {
+			s.log.Warn("a container's "+step.String(), "container", src.name)
+		}
+	}}
+	if c.pos.Latest().IsZero() && !c.fresh { // a fresh one from its beginning
 		opt.Since = s.since
 	}
-	src := &source{id: c.ID, name: cut(c.Name), image: cut(c.Image), runtime: c.Runtime}
 	r := ended{id: c.ID, follow: follow, pos: c.pos}
 	s.wg.Go(func() {
 		r.err = s.rt.Logs(ctx, src.id, opt, func(l agentwire.Line) error {
@@ -295,6 +325,7 @@ func (s *supervisor) start(ctx context.Context, c *container, follow bool) {
 				return err
 			}
 			r.pos.Set(l.Stream, l.Pos())
+			s.status.reached(stream{src.id, l.Stream}, l.TS)
 			if !r.read {
 				r.read = true
 				s.readsAgain(src.id, src.name)
@@ -314,14 +345,25 @@ func (s *supervisor) ended(ctx context.Context, r ended) bool {
 	c.reading, c.pos = false, r.pos
 	now := time.Now()
 	lived := now.Sub(c.started)
+	if errors.Is(r.err, collect.ErrGone) {
+		c.gone = true
+		s.status.forget(c.ID)
+		s.log.DebugContext(ctx, "a container is gone, its log with it", "container", c.Name, logging.Err(r.err))
+		return true // forgets it
+	}
 	if r.err == nil {
 		s.readsAgain(c.ID, c.Name)
-		c.handled = !c.restarted
+		// The end of a followed stream does not tell that the container stopped, or that its last lines were in it.
+		c.handled = !r.follow && !c.restarted
 		if r.follow && !c.restarted && lived < readRetryFirst {
 			// Should it still run, the runtime ends the stream at once each time: no tight loop.
 			c.retryAt = now.Add(c.backoff.next())
 		} else {
 			c.backoff.reset()
+		}
+		if r.follow && !c.restarted && c.died {
+			s.start(ctx, c, false)
+			return false
 		}
 		return r.follow || c.restarted
 	}
