@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"log/slog"
+	"net"
 	"os"
 	"path/filepath"
 	"sync"
@@ -183,6 +184,7 @@ func serve(log *slog.Logger) error {
 	srv := httpx.NewServer(cfg.Addr, httpapi.New(httpapi.Deps{Log: log, Dist: web.Dist(), Store: st,
 		PingLogDB: logs.Ping, AdminToken: cfg.AdminToken, AuthDisabled: cfg.AuthDisabled, TrustedHops: hops,
 		OIDC: browserSignIn(ctx, cfg, log, &background)}))
-	log.Info("started", "addr", cfg.Addr)
-	return httpx.Serve(ctx, srv, shutdownTimeout)
+	return httpx.ServeReady(ctx, srv, shutdownTimeout, func(net.Addr) {
+		log.Info("started", "addr", cfg.Addr)
+	})
 }
