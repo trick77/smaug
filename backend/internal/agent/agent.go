@@ -22,12 +22,22 @@ import (
 // retryFirst is the wait after a failed post, doubled per failure up to agentwire.Interval.
 const retryFirst = 5 * time.Second
 
+// Status says how reading logs goes: why a container's log cannot be read, by container id, and notes on the host. It
+// must not wait: the hello is the sign that the agent lives, whatever the logs do.
+type Status func() (containerErrors map[string]string, notes []string)
+
 // Collect builds one hello. Containers is nil only when no socket answered, so the hub keeps what it has; with one of
 // several sockets down it holds the others' containers and Errors says which failed. What the hub would refuse is
-// left out with a note: one odd container must not silence the host.
-func Collect(ctx context.Context, cfg config.Config, runtimes []*collect.Runtime, version string) agentwire.Hello {
+// left out with a note: one odd container must not silence the host. A nil status adds nothing.
+func Collect(ctx context.Context, cfg config.Config, runtimes []*collect.Runtime, version string,
+	status Status) agentwire.Hello {
 	hello := agentwire.Hello{Schema: agentwire.Schema, AgentVersion: cut(version),
 		Hostname: cut(collect.Hostname(cfg.HostnameFile))}
+	var logErrs map[string]string
+	var notes []string
+	if status != nil {
+		logErrs, notes = status()
+	}
 	dropped := 0
 	for _, rt := range runtimes {
 		cs, err := rt.Containers(ctx)
@@ -40,20 +50,24 @@ func Collect(ctx context.Context, cfg config.Config, runtimes []*collect.Runtime
 		}
 		for _, c := range cs {
 			if len(c.Name) > agentwire.MaxField || len(c.Image) > agentwire.MaxField ||
-				len(hello.Containers) == agentwire.MaxContainers {
+				len(c.ID) > agentwire.MaxField || len(hello.Containers) == agentwire.MaxContainers {
 				dropped++
 				continue
 			}
+			c.Error = cut(logErrs[c.ID])
 			hello.Containers = append(hello.Containers, c)
 		}
 	}
 	if dropped > 0 {
-		// Leaves room for the note: the hub refuses a longer list.
-		hello.Errors = hello.Errors[:min(len(hello.Errors), agentwire.MaxErrors-1)]
-		hello.Errors = append(hello.Errors, fmt.Sprintf("%d containers left out: more than %d, or a name or image "+
-			"over %d bytes", dropped, agentwire.MaxContainers, agentwire.MaxField))
+		notes = append(notes, fmt.Sprintf("%d containers left out: more than %d, or a name, image or id over %d bytes",
+			dropped, agentwire.MaxContainers, agentwire.MaxField))
 	}
-	hello.Errors = hello.Errors[:min(len(hello.Errors), agentwire.MaxErrors)]
+	// Leaves room for the notes: the hub refuses a longer list.
+	notes = notes[:min(len(notes), agentwire.MaxErrors)]
+	hello.Errors = hello.Errors[:min(len(hello.Errors), agentwire.MaxErrors-len(notes))]
+	for _, n := range notes {
+		hello.Errors = append(hello.Errors, cut(n))
+	}
 	return hello
 }
 

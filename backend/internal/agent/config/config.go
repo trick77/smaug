@@ -5,6 +5,7 @@ import (
 	"path/filepath"
 	"slices"
 	"strings"
+	"time"
 
 	"github.com/trick77/ship/kit/env"
 )
@@ -17,6 +18,12 @@ const (
 	DefaultHostnameFile = "/host/etc/hostname"
 	// TokenPrefix starts every agent token; the hub's enroll.Prefix, which the agent must not import.
 	TokenPrefix = "agt_"
+
+	DefaultBackfill  = 24 * time.Hour
+	DefaultBufferMiB = 64
+	// minBufferMiB leaves room for some full batches; maxBufferMiB only keeps the bytes an int.
+	minBufferMiB = 8
+	maxBufferMiB = 1 << 20
 )
 
 // Config holds the agent's runtime settings.
@@ -29,6 +36,10 @@ type Config struct {
 	Sockets []string
 	// HostnameFile holds the host's name; a missing or empty file falls back to os.Hostname().
 	HostnameFile string
+	// Backfill is how far before the agent's start the log of a container the hub does not know yet is read.
+	Backfill time.Duration
+	// Buffer is how many bytes of log lines are held while the hub does not take them.
+	Buffer int
 }
 
 // Load reads the configuration through lookup (os.Getenv in production, a map in tests) and reports every fault at
@@ -40,8 +51,29 @@ func Load(lookup func(string) string) (Config, error) {
 		Token:        token(r, "AGENT_TOKEN"),
 		Sockets:      sockets(r, "AGENT_SOCKETS"),
 		HostnameFile: r.String("AGENT_HOSTNAME_FILE", DefaultHostnameFile),
+		Backfill:     backfill(r, "AGENT_BACKFILL"),
+		Buffer:       buffer(r, "AGENT_BUFFER_MIB"),
 	}
 	return cfg, r.Err()
+}
+
+// backfill reads a duration that may be 0: nothing from before the start.
+func backfill(r *env.Reader, name string) time.Duration {
+	d := r.Duration(name, DefaultBackfill)
+	if d < 0 {
+		r.Fail("%s: %s is negative", name, d)
+	}
+	return d
+}
+
+// buffer reads a size in MiB and returns bytes.
+func buffer(r *env.Reader, name string) int {
+	n := r.Int(name, DefaultBufferMiB)
+	if n < minBufferMiB || n > maxBufferMiB {
+		r.Fail("%s: %d is not between %d and %d (MiB)", name, n, minBufferMiB, maxBufferMiB)
+		return 0
+	}
+	return n << 20
 }
 
 // hubURL reads the required hub URL: http(s), a host, no path beyond "/", no query; a trailing slash is dropped.

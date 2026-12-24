@@ -37,7 +37,8 @@ func docker(t *testing.T, names ...string) *collect.Runtime {
 	}
 	list := make([]map[string]any, 0, len(names))
 	for _, n := range names {
-		list = append(list, map[string]any{"Names": []string{"/" + n}, "Image": "img", "State": "running"})
+		list = append(list, map[string]any{"Names": []string{"/" + n}, "Image": "img", "State": "running",
+			"Id": "id-" + n})
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /containers/json", func(w http.ResponseWriter, _ *http.Request) {
@@ -52,7 +53,7 @@ func docker(t *testing.T, names ...string) *collect.Runtime {
 func TestCollect(t *testing.T) {
 	missing := collect.New(filepath.Join(t.TempDir(), "none.sock"))
 	collectFrom := func(rts ...*collect.Runtime) agentwire.Hello {
-		return Collect(t.Context(), config.Config{HostnameFile: "/nonexistent"}, rts, "1.0.0")
+		return Collect(t.Context(), config.Config{HostnameFile: "/nonexistent"}, rts, "1.0.0", nil)
 	}
 	hello := collectFrom(docker(t, "flow"), missing)
 	if hello.Schema != agentwire.Schema || hello.AgentVersion != "1.0.0" || len(hello.Containers) != 1 ||
@@ -68,6 +69,21 @@ func TestCollect(t *testing.T) {
 	}
 }
 
+func TestCollect_status(t *testing.T) {
+	long := strings.Repeat("é", agentwire.MaxField)
+	hello := Collect(t.Context(), config.Config{}, []*collect.Runtime{docker(t, "a", "b")}, "v",
+		func() (map[string]string, []string) {
+			return map[string]string{"id-b": long, "id-gone": "x"}, []string{"1 batches refused"}
+		})
+	if len(hello.Containers) != 2 || hello.Containers[0].Error != "" ||
+		hello.Containers[1].Error != long[:agentwire.MaxField] {
+		t.Errorf("containers %+v, want the error on b, cut", hello.Containers)
+	}
+	if len(hello.Errors) != 1 || hello.Errors[0] != "1 batches refused" {
+		t.Errorf("errors %q", hello.Errors)
+	}
+}
+
 func TestCollect_keepsTheHubsLimits(t *testing.T) {
 	names := []string{strings.Repeat("x", agentwire.MaxField+1)}
 	for i := range agentwire.MaxContainers + 1 {
@@ -77,12 +93,15 @@ func TestCollect_keepsTheHubsLimits(t *testing.T) {
 	for range agentwire.MaxErrors + 1 {
 		rts = append(rts, collect.New(filepath.Join(t.TempDir(), strings.Repeat("é", agentwire.MaxField))))
 	}
-	hello := Collect(t.Context(), config.Config{}, rts, "v")
+	hello := Collect(t.Context(), config.Config{}, rts, "v", func() (map[string]string, []string) {
+		return nil, []string{"refused " + strings.Repeat("x", agentwire.MaxField)}
+	})
 	if len(hello.Containers) != agentwire.MaxContainers || len(hello.Errors) != agentwire.MaxErrors {
 		t.Fatalf("%d containers, %d errors", len(hello.Containers), len(hello.Errors))
 	}
-	if note := hello.Errors[len(hello.Errors)-1]; !strings.HasPrefix(note, "2 containers left out") {
-		t.Errorf("last error = %q, want the note on what was left out", note)
+	if notes := hello.Errors[len(hello.Errors)-2:]; !strings.HasPrefix(notes[0], "refused ") ||
+		!strings.HasPrefix(notes[1], "2 containers left out") {
+		t.Errorf("last errors = %q, want the notes", notes)
 	}
 	for _, e := range hello.Errors {
 		if len(e) > agentwire.MaxField {

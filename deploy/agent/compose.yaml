@@ -7,6 +7,9 @@
 # Access to the Docker socket is root-equivalent, and a read-only bind does not make the API read-only (it only stops
 # replacing the socket file). Hence a read-only, capability-less container that listens on nothing: no ports, no
 # healthcheck.
+#
+# It collects the log of every container on the host except those labelled `smaug.exclude=true` (e.g. a proxy whose log
+# is an access log). Labels are fixed when a container is created: set it in that service's compose file and re-create.
 services:
   smaug-agent:
     image: ghcr.io/trick77/smaug-agent:latest
@@ -19,6 +22,10 @@ services:
     cap_drop: [ALL]
     security_opt:
       - no-new-privileges:true
+    # A bug must not take the host's memory; Go collects harder before the limit. Raise both with AGENT_BUFFER_MIB.
+    mem_limit: 256m
+    environment:
+      GOMEMLIMIT: 200MiB
     env_file: .env
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock:ro

@@ -5,6 +5,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 )
 
 func load(over map[string]string) (Config, error) {
@@ -16,9 +17,13 @@ func load(over map[string]string) (Config, error) {
 func TestLoad(t *testing.T) {
 	cfg, err := load(nil)
 	want := Config{HubURL: "https://logs.example.com", Token: "agt_topsecret", Sockets: []string{DefaultSocket},
-		HostnameFile: DefaultHostnameFile}
+		HostnameFile: DefaultHostnameFile, Backfill: 24 * time.Hour, Buffer: 64 << 20}
 	if err != nil || !reflect.DeepEqual(cfg, want) {
 		t.Errorf("Load = %+v, %v, want %+v", cfg, err, want)
+	}
+	cfg, err = load(map[string]string{"AGENT_BACKFILL": "0s", "AGENT_BUFFER_MIB": "8"})
+	if err != nil || cfg.Backfill != 0 || cfg.Buffer != 8<<20 {
+		t.Errorf("smallest values = %s, %d, %v", cfg.Backfill, cfg.Buffer, err)
 	}
 	cfg, err = load(map[string]string{"AGENT_SOCKETS": "/a.sock,/b.sock"})
 	if err != nil || !reflect.DeepEqual(cfg.Sockets, []string{"/a.sock", "/b.sock"}) {
@@ -35,6 +40,9 @@ func TestLoad_faults(t *testing.T) {
 		"foreign token":   {"AGENT_TOKEN", "hunter2", "must start with agt_"},
 		"relative socket": {"AGENT_SOCKETS", "docker.sock", "not an absolute path"},
 		"socket twice":    {"AGENT_SOCKETS", "/a.sock,/a.sock", "listed twice"},
+		"backfill":        {"AGENT_BACKFILL", "-1h", "negative"},
+		"small buffer":    {"AGENT_BUFFER_MIB", "7", "not between 8 and"},
+		"huge buffer":     {"AGENT_BUFFER_MIB", "99999999999999", "not between 8 and"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, err := load(map[string]string{tc.key: tc.value})
