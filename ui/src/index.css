@@ -1,0 +1,372 @@
+@import "tailwindcss";
+
+/* Self-hosted variable text fonts (src/fonts/): sans for the interface, serif
+   for titles, mono for versions and log lines. */
+@font-face {
+  font-family: "App Sans";
+  src: url("./fonts/SansWebVariable-TextRegular.woff2") format("woff2");
+  font-weight: 300 800;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "App Serif";
+  src: url("./fonts/SerifWebVariable-TextRegular.woff2") format("woff2");
+  font-weight: 300 800;
+  font-style: normal;
+  font-display: swap;
+}
+
+@font-face {
+  font-family: "App Mono";
+  src: url("./fonts/MonoVariableVariable-Regular.woff2") format("woff2");
+  font-weight: 400;
+  font-style: normal;
+  font-display: swap;
+}
+
+/* Warm charcoal, dark only. Red and ochre are the only loud colours; green is
+   a small confirmation, everything else a warm grey. The sign-in page copies
+   this palette (backend/internal/httpapi/templates/layout.gohtml). */
+@theme {
+  --color-bg: #1f1f1e;
+  --color-panel: #1b1b1a;
+  --color-raised: #2a2a28;
+  --color-border: #323230;
+  --color-line: #4b4a46;
+  --color-ink: #faf9f5;
+  --color-text: #e8e6dc;
+  --color-muted: #9c9a92;
+  --color-faint: #8f8b82;
+  --color-bad: #d9534f;
+  --color-warn: #e0b46a;
+  --color-ok: #5fa97a;
+  --color-off: #55534d;
+  --font-sans:
+    "App Sans", system-ui, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+  --font-serif: "App Serif", Georgia, "Times New Roman", Times, serif;
+  --font-mono: "App Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+}
+
+html {
+  color-scheme: dark;
+}
+
+body {
+  margin: 0;
+  background: var(--color-bg);
+  color: var(--color-text);
+  font-family: var(--font-sans);
+  font-size: 15px;
+  line-height: 1.5;
+  /* macOS draws light text on dark too bold without it. */
+  -webkit-font-smoothing: antialiased;
+}
+
+/* In the base layer, so a component's own rules win. */
+@layer base {
+  h1 {
+    color: var(--color-ink);
+  }
+
+  a {
+    color: inherit;
+    text-decoration: none;
+    text-underline-offset: 3px;
+  }
+  a:hover {
+    text-decoration: underline;
+  }
+
+  :focus-visible {
+    outline: 2px solid var(--color-ink);
+    outline-offset: 2px;
+  }
+}
+
+@layer components {
+  /* The page frame: the bar's line runs the full width, its content sits on
+     the page's edges. */
+  .top {
+    --edge: 24px;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 4px;
+    padding: 8px max(var(--edge), calc((100% - 1440px) / 2 + var(--edge)));
+    border-bottom: 1px solid var(--color-raised);
+    font-size: 14px;
+  }
+  .wordmark {
+    margin-right: 16px;
+    color: var(--color-ink);
+    font: 500 25px/44px var(--font-serif);
+  }
+  .wordmark:hover {
+    text-decoration: none;
+  }
+  .nav {
+    display: flex;
+    gap: 4px;
+  }
+  .nav a {
+    padding: 0 12px;
+    border-radius: 8px;
+    color: var(--color-muted);
+    line-height: 44px;
+  }
+  .nav a:hover {
+    color: var(--color-ink);
+    text-decoration: none;
+  }
+  .nav a.on {
+    background: var(--color-raised);
+    color: var(--color-ink);
+  }
+  .user {
+    display: flex;
+    align-items: center;
+    gap: 18px;
+    min-width: 0;
+    margin-left: auto;
+    color: var(--color-muted);
+    font-size: 13px;
+  }
+  .user-name {
+    min-width: 0;
+    max-width: 220px;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .signout {
+    min-height: 44px;
+    padding: 0 12px;
+    border: 1px solid var(--color-border);
+    border-radius: 8px;
+    white-space: nowrap;
+    cursor: pointer;
+  }
+  .signout:hover {
+    border-color: var(--color-line);
+    color: var(--color-ink);
+  }
+  .page {
+    max-width: 1440px;
+    margin: 0 auto;
+    padding: 22px 24px 64px;
+  }
+  .title {
+    margin: 0 0 18px;
+    font: 500 30px/1.2 var(--font-serif);
+  }
+
+  /* What belongs together sits on a panel. A wide table scrolls inside it. */
+  .panel {
+    overflow-x: auto;
+    border: 1px solid var(--color-border);
+    border-radius: 12px;
+    background: linear-gradient(#20201e, var(--color-panel));
+    box-shadow:
+      inset 0 1px 0 rgb(255 255 255 / 0.03),
+      0 12px 30px rgb(0 0 0 / 0.28);
+  }
+  .empty {
+    margin: 0;
+    padding: 16px 18px;
+    color: var(--color-muted);
+  }
+  .empty a {
+    color: var(--color-text);
+    text-decoration: underline 1px var(--color-line);
+  }
+  .empty a:hover {
+    text-decoration-color: currentColor;
+  }
+  .empty b {
+    display: block;
+    color: var(--color-ink);
+    font-weight: 500;
+  }
+
+  /* Text. */
+  .l2 {
+    display: block;
+    color: var(--color-muted);
+    font-size: 13px;
+    overflow-wrap: anywhere;
+  }
+  .code,
+  .ver {
+    font-family: var(--font-mono);
+    font-size: 0.94em;
+  }
+  .code {
+    color: var(--color-text);
+    overflow-wrap: anywhere;
+  }
+  .ver {
+    white-space: nowrap;
+  }
+  .l2.warn-t,
+  .warn-t {
+    color: var(--color-warn);
+  }
+
+  .dot {
+    flex: none;
+    display: inline-block;
+    width: 8px;
+    height: 8px;
+    margin-right: 8px;
+    border-radius: 50%;
+    background: var(--color-off);
+  }
+  .dot-ok {
+    background: var(--color-ok);
+  }
+  .dot-warn {
+    background: var(--color-warn);
+  }
+
+  .btn {
+    display: inline-flex;
+    align-items: center;
+    min-height: 44px;
+    padding: 0 18px;
+    border: 1px solid var(--color-line);
+    border-radius: 8px;
+    color: var(--color-ink);
+    font: 500 15px var(--font-sans);
+    cursor: pointer;
+  }
+  .btn:hover {
+    border-color: var(--color-ink);
+  }
+  .error-note {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px 16px;
+    align-items: center;
+    justify-content: space-between;
+    margin: 0 0 18px;
+    padding: 12px 18px;
+    border: 1px solid var(--color-bad);
+    border-radius: 12px;
+    background: rgb(217 83 79 / 0.12);
+    overflow-wrap: anywhere;
+  }
+
+  /* Tables: a line per row, on a panel. */
+  table.t {
+    width: 100%;
+    border-collapse: collapse;
+    font-size: 14px;
+  }
+  .t th {
+    padding: 10px 14px;
+    border-bottom: 1px solid var(--color-border);
+    color: var(--color-faint);
+    font-size: 11.5px;
+    font-weight: 500;
+    letter-spacing: 0.1em;
+    text-align: left;
+    text-transform: uppercase;
+    white-space: nowrap;
+  }
+  .t td {
+    padding: 10px 14px;
+    border-bottom: 1px solid var(--color-raised);
+    vertical-align: top;
+  }
+  .t tr > :first-child {
+    padding-left: 18px;
+  }
+  .t tr > :last-child {
+    padding-right: 18px;
+  }
+  .t tbody tr:last-child td {
+    border-bottom: 0;
+  }
+
+  .skeleton {
+    display: block;
+    height: 12px;
+    border-radius: 4px;
+    background: var(--color-raised);
+    animation: pulse 1.6s ease-in-out infinite;
+  }
+}
+
+@keyframes pulse {
+  50% {
+    opacity: 0.45;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .skeleton {
+    animation: none;
+  }
+}
+
+/* A phone: tables become one card per row with each cell labelled by its
+   column. */
+@media (max-width: 720px) {
+  .top {
+    --edge: 16px;
+  }
+  .wordmark {
+    margin-right: 8px;
+  }
+  .user-name {
+    display: none;
+  }
+  .page {
+    padding: 16px 16px 48px;
+  }
+  .title {
+    font-size: 26px;
+  }
+  .t thead {
+    display: none;
+  }
+  .t,
+  .t tbody,
+  .t tr {
+    display: block;
+  }
+  .t tr {
+    padding: 12px 18px;
+    border-bottom: 1px solid var(--color-raised);
+  }
+  .t tbody tr:last-child {
+    border-bottom: 0;
+  }
+  .t tr > td:is(td, :first-child, :last-child) {
+    display: flex;
+    gap: 16px;
+    align-items: baseline;
+    justify-content: space-between;
+    padding: 3px 0;
+    border-bottom: 0;
+    text-align: right;
+  }
+  .t td > * {
+    min-width: 0;
+  }
+  .t td[data-label]::before {
+    content: attr(data-label);
+    flex: none;
+    color: var(--color-muted);
+    font: 400 13px var(--font-sans);
+  }
+  .t tr > td.cell-head:is(td, :first-child, :last-child),
+  .t .skeleton-row td:is(td, :first-child, :last-child) {
+    display: block;
+    padding-bottom: 6px;
+    text-align: left;
+    font-size: 15px;
+  }
+}
