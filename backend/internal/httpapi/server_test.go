@@ -18,7 +18,9 @@ import (
 
 	"github.com/trick77/ship/kit/version"
 
+	"github.com/trick77/smaug/internal/agentwire"
 	"github.com/trick77/smaug/internal/enroll"
+	"github.com/trick77/smaug/internal/logdb"
 	"github.com/trick77/smaug/internal/store"
 )
 
@@ -224,6 +226,42 @@ func TestLoggedClientAddress(t *testing.T) {
 		slog.SetDefault(old)
 		if out := logs.String(); strings.Count(out, " ip="+want+" ")+strings.Count(out, " ip="+want+"\n") != 2 {
 			t.Errorf("%d hops: want %s in both lines:\n%s", hops, want, out)
+		}
+	}
+}
+
+// What an agent does successfully stays below Info, or the hub's own log would feed itself; the rest is logged as ever.
+func TestAccessLogLevel(t *testing.T) {
+	var logs bytes.Buffer
+	log := slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
+	var recs []logdb.Record
+	fx := newFixture(t, func(d *Deps) { d.Log = log }, keep(&recs))
+	for _, tc := range []struct {
+		what, path string
+		do         func() *httptest.ResponseRecorder
+		code       int
+		level      string
+	}{
+		{"hello", agentwire.Path, func() *httptest.ResponseRecorder { return fx.hello(t, hostToken, validHello()) },
+			http.StatusNoContent, "DEBUG"},
+		{"batch", agentwire.LogsPath, func() *httptest.ResponseRecorder { return fx.post(hostToken, encode(t, batch())) },
+			http.StatusOK, "DEBUG"},
+		{"unknown agent", agentwire.Path, func() *httptest.ResponseRecorder { return fx.hello(t, "agt_other", validHello()) },
+			http.StatusUnauthorized, "INFO"},
+		{"bad batch", agentwire.LogsPath, func() *httptest.ResponseRecorder { return fx.post(hostToken, nil) },
+			http.StatusBadRequest, "WARN"},
+		{"API", "/api/v1/hosts", func() *httptest.ResponseRecorder {
+			return fx.do(http.MethodGet, "/api/v1/hosts", "", "Authorization", "Bearer "+adminToken)
+		}, http.StatusOK, "INFO"},
+	} {
+		logs.Reset()
+		if rec := tc.do(); rec.Code != tc.code {
+			t.Errorf("%s = %d, want %d", tc.what, rec.Code, tc.code)
+		}
+		out := logs.String()
+		if strings.Count(out, "\n") != 1 || !strings.Contains(out, "level="+tc.level+" msg=http_request") ||
+			!strings.Contains(out, "path="+tc.path+" ") {
+			t.Errorf("%s: want one %s line:\n%s", tc.what, tc.level, out)
 		}
 	}
 }

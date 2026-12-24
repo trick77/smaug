@@ -150,6 +150,30 @@ func browserSignIn(ctx context.Context, cfg config.Config, log *slog.Logger, wg 
 	return svc
 }
 
+// Log cursors that have not moved for cursorTTL belong to containers long gone; every pruneInterval they are deleted.
+const (
+	cursorTTL     = 30 * 24 * time.Hour
+	pruneInterval = 24 * time.Hour
+)
+
+// pruneCursors deletes old log cursors now and every pruneInterval until ctx ends.
+func pruneCursors(ctx context.Context, st *store.Store, log *slog.Logger) {
+	for {
+		n, err := st.PruneCursors(ctx, time.Now().Add(-cursorTTL))
+		switch {
+		case ctx.Err() != nil:
+			return
+		case err != nil:
+			log.Warn("prune log cursors", logging.Err(err))
+		default:
+			log.Debug("pruned log cursors", "count", n)
+		}
+		if !run.Sleep(ctx, pruneInterval) {
+			return
+		}
+	}
+}
+
 func serve(log *slog.Logger) error {
 	log.Info("starting", "version", version.String())
 	cfg, err := config.Load(os.Getenv)
@@ -176,14 +200,15 @@ func serve(log *slog.Logger) error {
 		stop()
 		background.Wait()
 	}()
+	background.Go(func() { pruneCursors(ctx, st, log) })
 	// A public URL means Traefik in front, one proxy.
 	hops := 0
 	if cfg.PublicURL != "" {
 		hops = 1
 	}
 	srv := httpx.NewServer(cfg.Addr, httpapi.New(httpapi.Deps{Log: log, Dist: web.Dist(), Store: st,
-		PingLogDB: logs.Ping, AdminToken: cfg.AdminToken, AuthDisabled: cfg.AuthDisabled, TrustedHops: hops,
-		OIDC: browserSignIn(ctx, cfg, log, &background)}))
+		PingLogDB: logs.Ping, InsertLogs: logs.Insert, AdminToken: cfg.AdminToken, AuthDisabled: cfg.AuthDisabled,
+		TrustedHops: hops, OIDC: browserSignIn(ctx, cfg, log, &background)}))
 	return httpx.ServeReady(ctx, srv, shutdownTimeout, func(net.Addr) {
 		log.Info("started", "addr", cfg.Addr)
 	})

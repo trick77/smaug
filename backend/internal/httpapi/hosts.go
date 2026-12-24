@@ -20,21 +20,30 @@ func unauthorized(w http.ResponseWriter) {
 	httpx.WriteError(w, http.StatusUnauthorized, "unauthorized")
 }
 
-// postHello takes an agent's hello. The host is the one its token belongs to; the body is read only after that.
-// Neither the token nor its hash is ever logged.
-func (a *api) postHello(w http.ResponseWriter, r *http.Request) {
+// agentHost is the host the request's token belongs to; without one it answers and returns false. Neither the token
+// nor its hash is ever logged.
+func (a *api) agentHost(w http.ResponseWriter, r *http.Request) (store.Host, bool) {
 	token, ok := httpx.Bearer(r)
 	if !ok {
 		unauthorized(w)
-		return
+		return store.Host{}, false
 	}
 	h, found, err := a.d.Store.HostByToken(r.Context(), enroll.Hash(token))
 	if err != nil {
 		failed(w, r, err)
-		return
+		return store.Host{}, false
 	}
 	if !found {
 		unauthorized(w)
+		return store.Host{}, false
+	}
+	return h, true
+}
+
+// postHello takes an agent's hello. The body is read only after the token is known.
+func (a *api) postHello(w http.ResponseWriter, r *http.Request) {
+	h, ok := a.agentHost(w, r)
+	if !ok {
 		return
 	}
 	var hello agentwire.Hello
@@ -45,7 +54,7 @@ func (a *api) postHello(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, http.StatusBadRequest, msg)
 		return
 	}
-	err = a.d.Store.PutHello(r.Context(), h.ID, toStore(hello), a.d.Now())
+	err := a.d.Store.PutHello(r.Context(), h.ID, toStore(hello), a.d.Now())
 	if errors.Is(err, store.ErrNoHost) {
 		unauthorized(w) // removed since the token was looked up
 		return
@@ -73,7 +82,7 @@ func invalid(h agentwire.Hello) string {
 		if c.Name == "" {
 			return "a container has no name"
 		}
-		fields = append(fields, c.Runtime, c.Name, c.Image)
+		fields = append(fields, c.Runtime, c.Name, c.Image, c.ID, c.Error)
 	}
 	for _, f := range fields {
 		if len(f) > agentwire.MaxField {
@@ -104,13 +113,25 @@ const (
 
 // hostRow is one host as GET /api/v1/hosts lists it.
 type hostRow struct {
-	Name         string            `json:"name"`
-	ReportedName string            `json:"reportedName"`
-	State        string            `json:"state"`
-	LastSeen     *time.Time        `json:"lastSeen"`
-	AgentVersion string            `json:"agentVersion"`
-	Containers   []store.Container `json:"containers"`
-	Error        string            `json:"error"`
+	Name         string         `json:"name"`
+	ReportedName string         `json:"reportedName"`
+	State        string         `json:"state"`
+	LastSeen     *time.Time     `json:"lastSeen"`
+	AgentVersion string         `json:"agentVersion"`
+	Containers   []containerRow `json:"containers"`
+	Error        string         `json:"error"`
+}
+
+// containerRow is one container of a hostRow.
+type containerRow struct {
+	Runtime  string `json:"runtime"`
+	Name     string `json:"name"`
+	Image    string `json:"image"`
+	ID       string `json:"id"` // "" from an agent too old to send it
+	Excluded bool   `json:"excluded"`
+	Error    string `json:"error"`
+	// LastLog is when the hub last stored a line of this container id, nil when never.
+	LastLog *time.Time `json:"lastLog"`
 }
 
 func (a *api) hosts(w http.ResponseWriter, r *http.Request) {
@@ -122,10 +143,33 @@ func (a *api) hosts(w http.ResponseWriter, r *http.Request) {
 	now := a.d.Now()
 	rows := make([]hostRow, 0, len(hosts))
 	for _, h := range hosts {
+		cursors, err := a.d.Store.Cursors(r.Context(), h.ID)
+		if err != nil {
+			failed(w, r, err)
+			return
+		}
 		rows = append(rows, hostRow{Name: h.Name, ReportedName: h.ReportedName, State: state(h, now),
-			LastSeen: h.LastSeen, AgentVersion: h.AgentVersion, Containers: h.Containers, Error: h.CollectError})
+			LastSeen: h.LastSeen, AgentVersion: h.AgentVersion, Containers: containerRows(h.Containers, cursors),
+			Error: h.CollectError})
 	}
 	httpx.WriteJSON(w, http.StatusOK, map[string][]hostRow{"hosts": rows})
+}
+
+// containerRows joins a host's containers with its log cursors. A container without an id matches none: no cursor has
+// an empty id.
+func containerRows(containers []store.Container, cursors []store.LogCursor) []containerRow {
+	last := map[string]*time.Time{}
+	for _, c := range cursors {
+		if t := last[c.ContainerID]; t == nil || t.Before(c.UpdatedAt) {
+			last[c.ContainerID] = &c.UpdatedAt
+		}
+	}
+	rows := make([]containerRow, 0, len(containers))
+	for _, c := range containers {
+		rows = append(rows, containerRow{Runtime: c.Runtime, Name: c.Name, Image: c.Image, ID: c.ID,
+			Excluded: c.Excluded, Error: c.Error, LastLog: last[c.ID]})
+	}
+	return rows
 }
 
 func state(h store.Host, now time.Time) string {
