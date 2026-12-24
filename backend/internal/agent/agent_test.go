@@ -37,7 +37,7 @@ func docker(t *testing.T, names ...string) *collect.Runtime {
 	}
 	list := make([]map[string]any, 0, len(names))
 	for _, n := range names {
-		list = append(list, map[string]any{"Names": []string{"/" + n}, "Image": "img"})
+		list = append(list, map[string]any{"Names": []string{"/" + n}, "Image": "img", "State": "running"})
 	}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /containers/json", func(w http.ResponseWriter, _ *http.Request) {

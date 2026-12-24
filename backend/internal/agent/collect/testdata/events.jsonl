@@ -1,0 +1,2 @@
+{"Type":"container","Action":"start","Actor":{"ID":"ff9345b5776da67840f7cc36fa65e838df49b0aefe2b21f41a84fcc3ebae8216","Attributes":{"image":"busybox:1.37","name":"smaug-rec-silent"}},"scope":"local","time":1798151476,"timeNano":1798151476679176818}
+{"Type":"container","Action":"die","Actor":{"ID":"ff9345b5776da67840f7cc36fa65e838df49b0aefe2b21f41a84fcc3ebae8216","Attributes":{"execDuration":"5","exitCode":"0","image":"busybox:1.37","name":"smaug-rec-silent"}},"scope":"local","time":1798151481,"timeNano":1798151481929232497}

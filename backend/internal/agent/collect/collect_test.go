@@ -32,22 +32,37 @@ func socket(t *testing.T, h http.Handler) string {
 	return sock
 }
 
-func TestContainers(t *testing.T) {
-	const list = `[{"Names":["/web"],"Image":"nginx:1"},{"Names":[],"Image":"x"},{"Names":["/"],"Image":"y"},
-		{"Names":["/web/db","/flow"],"Image":"ghcr.io/trick77/flow:latest"}]`
+func TestListAndContainers(t *testing.T) {
+	const list = `[{"Id":"w1","Names":["/web"],"Image":"nginx:1","State":"running","Labels":{"smaug.exclude":"True"}},
+		{"Id":"x1","Names":[],"Image":"x","State":"running"},{"Id":"y1","Names":["/"],"Image":"y","State":"running"},
+		{"Id":"j1","Names":["/job"],"Image":"job:1","State":"exited","Labels":{"smaug.exclude":"true"}},
+		{"Id":"f1","Names":["/web/db","/flow"],"Image":"ghcr.io/trick77/flow:latest","State":"running",
+		"Labels":{"smaug.exclude":"true","a":"b"}}]`
 	for _, kind := range []string{"docker", "podman"} {
 		mux := http.NewServeMux()
-		mux.HandleFunc("GET /containers/json", func(w http.ResponseWriter, _ *http.Request) {
+		mux.HandleFunc("GET /containers/json", func(w http.ResponseWriter, req *http.Request) {
+			if req.URL.Query().Get("all") != "1" {
+				http.Error(w, "all=1 missing", http.StatusBadRequest)
+				return
+			}
 			_, _ = w.Write([]byte(list))
 		})
 		if kind == "podman" {
 			mux.HandleFunc("GET /libpod/_ping", func(http.ResponseWriter, *http.Request) {})
 		}
-		got, err := New(socket(t, mux)).Containers(t.Context())
-		want := []agentwire.Container{{Runtime: kind, Name: "flow", Image: "ghcr.io/trick77/flow:latest"},
-			{Runtime: kind, Name: "web", Image: "nginx:1"}}
-		if err != nil || !reflect.DeepEqual(got, want) {
-			t.Errorf("%s: Containers = %+v, %v, want %+v", kind, got, err, want)
+		r := New(socket(t, mux))
+		flow := agentwire.Container{Runtime: kind, Name: "flow", Image: "ghcr.io/trick77/flow:latest", ID: "f1",
+			Excluded: true}
+		job := agentwire.Container{Runtime: kind, Name: "job", Image: "job:1", ID: "j1", Excluded: true}
+		web := agentwire.Container{Runtime: kind, Name: "web", Image: "nginx:1", ID: "w1"}
+		all, err := r.List(t.Context())
+		wantAll := []State{{Container: flow, Running: true}, {Container: job}, {Container: web, Running: true}}
+		if err != nil || !reflect.DeepEqual(all, wantAll) {
+			t.Errorf("%s: List = %+v, %v, want %+v", kind, all, err, wantAll)
+		}
+		running, err := r.Containers(t.Context())
+		if want := []agentwire.Container{flow, web}; err != nil || !reflect.DeepEqual(running, want) {
+			t.Errorf("%s: Containers = %+v, %v, want %+v", kind, running, err, want)
 		}
 	}
 }

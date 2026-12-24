@@ -25,6 +25,8 @@ const (
 	podmanPing = "http://docker/libpod/_ping"
 	// requestTimeout bounds one call to the socket.
 	requestTimeout = 10 * time.Second
+	// headerTimeout bounds the wait for a stream's response headers.
+	headerTimeout = 30 * time.Second
 	// maxBody caps a response body read from the socket.
 	maxBody = 32 << 20
 	// maxHostname caps the hostname file bytes read; a hostname is at most 253.
@@ -34,43 +36,80 @@ const (
 // Runtime talks to one Docker-compatible API socket (Docker, or Podman's compat API).
 type Runtime struct {
 	socket string
-	hc     *http.Client
+	hc     *http.Client // short calls, bounded as a whole
+	stream *http.Client // logs read once, events: no total timeout, ctx ends them
+	follow *http.Client // logs followed live: no header timeout either, see New
 }
 
-// New builds the Runtime for socket. Its one http.Client lives as long as the Runtime: a transport per call would
-// leak a connection each time.
+// New builds the Runtime for socket. Its http.Clients live as long as the Runtime: a transport per call would leak a
+// connection each time.
 func New(socket string) *Runtime {
 	var d net.Dialer
-	tr := &http.Transport{
-		DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
-			return d.DialContext(ctx, "unix", socket)
-		},
-		MaxIdleConns:    2,
-		IdleConnTimeout: 30 * time.Second,
+	transport := func(headerTimeout time.Duration) *http.Transport {
+		return &http.Transport{
+			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+				return d.DialContext(ctx, "unix", socket)
+			},
+			MaxIdleConns:          2,
+			IdleConnTimeout:       30 * time.Second,
+			ResponseHeaderTimeout: headerTimeout,
+		}
 	}
-	return &Runtime{socket: socket, hc: &http.Client{Transport: tr, Timeout: requestTimeout}}
+	return &Runtime{
+		socket: socket,
+		hc:     &http.Client{Transport: transport(0), Timeout: requestTimeout},
+		stream: &http.Client{Transport: transport(headerTimeout)},
+		// Docker 29 sends a followed log's response headers only with its first line (measured): a header timeout would
+		// break off every container that is silent for that long.
+		follow: &http.Client{Transport: transport(0)},
+	}
 }
 
-// Containers lists the running containers, sorted by name; one without a name is left out, the hub refuses it. The
-// error names the socket.
-func (r *Runtime) Containers(ctx context.Context) ([]agentwire.Container, error) {
+// State is one container, running or not.
+type State struct {
+	agentwire.Container // Error stays ""
+	Running             bool
+}
+
+// List returns every container, sorted by name; one without a name is left out, the hub refuses it. The error names
+// the socket.
+func (r *Runtime) List(ctx context.Context) ([]State, error) {
 	var cs []struct {
-		Names []string `json:"Names"`
-		Image string   `json:"Image"`
+		ID     string            `json:"Id"`
+		Names  []string          `json:"Names"`
+		Image  string            `json:"Image"`
+		State  string            `json:"State"`
+		Labels map[string]string `json:"Labels"`
 	}
-	if err := r.get(ctx, "/containers/json", &cs); err != nil {
+	if err := r.get(ctx, "/containers/json?all=1", &cs); err != nil {
 		return nil, err
 	}
 	kind := r.kind(ctx)
-	out := make([]agentwire.Container, 0, len(cs))
+	out := make([]State, 0, len(cs))
 	for _, c := range cs {
 		name := ownName(c.Names)
 		if name == "" {
 			continue
 		}
-		out = append(out, agentwire.Container{Runtime: kind, Name: name, Image: c.Image})
+		out = append(out, State{Running: c.State == "running", Container: agentwire.Container{Runtime: kind,
+			Name: name, Image: c.Image, ID: c.ID, Excluded: c.Labels[agentwire.ExcludeLabel] == "true"}})
 	}
-	slices.SortStableFunc(out, func(a, b agentwire.Container) int { return strings.Compare(a.Name, b.Name) })
+	slices.SortStableFunc(out, func(a, b State) int { return strings.Compare(a.Name, b.Name) })
+	return out, nil
+}
+
+// Containers is List without the containers that do not run.
+func (r *Runtime) Containers(ctx context.Context) ([]agentwire.Container, error) {
+	all, err := r.List(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := make([]agentwire.Container, 0, len(all))
+	for _, s := range all {
+		if s.Running {
+			out = append(out, s.Container)
+		}
+	}
 	return out, nil
 }
 
