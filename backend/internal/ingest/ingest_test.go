@@ -214,7 +214,17 @@ func TestConvert_fitsTheStore(t *testing.T) {
 
 func TestConvert_cursors(t *testing.T) {
 	t1 := t0.Add(time.Nanosecond)
-	type cursors = map[string]agentwire.Cursor
+	t2 := t1.Add(time.Nanosecond)
+	type cursors = map[string]agentwire.StreamCursors
+	stdout := func(ts time.Time, n int) agentwire.StreamCursors {
+		return agentwire.StreamCursors{Stdout: agentwire.Cursor{TS: ts, N: n}}
+	}
+	both := func(out, err time.Time) agentwire.StreamCursors {
+		return agentwire.StreamCursors{Stdout: agentwire.Cursor{TS: out}, Stderr: agentwire.Cursor{TS: err}}
+	}
+	errLine := func(ts time.Time, n int, text string) agentwire.Line {
+		return agentwire.Line{TS: ts, N: n, Stream: agentwire.StreamStderr, Text: text}
+	}
 	tests := []struct {
 		name    string
 		batch   agentwire.Batch
@@ -228,40 +238,60 @@ func TestConvert_cursors(t *testing.T) {
 		{
 			name:  "no cursor yet",
 			batch: batch(container("a", line(t0, 0, "x"), line(t0, 1, "y"), line(t1, 0, "z"))),
-			msgs:  []string{"x", "y", "z"}, moved: cursors{"a": {TS: t1}},
+			msgs:  []string{"x", "y", "z"}, moved: cursors{"a": stdout(t1, 0)},
+		},
+		{
+			name: "stderr behind stdout",
+			batch: batch(container("a", line(t1, 0, "x"), line(t2, 0, "y"), errLine(t0, 0, "e"), errLine(t1, 0, "f"),
+				errLine(t1, 1, "g"))),
+			msgs:  []string{"x", "y", "e", "f", "g"},
+			moved: cursors{"a": {Stdout: agentwire.Cursor{TS: t2}, Stderr: agentwire.Cursor{TS: t1, N: 1}}},
+		},
+		{
+			name: "duplicates per stream",
+			batch: batch(container("a", line(t1, 0, "x"), errLine(t1, 0, "e"), line(t2, 0, "y"),
+				errLine(t0, 0, "f"))),
+			cursors: cursors{"a": both(t1, t0)},
+			msgs:    []string{"e", "y"}, moved: cursors{"a": both(t2, t1)}, dup: 2,
+		},
+		{
+			name:    "one stream moves, both cursors come back",
+			batch:   batch(container("a", errLine(t1, 0, "e")), container("a", line(t2, 0, "x"))),
+			cursors: cursors{"a": both(t2, t0)},
+			msgs:    []string{"e"}, moved: cursors{"a": both(t2, t1)}, dup: 1,
 		},
 		{
 			name:    "same time, n below, at and above the cursor",
 			batch:   batch(container("a", line(t0, 0, "x"), line(t0, 1, "y"), line(t0, 2, "z"))),
-			cursors: cursors{"a": {TS: t0, N: 1}},
-			msgs:    []string{"z"}, moved: cursors{"a": {TS: t0, N: 2}}, dup: 2,
+			cursors: cursors{"a": stdout(t0, 1)},
+			msgs:    []string{"z"}, moved: cursors{"a": stdout(t0, 2)}, dup: 2,
 		},
 		{
 			name:    "all stored before",
 			batch:   batch(container("a", line(t0, 0, "x"))),
-			cursors: cursors{"a": {TS: t1}}, moved: cursors{}, dup: 1,
+			cursors: cursors{"a": stdout(t1, 0)}, moved: cursors{}, dup: 1,
 		},
 		{
-			name:  "out of order",
+			name:  "out of order within a stream",
 			batch: batch(container("a", line(t1, 0, "x"), line(t0, 0, "y"))),
-			msgs:  []string{"x"}, moved: cursors{"a": {TS: t1}}, dup: 1,
+			msgs:  []string{"x"}, moved: cursors{"a": stdout(t1, 0)}, dup: 1,
 		},
 		{
 			name:  "empty line moves the cursor only",
 			batch: batch(container("a", line(t0, 0, "x"), line(t1, 3, ""))),
-			msgs:  []string{"x"}, moved: cursors{"a": {TS: t1, N: 3}},
+			msgs:  []string{"x"}, moved: cursors{"a": stdout(t1, 3)},
 		},
 		{
 			name:    "containers are independent",
 			batch:   batch(container("a", line(t0, 0, "x")), container("b", line(t0, 0, "y"))),
-			cursors: cursors{"a": {TS: t1}},
-			msgs:    []string{"y"}, moved: cursors{"b": {TS: t0}}, dup: 1,
+			cursors: cursors{"a": stdout(t1, 0)},
+			msgs:    []string{"y"}, moved: cursors{"b": stdout(t0, 0)}, dup: 1,
 		},
 		{
 			name: "one container twice",
 			batch: batch(container("a", line(t0, 0, "x")), container("b"),
 				container("a", line(t0, 0, "x"), line(t1, 0, "y")), container("a", line(t0, 0, "x"))),
-			msgs: []string{"x", "y"}, moved: cursors{"a": {TS: t1}}, dup: 2,
+			msgs: []string{"x", "y"}, moved: cursors{"a": stdout(t1, 0)}, dup: 2,
 		},
 	}
 	for _, tt := range tests {

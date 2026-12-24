@@ -45,9 +45,9 @@ var (
 // Result is what became of a batch.
 type Result struct {
 	Records   []logdb.Record
-	Cursors   map[string]agentwire.Cursor // by container id: only containers whose cursor moved, the new value
-	Stored    int                         // == len(Records)
-	Duplicate int                         // lines not above the cursor
+	Cursors   map[string]agentwire.StreamCursors // by container id: only where a cursor moved, both streams' values
+	Stored    int                                // == len(Records)
+	Duplicate int                                // lines not above their stream's cursor
 }
 
 // Check says what is wrong with a batch as a whole, nil when nothing is. It knows only faults a correct agent never
@@ -96,19 +96,20 @@ func checkContainer(c agentwire.ContainerLines) error {
 }
 
 // Convert turns a checked batch of host's agent into records. cursors is how far each container (by id) is stored.
-func Convert(host string, b agentwire.Batch, cursors map[string]agentwire.Cursor) Result {
-	res := Result{Cursors: map[string]agentwire.Cursor{}}
+func Convert(host string, b agentwire.Batch, cursors map[string]agentwire.StreamCursors) Result {
+	res := Result{Cursors: map[string]agentwire.StreamCursors{}}
 	for _, c := range b.Containers {
 		cur, moved := res.Cursors[c.ID] // the same container earlier in this batch
 		if !moved {
-			cur = cursors[c.ID] // none = the zero Cursor, below every checked line
+			cur = cursors[c.ID] // none = zero Cursors, below every checked line
 		}
 		for _, l := range c.Lines {
-			if !cur.Less(l.Pos()) {
+			if !cur.Of(l.Stream).Less(l.Pos()) {
 				res.Duplicate++
 				continue
 			}
-			cur, moved = l.Pos(), true
+			cur.Set(l.Stream, l.Pos())
+			moved = true
 			if l.Text == "" {
 				continue
 			}

@@ -27,11 +27,23 @@ const (
 	runtimePiece = 16 << 10
 	// maxStamp bounds the search for the space after a message's timestamp; RFC3339Nano takes at most 35 bytes.
 	maxStamp = 64
-	// maxStamps is how many distinct timestamps the numbering remembers.
-	maxStamps = 256
 	// maxFault caps the text quoted from a runtime's fault.
 	maxFault = 512
 )
+
+// reorderWindow is how far before the higher cursor a resume starts reading, to find the lines of the lagging stream
+// that the leading one overtook.
+//
+// Measured on Docker 29.10.2 (json-file and local, both streams busy, 10,000 and 200,000 lines each): within a stream
+// the timestamps never go back; a line arrived at most 11.5 ms after one of the other stream with a higher timestamp,
+// 28.5 ms with twice as many spinning processes as CPUs. A line of the lagging stream older than the window was thus
+// delivered, and stored, before the leading stream's cursor line. Reading from the lagging cursor instead could re-read
+// days of the busy stream on every restart.
+//
+// A minute, not a few seconds, for the one case the writer decides: every piece of a line over runtimePiece carries the
+// first piece's timestamp, however long the program takes to finish the line. A piece later than the window is lost if
+// a resume falls into its line: the pieces before it are not read again, its number starts over.
+const reorderWindow = time.Minute
 
 // The stream types of a multiplexed frame.
 const (
@@ -42,21 +54,21 @@ const (
 
 // LogOptions says where to start and whether to stay.
 type LogOptions struct {
-	After  agentwire.Cursor // zero value: no cursor, read from Since
-	Since  time.Time        // used only without After; zero = everything the runtime has
-	Follow bool             // keep reading until the container stops or ctx ends
+	After  agentwire.StreamCursors // neither set: read from Since
+	Since  time.Time               // used only without After; zero = everything the runtime has
+	Follow bool                    // keep reading until the container stops or ctx ends
 }
 
-// Logs reads container id's log and calls emit for each line, in order. It returns nil when the stream ended (not
-// following: all read; following: the container stopped), ctx's error when ctx ended, emit's error when emit failed,
-// any other error for a runtime fault (the error names socket and container; a log driver without reading support,
-// status 501, says so).
+// Logs reads container id's log and calls emit for each line, in the runtime's order. It returns nil when the stream
+// ended (not following: all read; following: the container stopped), ctx's error when ctx ended, emit's error when emit
+// failed, any other error for a runtime fault (the error names socket and container; a log driver without reading
+// support, status 501, says so).
 //
-// A line's position is reproducible: its TS is the runtime's, its N counts the emitted lines with exactly this TS. What
-// the runtime delivers as one message is one line, cut only above agentwire.MaxLineBytes; a line the runtime itself
-// delivers in pieces stays in pieces. With After only lines above it are emitted, numbered as in the first read. A
-// message without a readable timestamp counts to the previous line's TS, text untouched; as the first one it is a
-// fault.
+// A line's position is reproducible: its TS is the runtime's, its N counts its stream's lines with exactly this TS.
+// What the runtime delivers as one message is one line, cut only above agentwire.MaxLineBytes; a line the runtime
+// itself delivers in pieces stays in pieces. With After only lines above their stream's cursor are emitted, numbered as
+// in the first read. A message without a readable timestamp takes the TS of its stream's previous line, else the other
+// stream's, text untouched; as the first one it is a fault.
 func (r *Runtime) Logs(ctx context.Context, id string, opt LogOptions, emit func(agentwire.Line) error) error {
 	path := "/containers/" + url.PathEscape(id)
 	var info struct {
@@ -90,17 +102,17 @@ func (r *Runtime) Logs(ctx context.Context, id string, opt LogOptions, emit func
 // logsQuery is the query of a logs request.
 //
 // Measured on Docker 29.10 (json-file and local, read once and followed): since is exact to the nanosecond and
-// inclusive, "<seconds>" means that second's .000000000, and every line from the first match on follows. A resume
-// still asks one second more than the whole second of After.TS: a runtime that rounds since or excludes the instant
-// itself must not cut into After's group of equal timestamps, and what is not above After is dropped anyway.
+// inclusive, "<seconds>" means that second's .000000000, and every line from the first match on follows. A resume asks
+// from a whole second, reorderWindow before the higher cursor: no group of equal timestamps is entered in the middle,
+// so numbering from 0 gives the positions of the first read, and what is not above its cursor is dropped anyway.
 func logsQuery(opt LogOptions) string {
 	q := url.Values{"stdout": {"1"}, "stderr": {"1"}, "timestamps": {"1"}, "follow": {"0"}}
 	if opt.Follow {
 		q.Set("follow", "1")
 	}
-	switch {
-	case !opt.After.TS.IsZero():
-		if s := opt.After.TS.Unix() - 1; s > 0 {
+	switch latest := opt.After.Latest(); {
+	case !latest.IsZero():
+		if s := latest.TS.Add(-reorderWindow).Unix(); s > 0 {
 			q.Set("since", strconv.FormatInt(s, 10))
 		}
 	case opt.Since.Unix() > 0: // a zero time lies far before the epoch
@@ -255,13 +267,13 @@ func startsWith(br *bufio.Reader, p []byte) bool {
 
 // message turns the bytes of one runtime message after the other into lines. It holds at most one line's text.
 type message struct {
-	after agentwire.Cursor
+	after agentwire.StreamCursors
 	emit  func(agentwire.Line) error
 
-	numbers numbers
-	ts      time.Time // the last readable timestamp; kept across messages
+	next agentwire.StreamCursors // each stream's last timestamp and the next number in it; kept across messages
 
 	stream  string
+	ts      time.Time
 	stamped bool   // the timestamp is dealt with, what comes is text
 	stamp   []byte // the timestamp and its space as received; empty when unreadable
 	size    int    // text bytes received
@@ -295,6 +307,9 @@ func (m *message) write(p []byte) error {
 // readStamp splits the timestamp off raw. Without a readable one the whole message is text.
 func (m *message) readStamp() error {
 	m.stamped = true
+	if m.ts = m.next.Of(m.stream).TS; m.ts.IsZero() {
+		m.ts = m.next.Latest().TS
+	}
 	if i := bytes.IndexByte(m.raw, ' '); i >= 0 {
 		if ts, err := time.Parse(time.RFC3339Nano, string(m.raw[:i])); err == nil {
 			m.ts = ts.UTC()
@@ -343,52 +358,18 @@ func (m *message) convert(hold int) error {
 	return nil
 }
 
-// line numbers text and emits it when it is above the cursor.
+// line numbers text and emits it when it is above its stream's cursor. A stream's equal timestamps come in a row,
+// whatever the other stream has in between, so the last one is all there is to remember.
 func (m *message) line() error {
-	l := agentwire.Line{TS: m.ts, N: m.numbers.next(m.stream, m.ts), Stream: m.stream, Text: string(m.text)}
+	pos := m.next.Of(m.stream)
+	if !pos.TS.Equal(m.ts) {
+		pos = agentwire.Cursor{TS: m.ts}
+	}
+	m.next.Set(m.stream, agentwire.Cursor{TS: pos.TS, N: pos.N + 1})
+	l := agentwire.Line{TS: pos.TS, N: pos.N, Stream: m.stream, Text: string(m.text)}
 	m.text = m.text[:0]
-	if !m.after.TS.IsZero() && !m.after.Less(l.Pos()) {
+	if !m.after.Of(m.stream).Less(pos) {
 		return nil
 	}
 	return m.emit(l)
-}
-
-// numbers hands out the running number per timestamp. It remembers more than the last timestamp: stdout and stderr
-// interleave, so the pieces of one long line, all with its timestamp, can have other lines between them (measured: well
-// over maxStamps). Bounded: the timestamp unused for longest is forgotten, but never the one a stream is at.
-type numbers struct {
-	seen           []numbered // least recently used first
-	stdout, stderr time.Time  // the last timestamp of each stream
-}
-
-type numbered struct {
-	ts   time.Time
-	next int
-}
-
-func (s *numbers) next(stream string, ts time.Time) int {
-	if stream == agentwire.StreamStderr {
-		s.stderr = ts
-	} else {
-		s.stdout = ts
-	}
-	e := numbered{ts: ts}
-	for i := len(s.seen) - 1; i >= 0; i-- {
-		if s.seen[i].ts.Equal(ts) {
-			e = s.seen[i]
-			s.seen = append(s.seen[:i], s.seen[i+1:]...)
-			break
-		}
-	}
-	if len(s.seen) == maxStamps {
-		i := 0
-		for s.seen[i].ts.Equal(s.stdout) || s.seen[i].ts.Equal(s.stderr) { // at most two of maxStamps
-			i++
-		}
-		s.seen = append(s.seen[:i], s.seen[i+1:]...)
-	}
-	n := e.next
-	e.next++
-	s.seen = append(s.seen, e)
-	return n
 }

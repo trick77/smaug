@@ -46,12 +46,34 @@ func TestCursors_roundTripPerHost(t *testing.T) {
 	web1, web2 := addHost(t, s, "web1"), addHost(t, s, "web2")
 	wantCursors(t, s, web1)
 	// HostID and UpdatedAt of the elements do not count.
-	putCursors(t, s, web1, now, LogCursor{ContainerID: "b", TS: lineTS, N: 2},
-		LogCursor{HostID: web2, ContainerID: "a", TS: lineTS.Add(1), UpdatedAt: now.Add(time.Hour)})
-	putCursors(t, s, web2, now, LogCursor{ContainerID: "a", TS: lineTS.Add(5), N: 7})
-	wantCursors(t, s, web1, LogCursor{HostID: web1, ContainerID: "a", TS: lineTS.Add(1), UpdatedAt: now},
-		LogCursor{HostID: web1, ContainerID: "b", TS: lineTS, N: 2, UpdatedAt: now})
-	wantCursors(t, s, web2, LogCursor{HostID: web2, ContainerID: "a", TS: lineTS.Add(5), N: 7, UpdatedAt: now})
+	putCursors(t, s, web1, now, LogCursor{ContainerID: "b", Stream: "stdout", TS: lineTS, N: 2},
+		LogCursor{HostID: web2, ContainerID: "a", Stream: "stdout", TS: lineTS.Add(1), UpdatedAt: now.Add(time.Hour)},
+		LogCursor{ContainerID: "b", Stream: "stderr", TS: lineTS.Add(2)})
+	putCursors(t, s, web2, now, LogCursor{ContainerID: "a", Stream: "stdout", TS: lineTS.Add(5), N: 7})
+	wantCursors(t, s, web1,
+		LogCursor{HostID: web1, ContainerID: "a", Stream: "stdout", TS: lineTS.Add(1), UpdatedAt: now},
+		LogCursor{HostID: web1, ContainerID: "b", Stream: "stderr", TS: lineTS.Add(2), UpdatedAt: now},
+		LogCursor{HostID: web1, ContainerID: "b", Stream: "stdout", TS: lineTS, N: 2, UpdatedAt: now})
+	wantCursors(t, s, web2,
+		LogCursor{HostID: web2, ContainerID: "a", Stream: "stdout", TS: lineTS.Add(5), N: 7, UpdatedAt: now})
+}
+
+func TestPutCursors_streamsAreIndependent(t *testing.T) {
+	s := open(t)
+	id, later := addHost(t, s, "web1"), now.Add(time.Minute)
+	cur := func(stream string, ts time.Time, n int, updated time.Time) LogCursor {
+		return LogCursor{HostID: id, ContainerID: "a", Stream: stream, TS: ts, N: n, UpdatedAt: updated}
+	}
+	putCursors(t, s, id, now, cur("stdout", lineTS.Add(9), 0, now), cur("stderr", lineTS, 4, now))
+	// stderr moves although it stays below stdout, stdout does not go back.
+	putCursors(t, s, id, later, cur("stdout", lineTS.Add(8), 9, now), cur("stderr", lineTS.Add(1), 0, now))
+	wantCursors(t, s, id, cur("stderr", lineTS.Add(1), 0, later), cur("stdout", lineTS.Add(9), 0, now))
+	// And the other way round.
+	putCursors(t, s, id, later, cur("stdout", lineTS.Add(9), 1, now), cur("stderr", lineTS, 5, now))
+	wantCursors(t, s, id, cur("stderr", lineTS.Add(1), 0, later), cur("stdout", lineTS.Add(9), 1, later))
+	if err := s.PutCursors(t.Context(), id, []LogCursor{cur("x", lineTS, 0, now)}, now); err == nil {
+		t.Error("a cursor of an unknown stream was stored")
+	}
 }
 
 func TestPutCursors_onlyForward(t *testing.T) {
@@ -71,9 +93,9 @@ func TestPutCursors_onlyForward(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			s := open(t)
 			id := addHost(t, s, "web1")
-			putCursors(t, s, id, now, LogCursor{ContainerID: "a", TS: lineTS, N: 3})
-			putCursors(t, s, id, later, LogCursor{ContainerID: "a", TS: tc.ts, N: tc.n})
-			want := LogCursor{HostID: id, ContainerID: "a", TS: lineTS, N: 3, UpdatedAt: now}
+			putCursors(t, s, id, now, LogCursor{ContainerID: "a", Stream: "stdout", TS: lineTS, N: 3})
+			putCursors(t, s, id, later, LogCursor{ContainerID: "a", Stream: "stdout", TS: tc.ts, N: tc.n})
+			want := LogCursor{HostID: id, ContainerID: "a", Stream: "stdout", TS: lineTS, N: 3, UpdatedAt: now}
 			if tc.moves {
 				want.TS, want.N, want.UpdatedAt = tc.ts, tc.n, later
 			}
@@ -84,7 +106,7 @@ func TestPutCursors_onlyForward(t *testing.T) {
 
 func TestPutCursors_unknownHost(t *testing.T) {
 	s := open(t)
-	err := s.PutCursors(t.Context(), 42, []LogCursor{{ContainerID: "a", TS: lineTS}}, now)
+	err := s.PutCursors(t.Context(), 42, []LogCursor{{ContainerID: "a", Stream: "stdout", TS: lineTS}}, now)
 	if !errors.Is(err, ErrNoHost) {
 		t.Errorf("PutCursors = %v, want ErrNoHost", err)
 	}
@@ -97,12 +119,12 @@ func TestPutCursors_unknownHost(t *testing.T) {
 func TestPruneCursors(t *testing.T) {
 	s := open(t)
 	id := addHost(t, s, "web1")
-	putCursors(t, s, id, now.Add(-time.Second), LogCursor{ContainerID: "old", TS: lineTS})
-	putCursors(t, s, id, now, LogCursor{ContainerID: "kept", TS: lineTS})
+	putCursors(t, s, id, now.Add(-time.Second), LogCursor{ContainerID: "old", Stream: "stdout", TS: lineTS})
+	putCursors(t, s, id, now, LogCursor{ContainerID: "kept", Stream: "stdout", TS: lineTS})
 	if n, err := s.PruneCursors(t.Context(), now); n != 1 || err != nil {
 		t.Errorf("PruneCursors = %d, %v, want 1", n, err)
 	}
-	wantCursors(t, s, id, LogCursor{HostID: id, ContainerID: "kept", TS: lineTS, UpdatedAt: now})
+	wantCursors(t, s, id, LogCursor{HostID: id, ContainerID: "kept", Stream: "stdout", TS: lineTS, UpdatedAt: now})
 }
 
 // SQLite may hand a removed host's id to the next one, which must not inherit its cursors.
@@ -110,11 +132,11 @@ func TestDeleteHost_removesCursors(t *testing.T) {
 	s := open(t)
 	web1, web2 := addHost(t, s, "web1"), addHost(t, s, "web2")
 	for _, id := range []int64{web1, web2} {
-		putCursors(t, s, id, now, LogCursor{ContainerID: "a", TS: lineTS})
+		putCursors(t, s, id, now, LogCursor{ContainerID: "a", Stream: "stdout", TS: lineTS})
 	}
 	if err := s.DeleteHost(t.Context(), "web1"); err != nil {
 		t.Fatalf("DeleteHost: %v", err)
 	}
 	wantCursors(t, s, web1)
-	wantCursors(t, s, web2, LogCursor{HostID: web2, ContainerID: "a", TS: lineTS, UpdatedAt: now})
+	wantCursors(t, s, web2, LogCursor{HostID: web2, ContainerID: "a", Stream: "stdout", TS: lineTS, UpdatedAt: now})
 }
