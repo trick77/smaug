@@ -11,15 +11,16 @@ Collects the app logs of self-hosted services (netra, ipverse-core, trakk, flow,
 
 ## State
 
-- Scaffold: agents send a hello (version, hostname, running containers), no log lines yet.
+- Agents follow every container live and ship lines in batches, the hub stores them in VictoriaLogs. No log viewer yet: Hosts shows per container when a line was last stored.
 - Common log format: ECS Logging as `kit/logging`'s `ECS` writes it (kit's `ecs.go` holds the field names), app fields under `labels`; other containers' lines stay raw.
-- ipverse-core runs as `docker compose run --rm`: such a container's logs are gone when it ends, so the agent must follow containers live, never collect afterwards.
+- ipverse-core runs as `docker compose run --rm`: such a container's logs are gone when it ends, so the agent must follow containers live, never collect afterwards; hence also one read on `die`. Under ~20 ms of life it is lost: Docker answers 409 while removing it.
 
 ## Rules
 
 - Commit subjects + PR titles: Go style `area: what` (`hub: …`, `agent: …`, `ui: …`, `repo: …`), gated by ship.
 - Fresh clone: `make hooks` before the first push (no Makefile: `go run github.com/trick77/ship@master hooks`; check, conform and init install it too); without the pre-push hook a push skips the gate.
 - Env vars: `BACKEND_*` (hub), `AGENT_*` (agent), never the project name. DB file and cookies carry no product name either.
+- Container label `smaug.exclude=true` takes a container out: for access logs (a proxy).
 - No README, no LICENSE on purpose.
 - UI name is "Smaug" (capital S) wherever it is visible; repo, module and image stay lowercase.
 - `docs/schema.md` = `TestSchemaDoc` golden (in `backend/`: `SCHEMADOC_UPDATE=1 go test ./... -run TestSchemaDoc`); regen after a migration or model.go change. model.go holds only row types, each with its `Table:` line.
@@ -29,6 +30,14 @@ Collects the app logs of self-hosted services (netra, ipverse-core, trakk, flow,
 
 - VictoriaLogs over ClickHouse (docs want 32 GB RAM, under 16 GB needs tuning), Loki (no full-text index, AGPL) and SQLite FTS (painful at volume): one container, every field indexed, plain HTTP. Price: LogsQL instead of SQL, no joins, append-only. So only `internal/logdb` speaks to it, and anything mutable (hosts, later patterns, findings, mutes) goes to SQLite.
 - VictoriaLogs has no authentication: internal network only, never `ports:` beyond loopback. Its default retention is 7 days, so compose always sets it.
+- VictoriaLogs answers 200 yet drops records older than the retention, >2 days ahead, with >1000 fields or a line >256 KiB; a field name >128 bytes garbles one. So `ingest`/`logdb` cap the last three: such an ECS line is stored raw.
+- Docker is the agent's disk buffer, no spool or state volume: buffer full → readers stop, later resume at the hub's cursor. Price: a container removed while the hub is away and the buffer full loses its unread rest.
+- Cursor in the hub (SQLite `log_cursor`), agent stateless; the hub drops what is not above it. Insert first, cursor second: a crash between stores a batch twice, never loses it.
+- Position = `(timestamp, n)` per container AND stream, n counts equal timestamps. Docker 29 delivers stdout/stderr out of order to each other (up to 28 ms; seconds for a slowly written >16 KiB line, all pieces carry the first's timestamp), never within a stream. A per-container cursor dropped those as duplicates.
+- Resume from the whole second, one minute before the newer stream cursor: starting inside equal timestamps restarts n at 0; the minute covers cross-stream lateness.
+- Docker's `since`: inclusive, exact to the ns. json-file/local cut lines at 16384 bytes; pieces stay unjoined (ECS lines never exceed 16 KiB).
+- The agent ships the hub's and its own log: normal agent operation never logs at Info+ (2xx under `/api/agent/` = Debug, accepted batch = nothing), or the log feeds itself for ever.
+- Only 400/413 drop a batch (a broken one would block the host for ever); a 401 keeps the buffer, unlike netra.
 - Log store down → hub not ready, still alive: a restart would not bring it back.
 - `/api/agent/` authenticates by host token: keep it outside the sign-in gate.
 - `BACKEND_AUTH_DISABLED` is refused with a public URL: one leftover env line would otherwise put every log on the internet.
