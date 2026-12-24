@@ -9,6 +9,7 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/trick77/ship/kit/waittest"
 )
@@ -25,13 +26,13 @@ func TestEvents(t *testing.T) {
 		{"Type":"container","Action":"exec_die","Actor":{"ID":"c"}}
 		{"Type":"network","Action":"destroy","Actor":{"ID":"d"}}
 		{"Type":"container","Action":"start"}`
-	filters := make(chan string, 1)
+	requests := make(chan string, 1)
 	r := New(socket(t, http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
-		filters <- req.URL.Path + " " + req.URL.Query().Get("filters")
+		requests <- req.URL.Path + " " + req.URL.Query().Get("since") + " " + req.URL.Query().Get("filters")
 		_, _ = w.Write(append(recorded, more...))
 	})))
 	var got []Event
-	err = r.Events(waittest.Context(t), func(e Event) { got = append(got, e) })
+	err = r.Events(waittest.Context(t), time.Unix(1798151476, 5), func(e Event) { got = append(got, e) })
 	if !errors.Is(err, io.EOF) || !strings.Contains(err.Error(), r.socket) {
 		t.Errorf("the stream ended: err = %v, want EOF naming %s", err, r.socket)
 	}
@@ -39,9 +40,13 @@ func TestEvents(t *testing.T) {
 	if want := []Event{{"start", id}, {"die", id}, {"destroy", "a"}, {"start", "b"}}; !reflect.DeepEqual(got, want) {
 		t.Errorf("events %v, want %v", got, want)
 	}
-	const want = `/events {"type":["container"],"event":["start","die","destroy"]}`
-	if f := waittest.Recv(t, "the events request", filters); f != want {
-		t.Errorf("request %s, want %s", f, want)
+	const filters = `{"type":["container"],"event":["start","die","destroy"]}`
+	if q := waittest.Recv(t, "the events request", requests); q != "/events 1798151476.000000005 "+filters {
+		t.Errorf("request %s", q)
+	}
+	_ = r.Events(waittest.Context(t), time.Time{}, func(Event) {})
+	if q := waittest.Recv(t, "the events request", requests); q != "/events  "+filters {
+		t.Errorf("request for new events only %s", q)
 	}
 }
 
@@ -53,7 +58,7 @@ func TestEvents_ctxEnds(t *testing.T) {
 	})))
 	ctx, cancel := context.WithCancel(waittest.Context(t))
 	events, done := make(chan Event, 1), make(chan error, 1)
-	go func() { done <- r.Events(ctx, func(e Event) { events <- e }) }()
+	go func() { done <- r.Events(ctx, time.Time{}, func(e Event) { events <- e }) }()
 	if e := waittest.Recv(t, "an event while the stream is open", events); e != (Event{"start", "a"}) {
 		t.Errorf("event %v", e)
 	}
@@ -80,7 +85,7 @@ func TestEvents_faults(t *testing.T) {
 		}, "unexpected EOF"},
 	} {
 		r := New(socket(t, tc.h))
-		err := r.Events(waittest.Context(t), func(e Event) { t.Errorf("%s: event %v", name, e) })
+		err := r.Events(waittest.Context(t), time.Time{}, func(e Event) { t.Errorf("%s: event %v", name, e) })
 		if err == nil || !strings.Contains(err.Error(), r.socket) || !strings.Contains(err.Error(), tc.want) {
 			t.Errorf("%s: err = %v, want one naming the socket and %q", name, err, tc.want)
 		}

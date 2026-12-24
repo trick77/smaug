@@ -411,16 +411,92 @@ func TestLogs_ctxEnds(t *testing.T) {
 	}
 }
 
-// Docker sends a followed log's headers with its first line only: a timeout there would cut off quiet containers.
-func TestNew_streamTimeouts(t *testing.T) {
-	r := New("/nonexistent")
+// Docker sends a log's headers with its first line only: a timeout there would cut off quiet containers, and never get
+// through a big log. So every log request goes through the client without one.
+func TestLogs_noHeaderTimeout(t *testing.T) {
+	r := logOf(t, false, []msg{{at(1), 1, "one\n"}})
 	for name, tc := range map[string]struct {
 		hc     *http.Client
 		header time.Duration
-	}{"stream": {r.stream, headerTimeout}, "follow": {r.follow, 0}} {
+	}{"events": {r.events, headerTimeout}, "logs": {r.logs, 0}} {
 		tr, ok := tc.hc.Transport.(*http.Transport)
 		if !ok || tc.hc.Timeout != 0 || tr.ResponseHeaderTimeout != tc.header {
 			t.Errorf("%s: total timeout %s, transport %+v", name, tc.hc.Timeout, tr)
+		}
+	}
+	paths := make(chan string, 2)
+	next := r.logs.Transport
+	r.logs.Transport = transportFunc(func(req *http.Request) (*http.Response, error) {
+		paths <- req.URL.Path
+		return next.RoundTrip(req)
+	})
+	for _, follow := range []bool{false, true} {
+		mustRead(t, r, LogOptions{Follow: follow})
+		if p := waittest.Recv(t, "a request on the client for logs", paths); !strings.HasSuffix(p, "/logs") {
+			t.Errorf("follow %t: request %s", follow, p)
+		}
+	}
+}
+
+type transportFunc func(*http.Request) (*http.Response, error)
+
+func (f transportFunc) RoundTrip(req *http.Request) (*http.Response, error) { return f(req) }
+
+// A clock set back is told once per stream and step, on a resume too as long as the cursor is not past it.
+func TestLogs_clockBack(t *testing.T) {
+	const sec = 1_000_000_000
+	r := logOf(t, false, []msg{
+		{at(9 * sec), 1, "a\n"}, {at(3 * sec), 2, "other stream\n"}, {at(9 * sec), 1, "same time\n"},
+		{at(5 * sec), 1, "back\n"}, {at(6 * sec), 1, "still behind\n"}, {at(4 * sec), 1, "further back\n"},
+		{at(9 * sec), 1, "at the mark\n"}, {at(10 * sec), 1, "past it\n"}, {at(8 * sec), 1, "back again\n"},
+	})
+	type step struct {
+		stream   string
+		mark, ts time.Time
+	}
+	first, second := step{out, at(9 * sec), at(5 * sec)}, step{out, at(10 * sec), at(8 * sec)}
+	for name, tc := range map[string]struct {
+		after agentwire.Cursor
+		want  []step
+	}{
+		"from the start": {agentwire.Cursor{}, []step{first, second}},
+		"at the mark":    {agentwire.Cursor{TS: at(9 * sec), N: 1}, []step{first, second}},
+		"past the mark":  {agentwire.Cursor{TS: at(10 * sec)}, []step{second}},
+	} {
+		var got []step
+		mustRead(t, r, LogOptions{After: agentwire.StreamCursors{Stdout: tc.after},
+			ClockBack: func(stream string, mark, ts time.Time) { got = append(got, step{stream, mark, ts}) }})
+		if !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("%s: %v, want %v", name, got, tc.want)
+		}
+	}
+}
+
+// Docker answers 409 for the log of a container it is removing (seen on 29.10), 404 once that is through.
+func TestLogs_gone(t *testing.T) {
+	inspect := func(status int) *Runtime {
+		return New(socket(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(status) })))
+	}
+	logs := func(status int) *Runtime {
+		return container(t, false, func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(status)
+			_, _ = w.Write([]byte(`{"message":"can not get logs from container which is dead or marked for removal"}`))
+		})
+	}
+	for name, tc := range map[string]struct {
+		r    *Runtime
+		gone bool
+	}{
+		"inspect 404": {inspect(http.StatusNotFound), true},
+		"inspect 409": {inspect(http.StatusConflict), true},
+		"inspect 500": {inspect(http.StatusInternalServerError), false},
+		"logs 404":    {logs(http.StatusNotFound), true},
+		"logs 409":    {logs(http.StatusConflict), true},
+		"logs 500":    {logs(http.StatusInternalServerError), false},
+		"logs 501":    {logs(http.StatusNotImplemented), false},
+	} {
+		if _, err := read(t, tc.r, LogOptions{}); err == nil || errors.Is(err, ErrGone) != tc.gone {
+			t.Errorf("%s: err = %v, want gone %t", name, err, tc.gone)
 		}
 	}
 }

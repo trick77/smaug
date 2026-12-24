@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"compress/gzip"
 	"context"
+	"database/sql"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -11,6 +12,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
@@ -23,6 +25,7 @@ import (
 	"github.com/trick77/smaug/internal/enroll"
 	"github.com/trick77/smaug/internal/ingest"
 	"github.com/trick77/smaug/internal/logdb"
+	"github.com/trick77/smaug/internal/store"
 )
 
 // lineTS has a nanosecond part.
@@ -384,6 +387,94 @@ func TestLogs_bodyDeadline(t *testing.T) {
 	if len(rec.set) != 2 || rec.set[0].IsZero() || !rec.set[1].IsZero() {
 		t.Errorf("read deadlines = %v, want one set and taken off again", rec.set)
 	}
+}
+
+// readOnlyFixture is a fixture whose database refuses every cursor until writable is called.
+func readOnlyFixture(t *testing.T, change ...func(*Deps)) (fx *fixture, writable func()) {
+	t.Helper()
+	path := filepath.Join(t.TempDir(), "app.db")
+	st, err := store.Open(t.Context(), path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = st.Close() })
+	fx = newFixture(t, append(change, func(d *Deps) { d.Store = st })...)
+	fx.store = st
+	fx.addHost(t, "web1", hostToken)
+	exec := func(query string) {
+		t.Helper()
+		db, err := sql.Open("sqlite3", path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = db.Close() }()
+		if _, err := db.ExecContext(t.Context(), query); err != nil {
+			t.Fatal(err)
+		}
+	}
+	exec(`CREATE TRIGGER full BEFORE INSERT ON log_cursor BEGIN SELECT RAISE(ABORT, 'disk full'); END`)
+	return fx, func() { t.Helper(); exec(`DROP TRIGGER full`) }
+}
+
+// Lines the log store has are not stored again while the database takes no cursors, and those are saved later.
+func TestLogs_cursorsNotSaved(t *testing.T) {
+	var recs []logdb.Record
+	fx, writable := readOnlyFixture(t, keep(&recs))
+	saved := func() int {
+		t.Helper()
+		rows, err := fx.store.Cursors(t.Context(), 1)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return len(rows)
+	}
+	want500 := func(what string, b agentwire.Batch) {
+		t.Helper()
+		if rec := fx.post(hostToken, encode(t, b)); rec.Code != http.StatusInternalServerError {
+			t.Fatalf("%s = %d, want 500", what, rec.Code)
+		}
+	}
+	for range 3 {
+		want500("cursors not saved", batch())
+	}
+	want500("a further line", batch(line(1, "stdout", "b"), line(2, "stdout", "d")))
+	var texts []string
+	for _, r := range recs {
+		texts = append(texts, r.Msg)
+	}
+	if want := []string{"a", "b", "c", "d"}; !reflect.DeepEqual(texts, want) {
+		t.Errorf("the log store got %q, want each line once: %q", texts, want)
+	}
+	want := stored()
+	want["c1"] = agentwire.StreamCursors{Stdout: agentwire.Cursor{TS: lineTS, N: 2}, Stderr: want["c1"].Stderr}
+	fx.wantCursors(t, hostToken, want)
+	if n := saved(); n != 0 {
+		t.Fatalf("%d cursors saved: the fault does not work", n)
+	}
+
+	writable()
+	wantResult(t, fx.post(hostToken, encode(t, batch())), agentwire.BatchResult{Duplicate: 3})
+	if n := saved(); n != 2 || len(recs) != 4 {
+		t.Errorf("%d cursors saved, %d records, want 2 and still 4", n, len(recs))
+	}
+	fx.wantCursors(t, hostToken, want)
+}
+
+// A new host may get a removed one's id, but not its unsaved cursors.
+func TestLogs_unsavedCursorsGoWithTheHost(t *testing.T) {
+	var recs []logdb.Record
+	fx, writable := readOnlyFixture(t, keep(&recs))
+	if rec := fx.post(hostToken, encode(t, batch())); rec.Code != http.StatusInternalServerError {
+		t.Fatalf("cursors not saved = %d, want 500", rec.Code)
+	}
+	if err := fx.store.DeleteHost(t.Context(), "web1"); err != nil {
+		t.Fatal(err)
+	}
+	fx.now = fx.now.Add(time.Minute)
+	fx.addHost(t, "web2", "agt_web2")
+	fx.wantCursors(t, "agt_web2", map[string]agentwire.StreamCursors{})
+	writable()
+	wantResult(t, fx.post("agt_web2", encode(t, batch())), agentwire.BatchResult{Stored: 3})
 }
 
 func TestLogs_storeFaultIs500(t *testing.T) {

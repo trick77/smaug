@@ -106,7 +106,9 @@ type fakeRuntime struct {
 	states   []collect.State
 	listErr  error
 	lists    int
-	streams  int // Events calls
+	streams  int           // Events calls
+	gate     chan struct{} // if set, Events subscribes only once it is closed
+	past     []happened    // replayed by Events
 	sessions []*session
 	taken    int
 	written  map[string][]agentwire.Line // emitted at once by each Logs call that has no After
@@ -150,10 +152,50 @@ func (r *fakeRuntime) Logs(ctx context.Context, id string, opt collect.LogOption
 	}
 }
 
-func (r *fakeRuntime) Events(ctx context.Context, emit func(collect.Event)) error {
+// happened is an event nobody was subscribed for.
+type happened struct {
+	at    time.Time
+	event collect.Event
+}
+
+// unseen lets events of container id happen while no stream is open.
+func (r *fakeRuntime) unseen(id string, actions ...string) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	for _, a := range actions {
+		r.past = append(r.past, happened{time.Now(), collect.Event{Action: a, ID: id}})
+	}
+}
+
+// hold makes the next Events calls wait until the returned function is called.
+func (r *fakeRuntime) hold() (release func()) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	gate := make(chan struct{})
+	r.gate = gate
+	return func() { close(gate) }
+}
+
+func (r *fakeRuntime) Events(ctx context.Context, since time.Time, emit func(collect.Event)) error {
 	r.mu.Lock()
 	r.streams++
+	gate := r.gate
 	r.mu.Unlock()
+	if gate != nil {
+		select {
+		case <-gate:
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+	r.mu.Lock()
+	past := slices.Clone(r.past)
+	r.mu.Unlock()
+	for _, p := range past {
+		if !since.IsZero() && !p.at.Before(since) {
+			emit(p.event)
+		}
+	}
 	for {
 		select {
 		case e := <-r.events:

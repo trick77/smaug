@@ -3,6 +3,7 @@ package httpapi
 import (
 	"context"
 	"errors"
+	"maps"
 	"net/http"
 	"os"
 	"strings"
@@ -29,10 +30,11 @@ const (
 	insertTimeout = 30 * time.Second
 )
 
-// batchSlots is the hosts with a batch in work. The zero value is ready.
+// batchSlots is the hosts with a batch in work, and what earlier batches left to do. The zero value is ready.
 type batchSlots struct {
-	mu   sync.Mutex
-	busy map[int64]struct{}
+	mu      sync.Mutex
+	busy    map[int64]struct{}
+	unsaved unsavedCursors
 }
 
 // take reserves the host's slot; false when it has a batch in work or the hub has maxBatches. free gives it back.
@@ -53,6 +55,58 @@ func (s *batchSlots) free(hostID int64) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	delete(s.busy, hostID)
+}
+
+// unsavedCursors is, per host, the cursors of lines the log store has while the database could not take them: without
+// them each retry of the batch would be stored again. A restart loses them, at the price of that one batch twice. The
+// zero value is ready; who changes a host's cursors holds its batch slot.
+type unsavedCursors struct {
+	mu    sync.Mutex
+	hosts map[int64]hostCursors
+}
+
+type hostCursors struct {
+	enrolled time.Time // the database gives a removed host's id away again
+	cursors  map[string]agentwire.StreamCursors
+}
+
+// of is a copy of the host's cursors, never nil.
+func (u *unsavedCursors) of(h store.Host) map[string]agentwire.StreamCursors {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	out := map[string]agentwire.StreamCursors{}
+	if c := u.hosts[h.ID]; c.enrolled.Equal(h.CreatedAt) {
+		maps.Copy(out, c.cursors)
+	}
+	return out
+}
+
+func (u *unsavedCursors) keep(h store.Host, cursors map[string]agentwire.StreamCursors) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	if u.hosts == nil {
+		u.hosts = map[int64]hostCursors{}
+	}
+	u.hosts[h.ID] = hostCursors{enrolled: h.CreatedAt, cursors: cursors}
+}
+
+func (u *unsavedCursors) drop(h store.Host) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	delete(u.hosts, h.ID)
+}
+
+// raise moves the cursors in to up to those of from, never back.
+func raise(to, from map[string]agentwire.StreamCursors) {
+	for id, sc := range from {
+		cur := to[id]
+		for _, stream := range []string{agentwire.StreamStdout, agentwire.StreamStderr} {
+			if c := sc.Of(stream); cur.Of(stream).Less(c) {
+				cur.Set(stream, c)
+			}
+		}
+		to[id] = cur
+	}
 }
 
 // retryLater answers 503: the agent keeps the batch and sends it again.
@@ -80,7 +134,7 @@ func (a *api) postLogs(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	cursors, err := a.streamCursors(r.Context(), h.ID)
+	cursors, err := a.streamCursors(r.Context(), h)
 	if err != nil {
 		failed(w, r, err)
 		return
@@ -96,16 +150,22 @@ func (a *api) postLogs(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	// The lines are stored: an agent that is gone by now must not make the hub store them again.
-	err = a.d.Store.PutCursors(context.WithoutCancel(r.Context()), h.ID, logCursors(res.Cursors), a.d.Now())
+	// The lines are stored: an agent that is gone by now must not make the hub store them again, nor must a database
+	// that takes no writes.
+	moved := a.slots.unsaved.of(h)
+	raise(moved, res.Cursors)
+	err = a.d.Store.PutCursors(context.WithoutCancel(r.Context()), h.ID, logCursors(moved), a.d.Now())
 	if errors.Is(err, store.ErrNoHost) {
+		a.slots.unsaved.drop(h)
 		unauthorized(w) // removed since the token was looked up
 		return
 	}
 	if err != nil {
+		a.slots.unsaved.keep(h, moved)
 		failed(w, r, err)
 		return
 	}
+	a.slots.unsaved.drop(h)
 	httpx.WriteJSON(w, http.StatusOK, agentwire.BatchResult{Stored: res.Stored, Duplicate: res.Duplicate})
 }
 
@@ -152,7 +212,7 @@ func (a *api) getCursors(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	cursors, err := a.streamCursors(r.Context(), h.ID)
+	cursors, err := a.streamCursors(r.Context(), h)
 	if err != nil {
 		failed(w, r, err)
 		return
@@ -160,9 +220,11 @@ func (a *api) getCursors(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteJSON(w, http.StatusOK, agentwire.Cursors{Containers: cursors})
 }
 
-// streamCursors is the host's stored cursors by container id, never nil.
-func (a *api) streamCursors(ctx context.Context, hostID int64) (map[string]agentwire.StreamCursors, error) {
-	rows, err := a.d.Store.Cursors(ctx, hostID)
+// streamCursors is how far the host's containers are stored, by container id, never nil.
+func (a *api) streamCursors(ctx context.Context, h store.Host) (map[string]agentwire.StreamCursors, error) {
+	// Before the database is read: a batch may move them there meanwhile.
+	unsaved := a.slots.unsaved.of(h)
+	rows, err := a.d.Store.Cursors(ctx, h.ID)
 	if err != nil {
 		return nil, err
 	}
@@ -172,6 +234,7 @@ func (a *api) streamCursors(ctx context.Context, hostID int64) (map[string]agent
 		sc.Set(c.Stream, agentwire.Cursor{TS: c.TS, N: c.N})
 		out[c.ContainerID] = sc
 	}
+	raise(out, unsaved)
 	return out, nil
 }
 
