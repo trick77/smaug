@@ -14,6 +14,9 @@ services:
   smaug-agent:
     image: ghcr.io/trick77/smaug-agent:latest
     restart: unless-stopped
+    labels:
+      # Lets the host's ship-agent pull and restart this service.
+      ship.deploy: "true"
     # distroless nonroot; the socket is root:docker 0660, so it needs the host's docker gid.
     user: "65532:65532"
     group_add:
