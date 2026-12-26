@@ -63,7 +63,7 @@ type api struct {
 //
 // Every route is reachable from the internet through Traefik, so the credential each one answers to is decided here:
 // the probes and the agent API (its own token) sit outside the admin gate, the sign-in routes too (gating them would
-// loop), everything else needs a session or the admin token as Bearer.
+// loop), everything else needs a session or the admin token as Bearer; an API token opens the reading routes only.
 //
 // The access log is outermost, so a panic's line and its 500 carry the request id; the security headers sit outside
 // Recover, so a 500 keeps them too. The probes are not logged.
@@ -76,14 +76,21 @@ func New(d Deps) http.Handler {
 	}
 	a := &api{d: d}
 
-	apiMux := http.NewServeMux()
-	apiMux.HandleFunc("GET /api/v1/version", func(w http.ResponseWriter, _ *http.Request) {
-		httpx.WriteJSON(w, http.StatusOK, map[string]string{"version": version.String()})
-	})
+	// tokenMux has what an API token may do, apiMux everything: a new route is closed to tokens until it is put here.
+	apiMux, tokenMux := http.NewServeMux(), http.NewServeMux()
+	for _, mux := range []*http.ServeMux{apiMux, tokenMux} {
+		mux.HandleFunc("GET /api/v1/version", func(w http.ResponseWriter, _ *http.Request) {
+			httpx.WriteJSON(w, http.StatusOK, map[string]string{"version": version.String()})
+		})
+		mux.HandleFunc("GET /api/v1/hosts", a.hosts)
+		mux.HandleFunc("GET /api/v1/logs", a.getLogs)
+		mux.HandleFunc("GET /api/v1/logs/facets", a.getLogFacets)
+	}
+	tokenMux.HandleFunc("/", a.forbiddenToAPIToken)
 	apiMux.HandleFunc("GET /api/v1/me", a.me)
-	apiMux.HandleFunc("GET /api/v1/hosts", a.hosts)
-	apiMux.HandleFunc("GET /api/v1/logs", a.getLogs)
-	apiMux.HandleFunc("GET /api/v1/logs/facets", a.getLogFacets)
+	apiMux.HandleFunc("GET /api/v1/tokens", a.getAPITokens)
+	apiMux.HandleFunc("POST /api/v1/tokens", a.postAPIToken)
+	apiMux.HandleFunc("DELETE /api/v1/tokens/{id}", a.deleteAPIToken)
 
 	mux := http.NewServeMux()
 	// Liveness stays green without the log store: restarting the hub does not bring it back.
@@ -106,7 +113,7 @@ func New(d Deps) http.Handler {
 		}
 		// The API answers 401 to a caller without a credential; the UI sends the browser to the sign-in page, which
 		// returns it to the page it asked for.
-		mux.Handle("/api/v1/", RequireAdmin(d.AdminToken, false, apiMux))
+		mux.Handle("/api/v1/", a.withAPIToken(tokenMux, RequireAdmin(d.AdminToken, false, apiMux)))
 		mux.Handle("/", RequireAdmin(d.AdminToken, true, ui))
 	}
 

@@ -19,6 +19,22 @@ type Host struct {
 	CollectError string
 }
 
+// APIToken is a read-only API token; the token itself is never stored, only its hash.
+//
+// Table: api_token
+type APIToken struct {
+	ID        int64
+	Name      string
+	TokenHash []byte
+	// Prefix is the token's first characters.
+	Prefix    string
+	CreatedAt time.Time
+	// ExpiresAt nil never expires.
+	ExpiresAt *time.Time
+	// LastUsedAt is the last admitted request, to the minute, nil before the first one.
+	LastUsedAt *time.Time
+}
+
 // LogCursor is how far the hub has stored one stream of one container's log.
 //
 // Table: log_cursor

@@ -66,7 +66,7 @@ func add(ctx context.Context, st *store.Store, name string, out io.Writer, now t
 		return fmt.Errorf("invalid host name %q: lowercase letters, digits, dots and dashes, at most 63, "+
 			"starting with a letter or digit", name)
 	}
-	plain, hash, err := Mint()
+	plain, hash, err := Mint(Prefix)
 	if err != nil {
 		return err
 	}
@@ -80,7 +80,7 @@ func add(ctx context.Context, st *store.Store, name string, out io.Writer, now t
 }
 
 func rekey(ctx context.Context, st *store.Store, name string, out io.Writer) error {
-	plain, hash, err := Mint()
+	plain, hash, err := Mint(Prefix)
 	if err != nil {
 		return err
 	}
