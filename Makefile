@@ -1,10 +1,15 @@
-.PHONY: build dev fe-build test tidy up
+.PHONY: bench build dev fe-build test tidy up
 
 tidy:
 	cd backend && go mod tidy
 
 test:
 	cd backend && go test ./...
+
+# E.g. BENCH_FLAGS='-benchtime 1x'.
+BENCH_FLAGS ?=
+bench:
+	cd backend && go test -run '^$$' -bench . -benchmem $(BENCH_FLAGS) ./internal/...
 
 # vite builds into backend/web/dist and does not empty it (emptyOutDir: false):
 # the old hashed bundles would be embedded too.
