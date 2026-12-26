@@ -27,6 +27,7 @@ Collects the app logs of self-hosted services (netra, ipverse-core, trakk, flow,
 - UI name is "Smaug" (capital S) wherever it is visible; repo, module and image stay lowercase.
 - `docs/schema.md` = `TestSchemaDoc` golden (in `backend/`: `SCHEMADOC_UPDATE=1 go test ./... -run TestSchemaDoc`); regen after a migration or model.go change. model.go holds only row types, each with its `Table:` line.
 - Agent binary imports only `internal/agent/...` and `internal/agentwire` of this module (shared go.mod: the compiler would link SQLite in silently); gated by `scripts/agent-imports.sh`.
+- `make bench` measures the log path, per stage and end to end (`lines/s`). An optimisation leaves `testdata/*.golden` untouched; `GOLDEN_UPDATE=1` only for a deliberate behaviour change.
 
 ## Why it is this way
 
@@ -40,14 +41,18 @@ Collects the app logs of self-hosted services (netra, ipverse-core, trakk, flow,
 - Search `*:i("word")` = whole words (owner's choice; substrings need a regexp, no word index), every field but `_stream`/`_time`. `i()` also hits a word inside a longer value, so level is an anchored regexp. A field name ending in `*` is a prefix wildcard even quoted: refused as filter.
 - Docker is the agent's disk buffer, no spool or state volume: buffer full → readers stop, later resume at the hub's cursor. Price: a container removed while the hub is away and the buffer full loses its unread rest.
 - Cursor in the hub (SQLite `log_cursor`), agent stateless; the hub drops what is not above it. Insert first, cursor second: a crash between stores a batch twice, never loses it.
+- One batch encoded ahead, never two requests in flight: the cursors need the order, the hub keeps one place per host.
 - Position = `(timestamp, n)` per container AND stream, n counts equal timestamps. Docker 29 delivers stdout/stderr out of order to each other (up to 28 ms; seconds for a slowly written >16 KiB line, all pieces carry the first's timestamp), never within a stream. A per-container cursor dropped those as duplicates.
 - Resume from the whole second, one minute before the newer stream cursor: starting inside equal timestamps restarts n at 0; the minute covers cross-stream lateness.
 - Docker's `since`: inclusive, exact to the ns. json-file/local cut lines at 16384 bytes; pieces stay unjoined (ECS lines never exceed 16 KiB).
 - The agent ships the hub's and its own log: normal agent operation never logs at Info+ (2xx under `/api/agent/` = Debug, accepted batch = nothing), or the log feeds itself for ever.
 - Only 400/413 drop a batch (a broken one would block the host for ever); a 401 keeps the buffer, unlike netra.
+- Full hub (8 batches, each up to 32 MiB decompressed): the next waits up to 10 s, body unread. A 503 at once cost the agent 5 s Retry-After (12 hosts: 34k → 405k lines/s, cheaper per-line path included). A waiting batch holds its host's place: a retry after a timeout must not get a second one in. HTTP/1 shows a gone client only once the body is read, so its place may stay taken for the whole wait.
+- gzip at the default level: BestSpeed takes 7.4 instead of 12.3 ms per 5000 ECS lines, but sends 221 instead of 175 KiB. Agent CPU against bandwidth: undecided.
 - Log store down → hub not ready, still alive: a restart would not bring it back.
 - `/api/agent/` authenticates by host token: keep it outside the sign-in gate.
 - Secrets are masked in the agent, not the hub (owner: "der smaug-agent sollte schon gar keine secrets liefern"): lines stored before that, or by an older agent, still hold theirs. In a JSON line string by string: over the whole line a URL password runs past a quote to the next @ and merges two fields.
+- A line without a trigger skips the masking regexps (clean ECS line: 78 → 1.1 µs). Kit's triggers stay in kit beside its patterns (`logging.MayRedact`): a copy here would drift on a bump and pass a new secret shape, silently. `\u` or `\/` → full path: only these escapes can hide a trigger.
 - API without `level` = `warn`, without `limit` = 100 (owner's choice): lines without a level are left out, so the answer names what was applied and the UI sends `level=all`.
 - Pattern = masked variables + hash, owner's choice over Drain: stateless, stable ids. Price: a variable that is a word splits patterns, raw JSON lines of non-ECS apps collapse into few.
 - A changed masking rule changes the ids: mutes on old ones are lost. Lines stored before patterns existed have none.
