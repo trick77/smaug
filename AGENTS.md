@@ -11,7 +11,8 @@ Collects the app logs of self-hosted services (netra, ipverse-core, trakk, flow,
 
 ## State
 
-- Agents follow every container live and ship lines in batches, the hub stores them in VictoriaLogs. The Logs page searches a time range by host, container, level, stream, exact fields and whole words; no live tail, refresh by hand.
+- Agents follow every container live and ship lines in batches, the hub stores them in VictoriaLogs. The Logs page searches a time range by app, host, container, level, stream, exact fields and whole words; no live tail, refresh by hand.
+- Read API for scripts and agents: `docs/api.md`, opened by API tokens (`api_…`, made on the "API tokens" page).
 - Common log format: ECS Logging as `kit/logging`'s `ECS` writes it (kit's `ecs.go` holds the field names), app fields under `labels`; other containers' lines stay raw.
 - ipverse-core runs as `docker compose run --rm`: such a container's logs are gone when it ends, so the agent must follow containers live, never collect afterwards; hence also one read on `die`. Under ~20 ms of life it is lost: Docker answers 409 while removing it.
 
@@ -43,5 +44,7 @@ Collects the app logs of self-hosted services (netra, ipverse-core, trakk, flow,
 - Only 400/413 drop a batch (a broken one would block the host for ever); a 401 keeps the buffer, unlike netra.
 - Log store down → hub not ready, still alive: a restart would not bring it back.
 - `/api/agent/` authenticates by host token: keep it outside the sign-in gate.
+- Secrets are masked in the agent, not the hub (owner: "der smaug-agent sollte schon gar keine secrets liefern"): lines stored before that, or by an older agent, still hold theirs. In a JSON line string by string: over the whole line a URL password runs past a quote to the next @ and merges two fields.
+- API without `level` = `warn`, without `limit` = 100 (owner's choice): lines without a level are left out, so the answer names what was applied and the UI sends `level=all`.
 - `BACKEND_AUTH_DISABLED` is refused with a public URL: one leftover env line would otherwise put every log on the internet.
-- Sign-in: `BACKEND_ADMIN_TOKEN` is the fallback login, the `/api/v1` Bearer and the session-cookie key (rotation signs everyone out). OIDC issuer kept byte for byte (go-oidc compares exactly, Authentik's ends in `/`). An IdP down at start must not stop Smaug: token-only until discovery succeeds in the background.
+- Sign-in: `BACKEND_ADMIN_TOKEN` is the fallback login, the `/api/v1` Bearer and the session-cookie key (rotation signs everyone out; API tokens outlive it, revoke them apart). OIDC issuer kept byte for byte (go-oidc compares exactly, Authentik's ends in `/`). An IdP down at start must not stop Smaug: token-only until discovery succeeds in the background.
