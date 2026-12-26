@@ -47,6 +47,13 @@ type Deps struct {
 	// 503.
 	PatternCounts func(ctx context.Context, f logdb.Filter) ([]logdb.PatternCount, error)
 	PatternHits   func(ctx context.Context, f logdb.Filter, ids []string, step time.Duration) ([]logdb.PatternBucket, error)
+	// LogHistogram, LogAppStats, LogMessages and LogHasLines count in the log store. Without them their routes answer
+	// 503.
+	LogHistogram func(ctx context.Context, f logdb.Filter, step time.Duration) ([]logdb.Bucket, error)
+	LogAppStats  func(ctx context.Context, start, end time.Time, step time.Duration) ([]logdb.AppStat, error)
+	LogMessages  func(ctx context.Context, start, end time.Time, app string, step time.Duration) (
+		msgs []logdb.MessageStat, truncated bool, err error)
+	LogHasLines func(ctx context.Context, start, end time.Time) (bool, error)
 	// LogQueryTimeout bounds each read of the log store; 0 is 30 s.
 	LogQueryTimeout time.Duration
 	// Now is the clock; nil is time.Now.
@@ -97,6 +104,9 @@ func New(d Deps) http.Handler {
 		mux.HandleFunc("GET /api/v1/logs", a.getLogs)
 		mux.HandleFunc("GET /api/v1/logs/facets", a.getLogFacets)
 		mux.HandleFunc("GET /api/v1/patterns", a.getPatterns)
+		mux.HandleFunc("GET /api/v1/logs/histogram", a.getLogHistogram)
+		mux.HandleFunc("GET /api/v1/stats/apps", a.getAppStats)
+		mux.HandleFunc("GET /api/v1/stats/messages", a.getMessageStats)
 	}
 	tokenMux.HandleFunc("/", a.forbiddenToAPIToken)
 	apiMux.HandleFunc("GET /api/v1/me", a.me)

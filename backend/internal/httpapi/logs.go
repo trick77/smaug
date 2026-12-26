@@ -86,19 +86,7 @@ func (a *api) getLogs(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	switch r.URL.Query().Get("muted") { // logFilter has refused a malformed query
-	case "":
-	case "hide":
-		muted, err := a.d.Store.MutedPatterns(r.Context())
-		if err != nil {
-			failed(w, r, err)
-			return
-		}
-		for _, p := range muted {
-			f.NotPatterns = append(f.NotPatterns, p.ID)
-		}
-	default:
-		httpx.WriteError(w, http.StatusBadRequest, "muted must be hide")
+	if !a.hideMuted(w, r, &f) {
 		return
 	}
 	recs, more, truncated, err := a.logPage(r.Context(), f)
@@ -121,6 +109,26 @@ func (a *api) getLogs(w http.ResponseWriter, r *http.Request) {
 		page.Next = &page.Lines[len(page.Lines)-1].Time
 	}
 	httpx.WriteJSON(w, http.StatusOK, page)
+}
+
+// hideMuted leaves the muted patterns out of f if r asks for that; false when it has answered with an error.
+func (a *api) hideMuted(w http.ResponseWriter, r *http.Request, f *logdb.Filter) bool {
+	switch r.URL.Query().Get("muted") { // logFilter has refused a malformed query
+	case "":
+	case "hide":
+		muted, err := a.d.Store.MutedPatterns(r.Context())
+		if err != nil {
+			failed(w, r, err)
+			return false
+		}
+		for _, p := range muted {
+			f.NotPatterns = append(f.NotPatterns, p.ID)
+		}
+	default:
+		httpx.WriteError(w, http.StatusBadRequest, "muted must be hide")
+		return false
+	}
+	return true
 }
 
 // templates is the template of each pattern id in recs and in f's field filters, never nil.

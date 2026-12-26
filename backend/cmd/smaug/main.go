@@ -251,7 +251,9 @@ func serve(log *slog.Logger) error {
 	srv := httpx.NewServer(cfg.Addr, httpapi.New(httpapi.Deps{Log: log, Dist: web.Dist(), Store: st,
 		PingLogDB: logs.Ping, InsertLogs: logs.Insert, QueryLogs: logs.Query, LogStreamValues: logs.StreamValues,
 		LogFieldValues: logs.FieldValues, Patterns: patterns, PatternCounts: logs.PatternCounts,
-		PatternHits: logs.PatternHits, AdminToken: cfg.AdminToken, AuthDisabled: cfg.AuthDisabled, TrustedHops: hops,
+		PatternHits: logs.PatternHits, LogHistogram: logs.Histogram, LogAppStats: logs.AppStats,
+		LogMessages: logs.Messages, LogHasLines: logs.HasLines,
+		AdminToken: cfg.AdminToken, AuthDisabled: cfg.AuthDisabled, TrustedHops: hops,
 		OIDC: browserSignIn(ctx, cfg, log, &background), Stopping: ctx.Done()}))
 	return httpx.ServeReady(ctx, srv, shutdownTimeout, func(net.Addr) {
 		log.Info("started", "addr", cfg.Addr)

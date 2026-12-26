@@ -1,0 +1,348 @@
+package httpapi
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/url"
+	"slices"
+	"strconv"
+	"time"
+
+	"github.com/trick77/ship/kit/httpx"
+
+	"github.com/trick77/smaug/internal/logdb"
+)
+
+const (
+	// maxHistogramSteps and maxStatsSteps are how many steps a range is counted in at most.
+	maxHistogramSteps = 60
+	maxStatsSteps     = 30
+	// defaultMessages and maxMessages are how many messages are answered without a limit asked for and at most.
+	defaultMessages = 10
+	maxMessages     = 100
+	// maxStatsRange is the longest range counted: a time.Duration ends at 292 years, and the previous period must
+	// fit too.
+	maxStatsRange = 100 * 365 * day
+	day           = 24 * time.Hour
+)
+
+// roundSteps are the steps to count in, ascending; above the last one whole days.
+var roundSteps = []time.Duration{
+	time.Second, 5 * time.Second, 10 * time.Second, 30 * time.Second,
+	time.Minute, 2 * time.Minute, 5 * time.Minute, 10 * time.Minute, 15 * time.Minute, 30 * time.Minute,
+	time.Hour, 2 * time.Hour, 3 * time.Hour, 6 * time.Hour, 12 * time.Hour, day,
+}
+
+// stepFor is the smallest round step that divides span into at most n.
+func stepFor(span time.Duration, n int) time.Duration {
+	for _, step := range roundSteps {
+		if span <= step*time.Duration(n) {
+			return step
+		}
+	}
+	perDay := day * time.Duration(n)
+	return (span + perDay - 1) / perDay * day
+}
+
+// countedRange is the range an answer is about, and the step its buckets have.
+type countedRange struct {
+	Start       string `json:"start"`
+	End         string `json:"end"`
+	StepSeconds int    `json:"stepSeconds"`
+}
+
+func rangeOf(start, end time.Time, step time.Duration) countedRange {
+	return countedRange{Start: logTime(start), End: logTime(end), StepSeconds: int(step / time.Second)}
+}
+
+// logHistogram is GET /api/v1/logs/histogram's answer.
+type logHistogram struct {
+	countedRange
+	Buckets []levelBucket `json:"buckets"`
+}
+
+type levelBucket struct {
+	Time  string `json:"time"`
+	Error int    `json:"error"`
+	Warn  int    `json:"warn"`
+	Info  int    `json:"info"`
+	Debug int    `json:"debug"`
+	None  int    `json:"none"` // without a known level
+}
+
+// appStats is GET /api/v1/stats/apps' answer, the app with the most errors first.
+type appStats struct {
+	countedRange
+	// Previous says that the period before the range, of the same length, has lines of any app to compare with.
+	Previous bool      `json:"previous"`
+	Apps     []appStat `json:"apps"`
+}
+
+type appStat struct {
+	App   string   `json:"app"`
+	Hosts []string `json:"hosts"`
+	// Raw says that none of the app's lines has a known level: its errors cannot be counted.
+	Raw        bool        `json:"raw"`
+	Lines      int         `json:"lines"`
+	Errors     int         `json:"errors"`
+	Warns      int         `json:"warns"`
+	PrevErrors int         `json:"prevErrors"`
+	LastError  *string     `json:"lastError"` // nil without one
+	Buckets    []appBucket `json:"buckets"`
+}
+
+type appBucket struct {
+	Time   string `json:"time"`
+	Errors int    `json:"errors"`
+	Warns  int    `json:"warns"`
+	Lines  int    `json:"lines"`
+}
+
+// messageStats is GET /api/v1/stats/messages' answer, the most frequent message first.
+type messageStats struct {
+	countedRange
+	Previous bool `json:"previous"` // as in appStats
+	// Truncated says that rare messages were not counted, in the range or in the period before it.
+	Truncated bool          `json:"truncated"`
+	Messages  []messageStat `json:"messages"`
+}
+
+type messageStat struct {
+	Pattern string `json:"pattern"`
+	Level   string `json:"level"`
+	App     string `json:"app"`
+	Count   int    `json:"count"`
+	// New says that the app did not log it in the period before, which has other lines.
+	New       bool    `json:"new"`
+	FirstSeen *string `json:"firstSeen"` // nil when the app logged it in the period before
+	LastSeen  string  `json:"lastSeen"`
+	Buckets   []int   `json:"buckets"`
+}
+
+func (a *api) getLogHistogram(w http.ResponseWriter, r *http.Request) {
+	if a.d.LogHistogram == nil {
+		httpx.WriteError(w, http.StatusServiceUnavailable, "no log store")
+		return
+	}
+	f, err := histogramFilter(r, a.d.Now())
+	if err != nil {
+		httpx.WriteError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if !a.hideMuted(w, r, &f) {
+		return
+	}
+	step := stepFor(f.End.Sub(f.Start), maxHistogramSteps)
+	ctx, cancel := context.WithTimeout(r.Context(), a.d.LogQueryTimeout)
+	defer cancel()
+	buckets, err := a.d.LogHistogram(ctx, f, step)
+	if err != nil {
+		a.logStoreDown(w, r, err)
+		return
+	}
+	answer := logHistogram{countedRange: rangeOf(f.Start, f.End, step), Buckets: make([]levelBucket, 0, len(buckets))}
+	for _, b := range buckets {
+		answer.Buckets = append(answer.Buckets, levelBucket{Time: logTime(b.Time), Error: b.Counts[logdb.LevelError],
+			Warn: b.Counts[logdb.LevelWarn], Info: b.Counts[logdb.LevelInfo], Debug: b.Counts[logdb.LevelDebug],
+			None: b.Counts[logdb.LevelNone]})
+	}
+	httpx.WriteJSON(w, http.StatusOK, answer)
+}
+
+func (a *api) getAppStats(w http.ResponseWriter, r *http.Request) {
+	if a.d.LogAppStats == nil {
+		httpx.WriteError(w, http.StatusServiceUnavailable, "no log store")
+		return
+	}
+	_, start, end, err := statsParams(r, a.d.Now())
+	if err != nil {
+		httpx.WriteError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	read := func(start, end time.Time, step time.Duration) ([]logdb.AppStat, error) {
+		ctx, cancel := context.WithTimeout(r.Context(), a.d.LogQueryTimeout)
+		defer cancel()
+		return a.d.LogAppStats(ctx, start, end, step)
+	}
+	span := end.Sub(start)
+	step := stepFor(span, maxStatsSteps)
+	apps, err := read(start, end, step)
+	var before []logdb.AppStat
+	if err == nil {
+		before, err = read(start.Add(-span), start, span)
+	}
+	if err != nil {
+		a.logStoreDown(w, r, err)
+		return
+	}
+	prevErrors := map[string]int{}
+	for _, app := range before {
+		for _, b := range app.Buckets {
+			prevErrors[app.App] += b.Counts[logdb.LevelError]
+		}
+	}
+	answer := appStats{countedRange: rangeOf(start, end, step), Previous: len(before) > 0,
+		Apps: make([]appStat, 0, len(apps))}
+	for _, app := range apps {
+		answer.Apps = append(answer.Apps, toAppStat(app, prevErrors[app.App]))
+	}
+	slices.SortFunc(answer.Apps, func(a, b appStat) int {
+		return cmp.Or(cmp.Compare(b.Errors, a.Errors), cmp.Compare(b.Warns, a.Warns), cmp.Compare(b.Lines, a.Lines),
+			cmp.Compare(a.App, b.App))
+	})
+	httpx.WriteJSON(w, http.StatusOK, answer)
+}
+
+func toAppStat(app logdb.AppStat, prevErrors int) appStat {
+	out := appStat{App: app.App, Hosts: append([]string{}, app.Hosts...), PrevErrors: prevErrors,
+		Buckets: make([]appBucket, 0, len(app.Buckets))}
+	unknown := 0
+	for _, b := range app.Buckets {
+		lines := 0
+		for _, n := range b.Counts {
+			lines += n
+		}
+		errs, warns := b.Counts[logdb.LevelError], b.Counts[logdb.LevelWarn]
+		out.Buckets = append(out.Buckets, appBucket{Time: logTime(b.Time), Errors: errs, Warns: warns, Lines: lines})
+		out.Errors += errs
+		out.Warns += warns
+		out.Lines += lines
+		unknown += b.Counts[logdb.LevelNone]
+	}
+	out.Raw = unknown == out.Lines
+	if !app.LastError.IsZero() {
+		at := logTime(app.LastError)
+		out.LastError = &at
+	}
+	return out
+}
+
+func (a *api) getMessageStats(w http.ResponseWriter, r *http.Request) {
+	if a.d.LogMessages == nil || a.d.LogHasLines == nil {
+		httpx.WriteError(w, http.StatusServiceUnavailable, "no log store")
+		return
+	}
+	q, start, end, err := statsParams(r, a.d.Now())
+	var limit int
+	if err == nil {
+		limit, err = messagesParam(q)
+	}
+	if err != nil {
+		httpx.WriteError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	span := end.Sub(start)
+	step := stepFor(span, maxStatsSteps)
+	p, err := a.messagePeriods(r.Context(), start, end, q.Get("app"), step)
+	if err != nil {
+		a.logStoreDown(w, r, err)
+		return
+	}
+	slices.SortFunc(p.msgs, func(a, b logdb.MessageStat) int {
+		return cmp.Or(cmp.Compare(b.Count, a.Count), b.Last.Compare(a.Last), cmp.Compare(a.App, b.App),
+			cmp.Compare(a.Pattern, b.Pattern), cmp.Compare(b.Level, a.Level))
+	})
+	p.msgs = p.msgs[:min(len(p.msgs), limit)]
+	answer := messageStats{countedRange: rangeOf(start, end, step), Previous: p.previous, Truncated: p.truncated,
+		Messages: make([]messageStat, 0, len(p.msgs))}
+	for _, m := range p.msgs {
+		out := messageStat{Pattern: m.Pattern, Level: m.Level.String(), App: m.App, Count: m.Count,
+			LastSeen: logTime(m.Last), Buckets: append([]int{}, m.Buckets...)}
+		if !p.seen[appPattern{m.App, m.Pattern}] {
+			first := logTime(m.First)
+			out.New, out.FirstSeen = p.previous, &first
+		}
+		answer.Messages = append(answer.Messages, out)
+	}
+	httpx.WriteJSON(w, http.StatusOK, answer)
+}
+
+type appPattern struct{ app, pattern string }
+
+// messagePeriods is what a range's messages are and which of them the period before had.
+type messagePeriods struct {
+	msgs      []logdb.MessageStat
+	previous  bool // the period before has lines, of any app and level
+	seen      map[appPattern]bool
+	truncated bool
+}
+
+func (a *api) messagePeriods(ctx context.Context, start, end time.Time, app string, step time.Duration) (
+	p messagePeriods, err error,
+) {
+	read := func(start, end time.Time, step time.Duration) ([]logdb.MessageStat, error) {
+		ctx, cancel := context.WithTimeout(ctx, a.d.LogQueryTimeout)
+		defer cancel()
+		msgs, truncated, err := a.d.LogMessages(ctx, start, end, app, step)
+		p.truncated = p.truncated || truncated
+		return msgs, err
+	}
+	if p.msgs, err = read(start, end, step); err != nil {
+		return p, err
+	}
+	span := end.Sub(start)
+	if p.previous, err = a.logHasLines(ctx, start.Add(-span), start); err != nil || !p.previous {
+		return p, err
+	}
+	before, err := read(start.Add(-span), start, span)
+	if err != nil {
+		return p, err
+	}
+	p.seen = make(map[appPattern]bool, len(before))
+	for _, m := range before {
+		p.seen[appPattern{m.App, m.Pattern}] = true
+	}
+	return p, nil
+}
+
+func (a *api) logHasLines(ctx context.Context, start, end time.Time) (bool, error) {
+	ctx, cancel := context.WithTimeout(ctx, a.d.LogQueryTimeout)
+	defer cancel()
+	return a.d.LogHasLines(ctx, start, end)
+}
+
+// histogramFilter reads GET /api/v1/logs/histogram's parameters: logFilter's without those of a page.
+func histogramFilter(r *http.Request, now time.Time) (logdb.Filter, error) {
+	q, start, end, err := statsParams(r, now)
+	if err != nil {
+		return logdb.Filter{}, err
+	}
+	q.Del("limit")
+	q.Del("before")
+	f, _, err := logFilter(&http.Request{URL: &url.URL{RawQuery: q.Encode()}}, now)
+	f.Start, f.End = start, end
+	return f, err
+}
+
+// statsParams reads the query string and its range: logRange's, but one without an end goes on to now. A chart has no
+// use for the hours ahead, and the previous period would be as long.
+func statsParams(r *http.Request, now time.Time) (q url.Values, start, end time.Time, err error) {
+	if q, err = url.ParseQuery(r.URL.RawQuery); err != nil {
+		return q, start, end, errors.New("malformed query string")
+	}
+	if start, end, err = logRange(q, now, 0); err != nil {
+		return q, start, end, err
+	}
+	if end.Sub(start) > maxStatsRange {
+		return q, start, end, errors.New("start and end are more than 100 years apart")
+	}
+	return q, start, end, nil
+}
+
+// messagesParam reads GET /api/v1/stats/messages' limit and checks its app.
+func messagesParam(q url.Values) (limit int, err error) {
+	if 2*len(q.Get("app")) > maxExactBytes { // twice in the query, as in logFilter
+		return 0, fmt.Errorf("app is longer than %d bytes", maxExactBytes/2)
+	}
+	s := q.Get("limit")
+	if s == "" {
+		return defaultMessages, nil
+	}
+	if limit, err = strconv.Atoi(s); err != nil || limit < 1 || limit > maxMessages {
+		return 0, fmt.Errorf("limit must be 1 to %d", maxMessages)
+	}
+	return limit, nil
+}
