@@ -28,6 +28,9 @@ const (
 // setup grows with the input it is given.
 const maxToken = 64
 
+// maxUnit is how many letters glued to an integer still count as its unit.
+const maxUnit = 4
+
 // All are anchored and see at most maxToken bytes. A longer alternative stands first: the leftmost one wins.
 var (
 	timeRE = regexp.MustCompile(`^(?:` +
@@ -133,8 +136,12 @@ func (m *masker) variable(i int) int {
 		if end := m.match(durationRE, i); end > i {
 			return end
 		}
-		if end := m.match(numberRE, i); end > i {
-			return end
+		number := m.match(numberRE, i)
+		if end := m.glued(i); end > number { // else an exponent or a percent sign: 5e+3, 1.5%
+			return max(end, m.path(i)) // 4k/a.mp4 is a path
+		}
+		if number > i {
+			return number
 		}
 	}
 	if c == '"' || c == '\'' {
@@ -218,6 +225,47 @@ func (m *masker) hex(i int) int {
 	}
 	if len(bare) < len(w) || len(w) >= 8 && digits > 0 && (digits < len(w) || len(w) >= maxToken) {
 		return end
+	}
+	return i
+}
+
+// glued finds a number with its unit: 12MB, 30d, 200OK. An integer takes 1 to maxUnit letters, with anything else behind
+// it the word is an identifier. A dotted number is never one, it takes the rest of its word whatever that is: masking
+// only a part would leave the other digits in the template.
+func (m *masker) glued(i int) int {
+	digits := i
+	if !isDigit(m.s[i]) { // the sign
+		digits++
+	}
+	digits = m.digits(digits)
+	dotted := false
+	for digits+1 < len(m.s) && m.s[digits] == '.' && isDigit(m.s[digits+1]) {
+		digits, dotted = m.digits(digits+1), true
+	}
+	if dotted {
+		return m.word(digits)
+	}
+	end, letters := digits, 0
+	for end < len(m.s) {
+		r, size := utf8.DecodeRuneInString(m.s[end:])
+		if !isWord(r) {
+			break
+		}
+		if letters++; letters > maxUnit || !unicode.IsLetter(r) {
+			return i
+		}
+		end += size
+	}
+	if letters == 0 {
+		return i
+	}
+	return end
+}
+
+// digits returns the end of the run of ASCII digits at i.
+func (m *masker) digits(i int) int {
+	for i < len(m.s) && isDigit(m.s[i]) {
+		i++
 	}
 	return i
 }
