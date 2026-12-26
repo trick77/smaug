@@ -1,5 +1,5 @@
 // Package pattern turns a log message into a template: what varies from line to line is masked, so lines of the same
-// kind share one template and one ID. It is pure and imports nothing of this module.
+// kind share one template and one ID. Mask and ID are pure; the Registry holds which IDs the hub knows.
 package pattern
 
 import (

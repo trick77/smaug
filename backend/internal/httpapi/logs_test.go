@@ -18,6 +18,7 @@ import (
 	"github.com/trick77/ship/kit/waittest"
 
 	"github.com/trick77/smaug/internal/logdb"
+	"github.com/trick77/smaug/internal/store"
 )
 
 var logStart = time.Date(2026, 12, 24, 9, 0, 0, 0, time.UTC)
@@ -120,7 +121,7 @@ func TestLogs_defaults(t *testing.T) {
 		logs.got = nil
 		var got logPage
 		fx.admin(t, "/api/v1/logs?"+query, &got)
-		want.Lines = []logLine{}
+		want.Lines, want.Patterns = []logLine{}, map[string]string{}
 		if !reflect.DeepEqual(got, want) {
 			t.Errorf("%q: answer = %+v, want %+v", query, got, want)
 		}
@@ -158,6 +159,7 @@ func TestLogs_badParams(t *testing.T) {
 		"before too late":  logsPath("before", "2026-12-24T10:00:00.000000001Z"),
 		"stream":           logsPath("stream", "stdin"),
 		"level":            logsPath("level", "loud"),
+		"muted":            logsPath("muted", "x"),
 		"q too long":       logsPath("q", strings.Repeat("x", maxSearchBytes+1)),
 		"q too many words": logsPath("q", strings.Repeat("x ", maxSearchTerms+1)),
 		"field no value":   logsPath("field", "x"),
@@ -251,7 +253,7 @@ func TestLogs_timeout(t *testing.T) {
 func TestLogs_answer(t *testing.T) {
 	const applied = `"start":"2026-12-24T09:00:00Z","end":"2026-12-24T10:00:00Z","level":"warn","limit":100}` + "\n"
 	fx, logs := logFixture(t)
-	if rec := fx.adminGet(logsPath()); rec.Body.String() != `{"lines":[],"next":null,"truncated":false,`+applied {
+	if rec := fx.adminGet(logsPath()); rec.Body.String() != `{"lines":[],"patterns":{},"next":null,"truncated":false,`+applied {
 		t.Errorf("no lines: %s", rec.Body)
 	}
 	cet := time.FixedZone("CET", 3600)
@@ -262,9 +264,69 @@ func TestLogs_answer(t *testing.T) {
 	want := `{"lines":[` +
 		`{"time":"2026-12-24T09:00:02.000000001Z","msg":"b","level":"warn","fields":{"log.level":"WARNING"}},` +
 		`{"time":"2026-12-24T09:00:00Z","msg":"a","level":"","fields":{"format":"raw"}}],` +
-		`"next":null,"truncated":false,` + applied
+		`"patterns":{},"next":null,"truncated":false,` + applied
 	if rec := fx.adminGet(logsPath()); rec.Body.String() != want {
 		t.Errorf("answer =\n%swant\n%s", rec.Body, want)
+	}
+}
+
+// Both reads of a page leave the muted patterns out, or the second would bring them back.
+func TestLogs_hideMuted(t *testing.T) {
+	fx, logs := logFixture(t)
+	fx.addPattern(t, store.Pattern{ID: "p1"})
+	fx.addPattern(t, store.Pattern{ID: "p2"})
+	fx.addPattern(t, store.Pattern{ID: "p3"})
+	fx.mute(t, "p1")
+	fx.mute(t, "p3")
+	for i := range defaultLimit {
+		logs.add(logStart.Add(time.Duration(i)), "m")
+	}
+	for muted, want := range map[string][]string{"hide": {"p1", "p3"}, "": nil} {
+		logs.got = nil
+		fx.admin(t, logsPath("muted", muted), &logPage{})
+		if len(logs.got) != 2 {
+			t.Fatalf("muted=%s: %d reads, want 2", muted, len(logs.got))
+		}
+		for _, f := range logs.got {
+			if !slices.Equal(f.NotPatterns, want) {
+				t.Errorf("muted=%s: the store was asked to leave out %v, want %v", muted, f.NotPatterns, want)
+			}
+		}
+	}
+}
+
+func TestLogs_patternTemplates(t *testing.T) {
+	fx, logs := logFixture(t)
+	for _, id := range []string{"p1", "p2", "p3"} {
+		fx.addPattern(t, store.Pattern{ID: id, Template: "<*> " + id})
+	}
+	for i, id := range []string{"p1", "p1", "gone"} {
+		logs.add(logStart.Add(time.Duration(i)), "m")
+		logs.recs[i].Fields[logdb.PatternField] = id
+	}
+	var p logPage
+	fx.admin(t, logsPath(), &p)
+	if want := map[string]string{"p1": "<*> p1"}; !reflect.DeepEqual(p.Patterns, want) {
+		t.Errorf("patterns = %v, want %v", p.Patterns, want)
+	}
+	// The one filtered by is named even without a line.
+	logs.recs = nil
+	p = logPage{}
+	fx.admin(t, logsPath("field", "pattern=p2", "field", "labels.id=p3"), &p)
+	if want := map[string]string{"p2": "<*> p2"}; !reflect.DeepEqual(p.Patterns, want) {
+		t.Errorf("patterns = %v, want %v", p.Patterns, want)
+	}
+}
+
+func TestLogs_databaseDown(t *testing.T) {
+	fx, _ := logFixture(t)
+	if err := fx.store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	for _, path := range []string{logsPath("muted", "hide"), logsPath("field", "pattern=p1")} {
+		if rec := fx.adminGet(path); rec.Code != http.StatusInternalServerError {
+			t.Errorf("%s = %d, want 500", path, rec.Code)
+		}
 	}
 }
 

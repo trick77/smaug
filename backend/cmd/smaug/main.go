@@ -22,6 +22,7 @@ import (
 	"github.com/trick77/smaug/internal/enroll"
 	"github.com/trick77/smaug/internal/httpapi"
 	"github.com/trick77/smaug/internal/logdb"
+	"github.com/trick77/smaug/internal/pattern"
 	"github.com/trick77/smaug/internal/store"
 	"github.com/trick77/smaug/web"
 )
@@ -174,6 +175,41 @@ func pruneCursors(ctx context.Context, st *store.Store, log *slog.Logger) {
 	}
 }
 
+const (
+	// patternPruneDelay is when patterns are pruned first: to the registry every one counts as just used at start, an
+	// earlier run would delete nothing.
+	patternPruneDelay = 2 * time.Hour
+	// patternPruneTimeout bounds the scan of the whole log store a run needs.
+	patternPruneTimeout = 2 * time.Minute
+)
+
+// prunePatterns deletes the patterns whose lines are gone, first after patternPruneDelay, then every pruneInterval
+// until ctx ends.
+func prunePatterns(ctx context.Context, patterns *pattern.Registry, logs *logdb.Client, log *slog.Logger) {
+	alive := func(ctx context.Context) ([]string, error) {
+		ctx, cancel := context.WithTimeout(ctx, patternPruneTimeout)
+		defer cancel()
+		// All time: logdb cuts the range to what the log store takes.
+		counts, err := logs.PatternCounts(ctx, logdb.Filter{End: time.Date(9999, 1, 1, 0, 0, 0, 0, time.UTC)})
+		ids := make([]string, len(counts))
+		for i, c := range counts {
+			ids[i] = c.ID
+		}
+		return ids, err
+	}
+	for delay := patternPruneDelay; run.Sleep(ctx, delay); delay = pruneInterval {
+		n, err := patterns.Prune(ctx, alive)
+		switch {
+		case ctx.Err() != nil:
+			return
+		case err != nil:
+			log.Warn("prune patterns", logging.Err(err))
+		default:
+			log.Debug("pruned patterns", "count", n)
+		}
+	}
+}
+
 func serve(log *slog.Logger) error {
 	log.Info("starting", "version", version.String())
 	cfg, err := config.Load(os.Getenv)
@@ -191,6 +227,10 @@ func serve(log *slog.Logger) error {
 			log.Error("close store", logging.Err(err))
 		}
 	}()
+	patterns, err := pattern.NewRegistry(ctx, st, time.Now)
+	if err != nil {
+		return err
+	}
 	// Not fatal: the hub serves its pages without the log store, /readyz says it is not ready.
 	logs := logdb.New(cfg.LogDBURL)
 	log.Info("log store", "url", cfg.LogDBURL)
@@ -201,6 +241,7 @@ func serve(log *slog.Logger) error {
 		background.Wait()
 	}()
 	background.Go(func() { pruneCursors(ctx, st, log) })
+	background.Go(func() { prunePatterns(ctx, patterns, logs, log) })
 	// A public URL means Traefik in front, one proxy.
 	hops := 0
 	if cfg.PublicURL != "" {
@@ -208,7 +249,8 @@ func serve(log *slog.Logger) error {
 	}
 	srv := httpx.NewServer(cfg.Addr, httpapi.New(httpapi.Deps{Log: log, Dist: web.Dist(), Store: st,
 		PingLogDB: logs.Ping, InsertLogs: logs.Insert, QueryLogs: logs.Query, LogStreamValues: logs.StreamValues,
-		LogFieldValues: logs.FieldValues, AdminToken: cfg.AdminToken, AuthDisabled: cfg.AuthDisabled, TrustedHops: hops,
+		LogFieldValues: logs.FieldValues, Patterns: patterns, PatternCounts: logs.PatternCounts,
+		PatternHits: logs.PatternHits, AdminToken: cfg.AdminToken, AuthDisabled: cfg.AuthDisabled, TrustedHops: hops,
 		OIDC: browserSignIn(ctx, cfg, log, &background)}))
 	return httpx.ServeReady(ctx, srv, shutdownTimeout, func(net.Addr) {
 		log.Info("started", "addr", cfg.Addr)

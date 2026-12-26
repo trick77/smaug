@@ -1,0 +1,159 @@
+package pattern
+
+import (
+	"context"
+	"sync"
+	"time"
+
+	"github.com/trick77/smaug/internal/store"
+)
+
+// pruneGrace is how long after its last line a pattern is safe from Prune. A line just ingested may not be in the log
+// store's answer yet, and a batch that got its ID from the registry is stored only after Assign returned: its lines
+// must never end up with a pattern whose row is gone.
+const pruneGrace = time.Hour
+
+// Candidate is what makes up a line's pattern before it has an ID.
+type Candidate struct {
+	App, Level, Template string
+	Raw                  bool // the line is not in the common log format
+}
+
+// Store keeps the patterns' rows; *store.Store is one.
+type Store interface {
+	AllPatterns(ctx context.Context) ([]store.Pattern, error)
+	// AddPatterns stores all or none and leaves known ones as they are.
+	AddPatterns(ctx context.Context, ps []store.Pattern) error
+	// DeleteUnmutedPatterns deletes all or none of the unmuted ones and returns the ids it deleted.
+	DeleteUnmutedPatterns(ctx context.Context, ids []string) ([]string, error)
+}
+
+// Registry gives lines their pattern IDs and keeps every pattern it has given out in the Store. It holds the known IDs
+// in memory: no ID is in there without its row. Safe for concurrent use.
+type Registry struct {
+	st  Store
+	now func() time.Time
+
+	mu    sync.Mutex // held across the Store's writes, so memory and rows change as one
+	known map[string]entry
+	count map[string]int // patterns per app, the overflow one left out
+}
+
+type entry struct {
+	app      string
+	assigned time.Time // when a line last got this ID
+}
+
+// NewRegistry loads the patterns st has. They count as assigned now: when their last line came is not known.
+func NewRegistry(ctx context.Context, st Store, now func() time.Time) (*Registry, error) {
+	rows, err := st.AllPatterns(ctx)
+	if err != nil {
+		return nil, err
+	}
+	r := &Registry{st: st, now: now, known: make(map[string]entry, len(rows)), count: map[string]int{}}
+	at := now()
+	for _, p := range rows {
+		r.add(p.ID, entry{app: p.App, assigned: at})
+	}
+	return r, nil
+}
+
+// add takes an ID not known yet into the set.
+func (r *Registry) add(id string, e entry) {
+	r.known[id] = e
+	if id != Overflow(e.app) {
+		r.count[e.app]++
+	}
+}
+
+// Assign returns the ID of each candidate, in order. New patterns are stored first; on an error none of them is known
+// and no ID may be used. Past MaxPerApp an app's new patterns share its overflow ID.
+func (r *Registry) Assign(ctx context.Context, cands []Candidate) ([]string, error) {
+	ids := make([]string, len(cands))
+	for i, c := range cands {
+		ids[i] = ID(c.App, c.Level, c.Template, c.Raw)
+	}
+
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	now := r.now()
+	var rows []store.Pattern
+	added := map[string]bool{}   // the ids in rows
+	addedPer := map[string]int{} // of them per app, the overflow one left out
+	// seen reports whether id needs no new row.
+	seen := func(id string) bool {
+		if e, ok := r.known[id]; ok {
+			e.assigned = now
+			r.known[id] = e
+			return true
+		}
+		return added[id]
+	}
+	for i, c := range cands {
+		if seen(ids[i]) {
+			continue
+		}
+		row := store.Pattern{ID: ids[i], App: c.App, Level: c.Level, Template: c.Template, Raw: c.Raw, FirstSeen: now}
+		if r.count[c.App]+addedPer[c.App] >= MaxPerApp {
+			ids[i] = Overflow(c.App)
+			if seen(ids[i]) {
+				continue
+			}
+			row = store.Pattern{ID: ids[i], App: c.App, Template: OverflowTemplate, FirstSeen: now}
+		} else {
+			addedPer[c.App]++
+		}
+		added[row.ID] = true
+		rows = append(rows, row)
+	}
+	if len(rows) == 0 {
+		return ids, nil
+	}
+	if err := r.st.AddPatterns(ctx, rows); err != nil {
+		return nil, err
+	}
+	for _, p := range rows {
+		r.add(p.ID, entry{app: p.App, assigned: now})
+	}
+	return ids, nil
+}
+
+// Prune deletes the patterns without lines and returns how many. alive lists the IDs that still have lines in the log
+// store; it runs while lines are ingested, so what was assigned since it started stays, and so does what was assigned
+// within pruneGrace. Muted and overflow patterns stay too.
+func (r *Registry) Prune(ctx context.Context, alive func(context.Context) ([]string, error)) (int, error) {
+	started := r.now()
+	ids, err := alive(ctx)
+	if err != nil {
+		return 0, err
+	}
+	living := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		living[id] = true
+	}
+
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	oldest := r.now().Add(-pruneGrace)
+	var dead []string
+	for id, e := range r.known {
+		if !living[id] && e.assigned.Before(started) && e.assigned.Before(oldest) && id != Overflow(e.app) {
+			dead = append(dead, id)
+		}
+	}
+	if len(dead) == 0 {
+		return 0, nil
+	}
+	deleted, err := r.st.DeleteUnmutedPatterns(ctx, dead)
+	if err != nil {
+		return 0, err
+	}
+	for _, id := range deleted {
+		app := r.known[id].app
+		delete(r.known, id)
+		if r.count[app]--; r.count[app] == 0 {
+			delete(r.count, app)
+		}
+	}
+	return len(deleted), nil
+}
