@@ -1,15 +1,32 @@
 import { fireEvent, render, screen, within } from "@testing-library/react";
 
 import { App } from "./App";
-import { getHosts, getMe, type Host } from "./api/client";
+import {
+  getHosts,
+  getLogFacets,
+  getLogs,
+  getMe,
+  type Host,
+} from "./api/client";
 
-vi.mock("./api/client", () => ({ getHosts: vi.fn(), getMe: vi.fn() }));
+vi.mock("./api/client", () => ({
+  getHosts: vi.fn(),
+  getLogFacets: vi.fn(),
+  getLogs: vi.fn(),
+  getMe: vi.fn(),
+}));
 
 const hosts = vi.mocked(getHosts);
 const me = vi.mocked(getMe);
 
 beforeEach(() => {
   hosts.mockReset();
+  vi.mocked(getLogs)
+    .mockReset()
+    .mockResolvedValue({ lines: [], next: null, truncated: false });
+  vi.mocked(getLogFacets)
+    .mockReset()
+    .mockResolvedValue({ hosts: [], containers: [] });
   me.mockReset().mockResolvedValue({ name: "jan", authDisabled: false });
 });
 
@@ -32,10 +49,10 @@ function host(over: Partial<Host>): Host {
 
 const rowOf = (name: string) => within(screen.getByText(name).closest("tr")!);
 
-test("the logs page says there is nothing yet and leads to the hosts", async () => {
+test("opens on the logs; the nav leads to the hosts", async () => {
   hosts.mockResolvedValue([]);
   render(<App />);
-  expect(screen.getByText("No log viewer yet")).toBeInTheDocument();
+  expect(await screen.findByText("No lines match")).toBeInTheDocument();
   expect(await screen.findByText("jan")).toBeInTheDocument();
   const form = screen.getByRole("button", { name: "Log out" }).closest("form");
   expect(form).toHaveAttribute("method", "post");

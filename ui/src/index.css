@@ -252,6 +252,11 @@ body {
   .btn:hover {
     border-color: var(--color-ink);
   }
+  .btn:disabled {
+    border-color: var(--color-border);
+    color: var(--color-faint);
+    cursor: default;
+  }
   .error-note {
     display: flex;
     flex-wrap: wrap;
@@ -337,6 +342,373 @@ body {
     background: var(--color-raised);
     animation: pulse 1.6s ease-in-out infinite;
   }
+
+  /* The log filters: every control labelled, the button at the end. */
+  .filters {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 12px;
+    align-items: flex-end;
+    padding: 14px 18px;
+  }
+  .field {
+    display: flex;
+    flex: 0 1 168px;
+    flex-direction: column;
+    gap: 5px;
+    min-width: 140px;
+  }
+  .field-search {
+    flex: 1 1 280px;
+  }
+  .field-l {
+    color: var(--color-faint);
+    font-size: 11.5px;
+    font-weight: 500;
+    letter-spacing: 0.1em;
+    text-transform: uppercase;
+  }
+  .ctl {
+    width: 100%;
+    min-height: 44px;
+    padding: 0 12px;
+    border: 1px solid var(--color-border);
+    border-radius: 8px;
+    background: var(--color-bg);
+    color: var(--color-muted);
+    font: 15px var(--font-sans);
+  }
+  .ctl:hover {
+    border-color: var(--color-line);
+  }
+  .ctl::placeholder {
+    color: var(--color-faint);
+  }
+  select.ctl {
+    padding-right: 32px;
+    background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='10' height='6'%3E%3Cpath d='M1 1l4 4 4-4' fill='none' stroke='%239c9a92' stroke-width='1.5'/%3E%3C/svg%3E");
+    background-repeat: no-repeat;
+    background-position: right 12px center;
+    text-overflow: ellipsis;
+    cursor: pointer;
+    appearance: none;
+  }
+  /* A control that narrows the result: brighter text and border. */
+  .ctl.on {
+    border-color: var(--color-line);
+    color: var(--color-ink);
+  }
+  input.ctl.on {
+    font-family: var(--font-mono);
+    font-size: 14px;
+  }
+  .filters .btn {
+    margin-left: auto;
+  }
+
+  /* The filters in force, one chip each. */
+  .active {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    align-items: center;
+    padding: 10px 18px;
+    border-top: 1px solid var(--color-raised);
+    color: var(--color-muted);
+    font-size: 13px;
+  }
+  .chip {
+    display: inline-flex;
+    gap: 8px;
+    align-items: center;
+    max-width: 100%;
+    padding: 2px 4px 2px 10px;
+    border: 1px solid var(--color-line);
+    border-radius: 13px;
+    color: var(--color-text);
+    overflow-wrap: anywhere;
+  }
+  .chip-name {
+    margin-right: 2px;
+  }
+  .chip code {
+    color: var(--color-ink);
+    font: 12.5px var(--font-mono);
+  }
+  .chip-x {
+    flex: none;
+    width: 22px;
+    height: 22px;
+    border-radius: 50%;
+    color: var(--color-muted);
+    line-height: 1;
+    cursor: pointer;
+  }
+  .chip-x:hover {
+    background: var(--color-raised);
+    color: var(--color-ink);
+  }
+  .clear {
+    margin-left: 4px;
+    color: var(--color-muted);
+    text-decoration: underline 1px var(--color-line);
+    text-underline-offset: 3px;
+    cursor: pointer;
+  }
+  .clear:hover {
+    color: var(--color-ink);
+  }
+
+  /* How many lines, and which span they cover. */
+  .result {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 2px 16px;
+    justify-content: space-between;
+    margin: 16px 2px 8px;
+    color: var(--color-muted);
+    font-size: 13px;
+  }
+  .result b {
+    color: var(--color-text);
+    font-weight: 500;
+  }
+
+  /* The line list. Its own container, so a narrow list wraps its rows whatever
+     the window's width. */
+  .lines {
+    --time-col: 100px;
+    overflow: hidden;
+    container-type: inline-size;
+  }
+  .lines.dated {
+    --time-col: 148px;
+  }
+  .lhead,
+  .line {
+    display: grid;
+    grid-template-columns: var(--time-col) 44px 48px 100px minmax(0, 1fr);
+    column-gap: 14px;
+    align-items: baseline;
+    padding: 5px 18px;
+  }
+  .lhead {
+    padding-top: 10px;
+    padding-bottom: 10px;
+    border-bottom: 1px solid var(--color-border);
+    color: var(--color-faint);
+    font-size: 11.5px;
+    font-weight: 500;
+    letter-spacing: 0.1em;
+    text-transform: uppercase;
+  }
+  .row {
+    border-bottom: 1px solid var(--color-raised);
+  }
+  .lines li:last-child,
+  .row:last-child {
+    border-bottom: 0;
+  }
+  .line > .skeleton {
+    margin: 4px 0;
+  }
+  .line {
+    width: 100%;
+    font-size: 13px;
+    line-height: 20px;
+    text-align: left;
+  }
+  button.line {
+    cursor: pointer;
+  }
+  button.line:hover {
+    background: rgb(255 255 255 / 0.025);
+  }
+  .line[aria-expanded="true"] {
+    background: rgb(255 255 255 / 0.045);
+  }
+  .line:focus-visible {
+    outline-offset: -2px;
+  }
+  .r-time,
+  .r-level,
+  .r-msg {
+    font-family: var(--font-mono);
+  }
+  .r-time {
+    color: var(--color-muted);
+    font-size: 12.5px;
+    white-space: nowrap;
+  }
+  .r-level {
+    color: var(--color-faint);
+    font-size: 12px;
+  }
+  .r-host,
+  .r-ctr {
+    overflow: hidden;
+    color: var(--color-muted);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .r-ctr {
+    color: var(--color-text);
+  }
+  .r-msg {
+    overflow: hidden;
+    color: var(--color-text);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  /* Error and warn: the word in colour, and a mark on the row's edge. */
+  .lv-error > .line {
+    box-shadow: inset 2px 0 0 var(--color-bad);
+  }
+  .lv-error .r-level {
+    color: var(--color-bad);
+  }
+  .lv-warn > .line {
+    box-shadow: inset 2px 0 0 var(--color-warn);
+  }
+  .lv-warn .r-level {
+    color: var(--color-warn);
+  }
+  .lv-info .r-level {
+    color: var(--color-muted);
+  }
+  .tag {
+    margin-right: 8px;
+    padding: 0 5px;
+    border: 1px solid var(--color-border);
+    border-radius: 4px;
+    color: var(--color-faint);
+    font: 11px/1.5 var(--font-sans);
+  }
+  /* The search term: a neutral highlight, ochre stays the warn colour. */
+  mark {
+    border-radius: 2px;
+    background: rgb(250 249 245 / 0.17);
+    color: var(--color-ink);
+  }
+
+  /* An open row: the whole message, then its fields. */
+  .detail {
+    padding: 12px 18px 16px;
+    border-top: 1px solid var(--color-raised);
+    background: rgb(0 0 0 / 0.16);
+  }
+  .full {
+    margin: 0 0 12px;
+    color: var(--color-ink);
+    font: 13px/1.55 var(--font-mono);
+    overflow-wrap: anywhere;
+    white-space: pre-wrap;
+  }
+  .fields {
+    display: grid;
+    grid-template-columns: max-content minmax(0, 1fr);
+    font: 12.5px/1.5 var(--font-mono);
+  }
+  .fields dt,
+  .fields dd {
+    padding: 3px 0;
+    border-top: 1px solid var(--color-raised);
+  }
+  .fields dt {
+    padding-right: 24px;
+    color: var(--color-faint);
+  }
+  .fields dd {
+    display: flex;
+    gap: 10px;
+    align-items: baseline;
+    min-width: 0;
+  }
+  .fields dd > span {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+  /* Filter by this value: faint until the pointer is on the field. */
+  .fadd {
+    flex: none;
+    width: 20px;
+    height: 20px;
+    border: 1px solid var(--color-border);
+    border-radius: 5px;
+    color: var(--color-muted);
+    font: 13px/1 var(--font-sans);
+    opacity: 0.5;
+    cursor: pointer;
+  }
+  .fields dd:hover .fadd,
+  .fadd:focus-visible {
+    border-color: var(--color-line);
+    color: var(--color-ink);
+    opacity: 1;
+  }
+
+  .more-note {
+    padding: 8px 18px;
+    border-bottom: 1px solid var(--color-raised);
+    color: var(--color-faint);
+    font-size: 12.5px;
+    font-style: italic;
+  }
+  .older {
+    display: flex;
+    justify-content: center;
+    padding: 14px 18px;
+    border-top: 1px solid var(--color-raised);
+  }
+
+  /* A narrow list: time, level, host and container on one line, the message
+     below, up to three lines of it. */
+  @container (max-width: 620px) {
+    .lhead {
+      display: none;
+    }
+    .line {
+      grid-template-columns: auto auto auto minmax(0, 1fr);
+      column-gap: 10px;
+      row-gap: 2px;
+      padding: 8px 14px;
+    }
+    .r-level:empty,
+    .line > .skeleton:not(:last-child) {
+      display: none;
+    }
+    .line > .skeleton {
+      grid-column: 1 / -1;
+      margin: 15px 0;
+    }
+    .r-msg {
+      display: -webkit-box;
+      grid-column: 1 / -1;
+      overflow-wrap: anywhere;
+      white-space: normal;
+      -webkit-box-orient: vertical;
+      -webkit-line-clamp: 3;
+    }
+    .detail {
+      padding: 10px 14px 14px;
+    }
+    .fields {
+      grid-template-columns: minmax(0, 1fr);
+    }
+    .fields dt {
+      padding-bottom: 0;
+    }
+    .fields dd {
+      padding-top: 0;
+      border-top: 0;
+      justify-content: space-between;
+    }
+    .more-note,
+    .older {
+      padding-right: 14px;
+      padding-left: 14px;
+    }
+  }
 }
 
 @keyframes pulse {
@@ -368,6 +740,16 @@ body {
   }
   .title {
     font-size: 26px;
+  }
+  .field {
+    flex: 1 1 140px;
+  }
+  .field-search {
+    flex-basis: 100%;
+  }
+  .filters .btn {
+    flex: 1 1 100%;
+    justify-content: center;
   }
   .t thead {
     display: none;
