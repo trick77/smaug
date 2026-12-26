@@ -75,6 +75,53 @@ The answer:
 
 Muting is done on the "Patterns" page, not with an API token.
 
+## Counts
+
+The three routes below count lines per step of a range. They take `since`, `start` and `end` as above, but a range
+without an `end` goes on to now, not a day ahead, and one over 100 years is refused. The answer says what was counted:
+
+- `start`, `end`: the range.
+- `stepSeconds`: a step's length, a round one. The first step begins at `start`, the last may reach beyond `end`.
+- `buckets`: one entry per step, ascending, 0 where nothing was logged.
+
+Only ECS lines have a level. Those of a plain text log count as lines, never as warnings or errors.
+
+### `GET /api/v1/logs/histogram`
+
+The lines of a search over time. Takes the parameters of `/logs` without `limit` and `before`; **`level` is `warn` by
+default** here too. Each of the at most 60 `buckets` has its `time` and the lines per level: `error`, `warn`, `info`,
+`debug`, and `none` for those without one.
+
+### `GET /api/v1/stats/apps`
+
+Every app that logged in the range, most errors first, in at most 30 steps.
+
+- `previous`: the period of the same length right before `start` has lines, of any app. False: there is nothing to
+  compare with.
+- `apps`: `app` (as in `/logs`), `hosts`, `lines`, `errors`, `warns`, and
+  - `raw`: none of its lines has a level, so `errors` and `warns` say nothing.
+  - `prevErrors`: its errors in the previous period.
+  - `lastError`: the time of its newest error in the range, null without one.
+  - `buckets`: `time`, `errors`, `warns`, `lines`.
+
+### `GET /api/v1/stats/messages`
+
+The most frequent messages of level warn and error, in at most 30 steps. Messages that differ only in numbers and ids
+are one: `<n>` stands for a number, `<ip>` for an IPv4 address, `<id>` for a UUID or a hex id of 8 digits and more.
+
+| Parameter | Meaning |
+| --- | --- |
+| `app` | as in `/logs`. Default: all |
+| `limit` | messages, 1 to 100. **Default 10** |
+
+- `previous`: as in `/stats/apps`.
+- `truncated`: more than 5000 different messages in the range or in the previous period. The rarest were not counted,
+  and `new` may be wrong.
+- `messages`: `pattern`, `level` (`warn` or `error`), `app`, `count`, `lastSeen`, and
+  - `new`: the app did not log it in the previous period, at either level. Never true when `previous` is false.
+  - `firstSeen`: its first time in the range; null when the app logged it in the previous period already.
+  - `buckets`: only the count of each step.
+
 ## `GET /api/v1/hosts`, `GET /api/v1/version`
 
 The hosts with their containers and whether their agents still report; the hub's version.
