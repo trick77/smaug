@@ -1,0 +1,233 @@
+# plain
+{"time":"2026-12-24T10:00:00.123456Z","msg":"started","fields":{"container":"name-c1","container_id":"c1","ecs.version":"1.6.0","format":"ecs","host":"web1","image":"img","labels.addr":":8080","labels.n":"3","log.level":"info","service.name":"smaug","stream":"stdout"}}
+# nested
+{"time":"2026-12-24T10:00:00Z","msg":"m","fields":{"container":"name-c1","container_id":"c1","format":"ecs","host":"web1","image":"img","labels.a.b.c":"deep","labels.a.d":"1","labels.e":"2","stream":"stdout","z":"3"}}
+# nested reserved names
+{"time":"2026-12-24T10:00:00Z","msg":"m","fields":{"container":"name-c1","container_id":"c1","format":"ecs","host":"web1","image":"img","o.@timestamp":"y","o._msg":"1","o._stream":"2","o._time":"z","o.message":"x","stream":"stdout"}}
+# dotted key before the nested one
+{"time":"2026-12-24T10:00:00Z","msg":"m","fields":{"a.b":"nested","container":"name-c1","container_id":"c1","format":"ecs","host":"web1","image":"img","stream":"stdout"}}
+# dotted key after the nested one
+{"time":"2026-12-24T10:00:00Z","msg":"m","fields":{"a.b":"dotted","container":"name-c1","container_id":"c1","format":"ecs","host":"web1","image":"img","stream":"stdout"}}
+# dotted key nested
+{"time":"2026-12-24T10:00:00Z","msg":"m","fields":{"a.b.c":"3","container":"name-c1","container_id":"c1","format":"ecs","host":"web1","image":"img","stream":"stdout"}}
+# value and object of one name
+{"time":"2026-12-24T10:00:00Z","msg":"m","fields":{"a":"3","a.b":"2","container":"name-c1","container_id":"c1","format":"ecs","host":"web1","image":"img","stream":"stdout"}}
+# duplicate keys
+{"time":"2026-12-24T10:00:00Z","msg":"m","fields":{"a":"2","container":"name-c1","container_id":"c1","format":"ecs","host":"web1","image":"img","o.b":"3","o.c":"4","stream":"stdout"}}
+# duplicate message and timestamp
+{"time":"2026-12-24T11:00:00Z","msg":"last","fields":{"container":"name-c1","container_id":"c1","format":"ecs","host":"web1","image":"img","stream":"stdout"}}
+# duplicate then null
+{"time":"2026-12-24T10:00:00Z","msg":"m","fields":{"a":"1","container":"name-c1","container_id":"c1","format":"ecs","host":"web1","image":"img","stream":"stdout"}}
+# message replaced by an empty one
+{"time":"2026-12-24T10:00:01.000000005Z","msg":"{\"@timestamp\":\"2026-12-24T10:00:00Z\",\"message\":\"m\",\"message\":\"\"}","fields":{"container":"name-c1","container_id":"c1","format":"raw","host":"web1","image":"img","stream":"stdout"}}
+# message replaced by null
+{"time":"2026-12-24T10:00:01.000000005Z","msg":"{\"@timestamp\":\"2026-12-24T10:00:00Z\",\"message\":\"m\",\"message\":null}","fields":{"container":"name-c1","container_id":"c1","format":"raw","host":"web1","image":"img","stream":"stdout"}}
+# empty message replaced
+{"time":"2026-12-24T10:00:00Z","msg":"m","fields":{"container":"name-c1","container_id":"c1","format":"ecs","host":"web1","image":"img","stream":"stdout"}}
+# escaped values
+{"time":"2026-12-24T10:00:00Z","msg":"m","fields":{"a":"\n\r\t\b\f\"\\/","b":"é é \u0000 \u001b[0m","c":"😀","container":"name-c1","container_id":"c1","d":"<&>\u2028","format":"ecs","host":"web1","image":"img","stream":"stdout"}}
+# lone surrogates
+{"time":"2026-12-24T10:00:00Z","msg":"m","fields":{"a":"�","b":"�x","c":"��","container":"name-c1","container_id":"c1","d":"�A","e":"�😀","format":"ecs","host":"web1","image":"img","stream":"stdout"}}
+# escaped keys
+{"time":"2026-12-24T10:00:00Z","msg":"m","fields":{"a\nb":"1","a\"b":"2","a.b":"8","container":"name-c1","container_id":"c1","format":"ecs","host":"web1","image":"img","stream":"stdout","é":"4","�":"6","😀":"5"}}
+# escaped names of its own
+{"time":"2026-12-24T10:00:00Z","msg":"m","fields":{"container":"name-c1","container_id":"c1","format":"ecs","host":"web1","image":"img","stream":"stdout"}}
+# escaped message
+{"time":"2026-12-24T10:00:00Z","msg":"a\n\"b\" é😀�","fields":{"container":"name-c1","container_id":"c1","format":"ecs","host":"web1","image":"img","stream":"stdout"}}
+# escaped timestamp
+{"time":"2026-12-24T10:00:00Z","msg":"m","fields":{"container":"name-c1","container_id":"c1","format":"ecs","host":"web1","image":"img","stream":"stdout"}}
+# numbers
+{"time":"2026-12-24T10:00:00Z","msg":"m","fields":{"a":"1","b":"1.0","c":"1e3","container":"name-c1","container_id":"c1","d":"-0","e":"1E+2","f":"12345678901234567890123","format":"ecs","g":"-1.50e-07","h":"0","host":"web1","i":"1e999","image":"img","stream":"stdout"}}
+# literals
+{"time":"2026-12-24T10:00:00Z","msg":"m","fields":{"a":"true","b":"false","container":"name-c1","container_id":"c1","format":"ecs","host":"web1","image":"img","o.a":"true","stream":"stdout"}}
+# message in null
+{"time":"2026-12-24T10:00:01.000000005Z","msg":"{\"@timestamp\":\"2026-12-24T10:00:00Z\",\"message\":null}","fields":{"container":"name-c1","container_id":"c1","format":"raw","host":"web1","image":"img","stream":"stdout"}}
+# timestamp null
+{"time":"2026-12-24T10:00:01.000000005Z","msg":"{\"@timestamp\":null,\"message\":\"m\"}","fields":{"container":"name-c1","container_id":"c1","format":"raw","host":"web1","image":"img","stream":"stdout"}}
+# arrays
+{"time":"2026-12-24T10:00:00Z","msg":"m","fields":{"a":"[1,\"x\",true,null]","b":"[{\"c\":1},{\"c\":{\"d\":2}}]","c":"[]","container":"name-c1","container_id":"c1","d":"[ 1 ,  \"x\"\t, [ ] ]","e":"[\"\\u00e9\\/\",\"<\"]","format":"ecs","host":"web1","image":"img","stream":"stdout"}}
+# empty objects
+{"time":"2026-12-24T10:00:00Z","msg":"m","fields":{"container":"name-c1","container_id":"c1","format":"ecs","host":"web1","image":"img","stream":"stdout"}}
+# empty strings
+{"time":"2026-12-24T10:00:00Z","msg":"m","fields":{"a":"","b.c":"","container":"name-c1","container_id":"c1","format":"ecs","host":"web1","image":"img","stream":"stdout"}}
+# white space
+{"time":"2026-12-24T10:00:00Z","msg":"m","fields":{"a":"1","container":"name-c1","container_id":"c1","format":"ecs","host":"web1","image":"img","o.b":"2","stream":"stdout"}}
+# reserved keys
+{"time":"2026-12-24T10:00:00Z","msg":"m","fields":{"_stream.a":"kept","container":"name-c1","container_id":"c1","format":"ecs","host":"web1","image":"img","stream":"stdout"}}
+# empty key nested
+{"time":"2026-12-24T10:00:00Z","msg":"m","fields":{"container":"name-c1","container_id":"c1","format":"ecs","host":"web1","image":"img","o.":"2","o.a":"1","p..":"3","stream":"stdout"}}
+# the hub's fields
+{"time":"2026-12-24T10:00:00Z","msg":"m","fields":{"container":"name-c1","container_id":"c1","format":"ecs","host":"web1","host.name":"kept","image":"img","stream":"stdout"}}
+# no message
+{"time":"2026-12-24T10:00:01.000000005Z","msg":"{\"@timestamp\":\"2026-12-24T10:00:00Z\",\"msg\":\"m\"}","fields":{"container":"name-c1","container_id":"c1","format":"raw","host":"web1","image":"img","stream":"stdout"}}
+# empty message
+{"time":"2026-12-24T10:00:01.000000005Z","msg":"{\"@timestamp\":\"2026-12-24T10:00:00Z\",\"message\":\"\"}","fields":{"container":"name-c1","container_id":"c1","format":"raw","host":"web1","image":"img","stream":"stdout"}}
+# message a number
+{"time":"2026-12-24T10:00:01.000000005Z","msg":"{\"@timestamp\":\"2026-12-24T10:00:00Z\",\"message\":1}","fields":{"container":"name-c1","container_id":"c1","format":"raw","host":"web1","image":"img","stream":"stdout"}}
+# message an object
+{"time":"2026-12-24T10:00:01.000000005Z","msg":"{\"@timestamp\":\"2026-12-24T10:00:00Z\",\"message\":{\"a\":\"b\"}}","fields":{"container":"name-c1","container_id":"c1","format":"raw","host":"web1","image":"img","stream":"stdout"}}
+# message an array
+{"time":"2026-12-24T10:00:01.000000005Z","msg":"{\"@timestamp\":\"2026-12-24T10:00:00Z\",\"message\":[\"m\"]}","fields":{"container":"name-c1","container_id":"c1","format":"raw","host":"web1","image":"img","stream":"stdout"}}
+# message in another case
+{"time":"2026-12-24T10:00:01.000000005Z","msg":"{\"@timestamp\":\"2026-12-24T10:00:00Z\",\"Message\":\"m\"}","fields":{"container":"name-c1","container_id":"c1","format":"raw","host":"web1","image":"img","stream":"stdout"}}
+# message a number, then a string
+{"time":"2026-12-24T10:00:01.000000005Z","msg":"{\"@timestamp\":\"2026-12-24T10:00:00Z\",\"message\":1,\"message\":\"m\"}","fields":{"container":"name-c1","container_id":"c1","format":"raw","host":"web1","image":"img","stream":"stdout"}}
+# no timestamp
+{"time":"2026-12-24T10:00:01.000000005Z","msg":"{\"message\":\"m\"}","fields":{"container":"name-c1","container_id":"c1","format":"raw","host":"web1","image":"img","stream":"stdout"}}
+# timestamp a number
+{"time":"2026-12-24T10:00:01.000000005Z","msg":"{\"@timestamp\":1798106400,\"message\":\"m\"}","fields":{"container":"name-c1","container_id":"c1","format":"raw","host":"web1","image":"img","stream":"stdout"}}
+# timestamp empty
+{"time":"2026-12-24T10:00:01.000000005Z","msg":"{\"@timestamp\":\"\",\"message\":\"m\"}","fields":{"container":"name-c1","container_id":"c1","format":"raw","host":"web1","image":"img","stream":"stdout"}}
+# timestamp with nanoseconds
+{"time":"2026-12-24T10:00:00.123456789Z","msg":"m","fields":{"container":"name-c1","container_id":"c1","format":"ecs","host":"web1","image":"img","stream":"stdout"}}
+# timestamp below nanoseconds
+{"time":"2026-12-24T10:00:00.123456789Z","msg":"m","fields":{"container":"name-c1","container_id":"c1","format":"ecs","host":"web1","image":"img","stream":"stdout"}}
+# timestamp with a comma
+{"time":"2026-12-24T10:00:00.5Z","msg":"m","fields":{"container":"name-c1","container_id":"c1","format":"ecs","host":"web1","image":"img","stream":"stdout"}}
+# timestamp with an offset
+{"time":"2026-12-24T10:00:00.5Z","msg":"m","fields":{"container":"name-c1","container_id":"c1","format":"ecs","host":"web1","image":"img","stream":"stdout"}}
+# timestamp with a wide offset
+{"time":"2026-12-24T10:00:01.000000005Z","msg":"m","fields":{"container":"name-c1","container_id":"c1","format":"ecs","host":"web1","image":"img","stream":"stdout"}}
+# timestamp with a space
+{"time":"2026-12-24T10:00:01.000000005Z","msg":"{\"@timestamp\":\"2026-12-24 10:00:00Z\",\"message\":\"m\"}","fields":{"container":"name-c1","container_id":"c1","format":"raw","host":"web1","image":"img","stream":"stdout"}}
+# timestamp in lower case
+{"time":"2026-12-24T10:00:01.000000005Z","msg":"{\"@timestamp\":\"2026-12-24t10:00:00z\",\"message\":\"m\"}","fields":{"container":"name-c1","container_id":"c1","format":"raw","host":"web1","image":"img","stream":"stdout"}}
+# timestamp without a zone
+{"time":"2026-12-24T10:00:01.000000005Z","msg":"{\"@timestamp\":\"2026-12-24T10:00:00\",\"message\":\"m\"}","fields":{"container":"name-c1","container_id":"c1","format":"raw","host":"web1","image":"img","stream":"stdout"}}
+# timestamp in a short hour
+{"time":"2026-12-24T09:00:00Z","msg":"m","fields":{"container":"name-c1","container_id":"c1","format":"ecs","host":"web1","image":"img","stream":"stdout"}}
+# timestamp of no day
+{"time":"2026-12-24T10:00:01.000000005Z","msg":"{\"@timestamp\":\"2026-02-30T10:00:00Z\",\"message\":\"m\"}","fields":{"container":"name-c1","container_id":"c1","format":"raw","host":"web1","image":"img","stream":"stdout"}}
+# timestamp in a leap second
+{"time":"2026-12-24T10:00:01.000000005Z","msg":"{\"@timestamp\":\"2026-12-24T10:00:60Z\",\"message\":\"m\"}","fields":{"container":"name-c1","container_id":"c1","format":"raw","host":"web1","image":"img","stream":"stdout"}}
+# timestamp a day early
+{"time":"2026-12-23T10:00:01.000000005Z","msg":"m","fields":{"container":"name-c1","container_id":"c1","format":"ecs","host":"web1","image":"img","stream":"stdout"}}
+# timestamp over a day early
+{"time":"2026-12-24T10:00:01.000000005Z","msg":"m","fields":{"container":"name-c1","container_id":"c1","format":"ecs","host":"web1","image":"img","stream":"stdout"}}
+# timestamp a day late
+{"time":"2026-12-25T10:00:01.000000005Z","msg":"m","fields":{"container":"name-c1","container_id":"c1","format":"ecs","host":"web1","image":"img","stream":"stdout"}}
+# timestamp over a day late
+{"time":"2026-12-24T10:00:01.000000005Z","msg":"m","fields":{"container":"name-c1","container_id":"c1","format":"ecs","host":"web1","image":"img","stream":"stdout"}}
+# timestamp of year 1
+{"time":"2026-12-24T10:00:01.000000005Z","msg":"m","fields":{"container":"name-c1","container_id":"c1","format":"ecs","host":"web1","image":"img","stream":"stdout"}}
+# invalid UTF-8 in a value
+{"time":"2026-12-24T10:00:00Z","msg":"m","fields":{"a":"x�y","b":"��","c":"\n�","container":"name-c1","container_id":"c1","format":"ecs","host":"web1","image":"img","stream":"stdout"}}
+# invalid UTF-8 in a key
+{"time":"2026-12-24T10:00:00Z","msg":"m","fields":{"container":"name-c1","container_id":"c1","format":"ecs","host":"web1","image":"img","o.��":"2","stream":"stdout","x�y":"1"}}
+# invalid UTF-8 in the message
+{"time":"2026-12-24T10:00:00Z","msg":"x�y","fields":{"container":"name-c1","container_id":"c1","format":"ecs","host":"web1","image":"img","stream":"stdout"}}
+# invalid UTF-8 in an array
+{"time":"2026-12-24T10:00:00Z","msg":"m","fields":{"a":{"go":"\"[\\\"x\\xffy\\\"]\""},"container":"name-c1","container_id":"c1","format":"ecs","host":"web1","image":"img","stream":"stdout"}}
+# invalid UTF-8 outside a string
+{"time":"2026-12-24T10:00:01.000000005Z","msg":{"go":"\"{\\\"@timestamp\\\":\\\"2026-12-24T10:00:00Z\\\",\\\"message\\\":\\\"m\\\",\\\"a\\\":1\\xff}\""},"fields":{"container":"name-c1","container_id":"c1","format":"raw","host":"web1","image":"img","stream":"stdout"}}
+# text behind the object
+{"time":"2026-12-24T10:00:01.000000005Z","msg":"{\"@timestamp\":\"2026-12-24T10:00:00Z\",\"message\":\"m\"} x","fields":{"container":"name-c1","container_id":"c1","format":"raw","host":"web1","image":"img","stream":"stdout"}}
+# object behind the object
+{"time":"2026-12-24T10:00:01.000000005Z","msg":"{\"@timestamp\":\"2026-12-24T10:00:00Z\",\"message\":\"m\"}{\"@timestamp\":\"2026-12-24T10:00:00Z\",\"message\":\"m\"}","fields":{"container":"name-c1","container_id":"c1","format":"raw","host":"web1","image":"img","stream":"stdout"}}
+# unclosed
+{"time":"2026-12-24T10:00:01.000000005Z","msg":"{\"@timestamp\":\"2026-12-24T10:00:00Z\",\"message\":\"m\"","fields":{"container":"name-c1","container_id":"c1","format":"raw","host":"web1","image":"img","stream":"stdout"}}
+# trailing comma
+{"time":"2026-12-24T10:00:01.000000005Z","msg":"{\"@timestamp\":\"2026-12-24T10:00:00Z\",\"message\":\"m\",}","fields":{"container":"name-c1","container_id":"c1","format":"raw","host":"web1","image":"img","stream":"stdout"}}
+# no colon
+{"time":"2026-12-24T10:00:01.000000005Z","msg":"{\"@timestamp\":\"2026-12-24T10:00:00Z\",\"message\":\"m\",\"a\" 1}","fields":{"container":"name-c1","container_id":"c1","format":"raw","host":"web1","image":"img","stream":"stdout"}}
+# leading zero
+{"time":"2026-12-24T10:00:01.000000005Z","msg":"{\"@timestamp\":\"2026-12-24T10:00:00Z\",\"message\":\"m\",\"a\":01}","fields":{"container":"name-c1","container_id":"c1","format":"raw","host":"web1","image":"img","stream":"stdout"}}
+# unquoted
+{"time":"2026-12-24T10:00:01.000000005Z","msg":"{\"@timestamp\":\"2026-12-24T10:00:00Z\",\"message\":\"m\",a:1}","fields":{"container":"name-c1","container_id":"c1","format":"raw","host":"web1","image":"img","stream":"stdout"}}
+# control character in a string
+{"time":"2026-12-24T10:00:01.000000005Z","msg":"{\"@timestamp\":\"2026-12-24T10:00:00Z\",\"message\":\"m\",\"a\":\"x\ty\"}","fields":{"container":"name-c1","container_id":"c1","format":"raw","host":"web1","image":"img","stream":"stdout"}}
+# bad escape
+{"time":"2026-12-24T10:00:01.000000005Z","msg":"{\"@timestamp\":\"2026-12-24T10:00:00Z\",\"message\":\"m\",\"a\":\"\\x\"}","fields":{"container":"name-c1","container_id":"c1","format":"raw","host":"web1","image":"img","stream":"stdout"}}
+# broken after a limit
+{"time":"2026-12-24T10:00:01.000000005Z","msg":"{\"@timestamp\":\"2026-12-24T10:00:00Z\",\"message\":\"m\",\"kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk\":1,}","fields":{"container":"name-c1","container_id":"c1","format":"raw","host":"web1","image":"img","stream":"stdout"}}
+# NaN
+{"time":"2026-12-24T10:00:01.000000005Z","msg":"{\"@timestamp\":\"2026-12-24T10:00:00Z\",\"message\":\"m\",\"a\":NaN}","fields":{"container":"name-c1","container_id":"c1","format":"raw","host":"web1","image":"img","stream":"stdout"}}
+# array
+{"time":"2026-12-24T10:00:01.000000005Z","msg":"[{\"@timestamp\":\"2026-12-24T10:00:00Z\",\"message\":\"m\"}]","fields":{"container":"name-c1","container_id":"c1","format":"raw","host":"web1","image":"img","stream":"stdout"}}
+# scalar
+{"time":"2026-12-24T10:00:01.000000005Z","msg":"\"m\"","fields":{"container":"name-c1","container_id":"c1","format":"raw","host":"web1","image":"img","stream":"stdout"}}
+# empty object
+{"time":"2026-12-24T10:00:01.000000005Z","msg":"{}","fields":{"container":"name-c1","container_id":"c1","format":"raw","host":"web1","image":"img","stream":"stdout"}}
+# byte order mark
+{"time":"2026-12-24T10:00:01.000000005Z","msg":"﻿{\"@timestamp\":\"2026-12-24T10:00:00Z\",\"message\":\"m\"}","fields":{"container":"name-c1","container_id":"c1","format":"raw","host":"web1","image":"img","stream":"stdout"}}
+# vertical tab before the object
+{"time":"2026-12-24T10:00:01.000000005Z","msg":"\u000b{\"@timestamp\":\"2026-12-24T10:00:00Z\",\"message\":\"m\"}","fields":{"container":"name-c1","container_id":"c1","format":"raw","host":"web1","image":"img","stream":"stdout"}}
+# longest name
+{"time":"2026-12-24T10:00:00Z","msg":"m","fields":{"container":"name-c1","container_id":"c1","format":"ecs","host":"web1","image":"img","kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk":"1","stream":"stdout"}}
+# name too long
+{"time":"2026-12-24T10:00:01.000000005Z","msg":"{\"@timestamp\":\"2026-12-24T10:00:00Z\",\"message\":\"m\",\"kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk\":1}","fields":{"container":"name-c1","container_id":"c1","format":"raw","host":"web1","image":"img","stream":"stdout"}}
+# longest name nested
+{"time":"2026-12-24T10:00:00Z","msg":"m","fields":{"container":"name-c1","container_id":"c1","format":"ecs","host":"web1","image":"img","kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk.a":"1","stream":"stdout"}}
+# name too long nested
+{"time":"2026-12-24T10:00:01.000000005Z","msg":"{\"@timestamp\":\"2026-12-24T10:00:00Z\",\"message\":\"m\",\"kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk\":{\"a\":1}}","fields":{"container":"name-c1","container_id":"c1","format":"raw","host":"web1","image":"img","stream":"stdout"}}
+# longest name in bytes
+{"time":"2026-12-24T10:00:00Z","msg":"m","fields":{"container":"name-c1","container_id":"c1","format":"ecs","host":"web1","image":"img","stream":"stdout","éééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééé":"1"}}
+# name too long in bytes
+{"time":"2026-12-24T10:00:01.000000005Z","msg":"{\"@timestamp\":\"2026-12-24T10:00:00Z\",\"message\":\"m\",\"éééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééééék\":1}","fields":{"container":"name-c1","container_id":"c1","format":"raw","host":"web1","image":"img","stream":"stdout"}}
+# longest name written longer
+{"time":"2026-12-24T10:00:00Z","msg":"m","fields":{"container":"name-c1","container_id":"c1","format":"ecs","host":"web1","image":"img","kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk":"1","stream":"stdout"}}
+# name too long for null
+{"time":"2026-12-24T10:00:01.000000005Z","msg":"{\"@timestamp\":\"2026-12-24T10:00:00Z\",\"message\":\"m\",\"kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk\":null}","fields":{"container":"name-c1","container_id":"c1","format":"raw","host":"web1","image":"img","stream":"stdout"}}
+# name too long for an empty object
+{"time":"2026-12-24T10:00:01.000000005Z","msg":"{\"@timestamp\":\"2026-12-24T10:00:00Z\",\"message\":\"m\",\"kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk\":{}}","fields":{"container":"name-c1","container_id":"c1","format":"raw","host":"web1","image":"img","stream":"stdout"}}
+# full size
+{"time":"2026-12-24T10:00:00Z","msg":"m","fields":{"fields":"307","sha256":"f80177cfc265b2de3e53d5dd650f001b166d72b4eec3fadf157389fd2aedf59c"}}
+# over size
+{"time":"2026-12-24T10:00:01.000000005Z","msg":{"bytes":"3810","head":"\"{\\\"@timestamp\\\":\\\"2026-\"","sha256":"9e184e9e6f5426ee6e1033ecae05ef7f094eb0282b01fb2b2e41a89cd2a09e0f","tail":"\"xxxxxxxxxxxxxxxxxx\\\"}\""},"fields":{"container":"name-c1","container_id":"c1","format":"raw","host":"web1","image":"img","stream":"stdout"}}
+# full size with a replaced value
+{"time":"2026-12-24T10:00:00Z","msg":"m","fields":{"fields":"308","sha256":"5dd2364d0dcdf67deb95be82915ff967c880c3baacf721bea83a5ffe9d1d36ef"}}
+# over size with a replaced value
+{"time":"2026-12-24T10:00:01.000000005Z","msg":{"bytes":"3822","head":"\"{\\\"@timestamp\\\":\\\"2026-\"","sha256":"c35f2b19a2b31224731015657711b82b19858199be7005992899e12467ef8218","tail":"\",\\\"a\\\":\\\"12\\\",\\\"a\\\":\\\"345\\\"}\""},"fields":{"container":"name-c1","container_id":"c1","format":"raw","host":"web1","image":"img","stream":"stdout"}}
+# full size with a replaced message
+{"time":"2026-12-24T10:00:00Z","msg":"abc","fields":{"fields":"307","sha256":"a191c78b17c4ec787792cb63c0618988f6e0a1e36725bf52317e40c1c4c22cfb"}}
+# over size with a replaced message
+{"time":"2026-12-24T10:00:01.000000005Z","msg":{"bytes":"3823","head":"\"{\\\"@timestamp\\\":\\\"2026-\"","sha256":"850d957af095d3d0cf2199e32fb0b7c8050b4d7476b59c6ce4a6335c89bc7c63","tail":"\"xx\\\",\\\"message\\\":\\\"abc\\\"}\""},"fields":{"container":"name-c1","container_id":"c1","format":"raw","host":"web1","image":"img","stream":"stdout"}}
+# full size with null
+{"time":"2026-12-24T10:00:00Z","msg":"m","fields":{"fields":"307","sha256":"f80177cfc265b2de3e53d5dd650f001b166d72b4eec3fadf157389fd2aedf59c"}}
+# full size with escapes
+{"time":"2026-12-24T10:00:00Z","msg":"m","fields":{"fields":"308","sha256":"95676501294664a0a0261111c716532d1ef3396e0824b193761b16bfa95f65a9"}}
+# most fields
+{"time":"2026-12-24T10:00:00Z","msg":"m","fields":{"fields":"998","sha256":"c9d1993b67c802d33534bb623c3eeef184673ad0b225fa2d6c5113d27e0427d3"}}
+# too many fields
+{"time":"2026-12-24T10:00:01.000000005Z","msg":{"bytes":"8988","head":"\"{\\\"@timestamp\\\":\\\"2026-\"","sha256":"ac115218d8ac190c2a11c5869b2753428ba998d7fec57544b1687b14de688a2b","tail":"\"1,\\\"0991\\\":1,\\\"0992\\\":1}\""},"fields":{"container":"name-c1","container_id":"c1","format":"raw","host":"web1","image":"img","stream":"stdout"}}
+# most fields, one twice
+{"time":"2026-12-24T10:00:00Z","msg":"m","fields":{"fields":"998","sha256":"c9d1993b67c802d33534bb623c3eeef184673ad0b225fa2d6c5113d27e0427d3"}}
+# most fields with null
+{"time":"2026-12-24T10:00:00Z","msg":"m","fields":{"fields":"998","sha256":"c9d1993b67c802d33534bb623c3eeef184673ad0b225fa2d6c5113d27e0427d3"}}
+# nested as deep as a name goes
+{"time":"2026-12-24T10:00:00Z","msg":"m","fields":{"a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.ab":"1","container":"name-c1","container_id":"c1","format":"ecs","host":"web1","image":"img","stream":"stdout"}}
+# nested deeper
+{"time":"2026-12-24T10:00:01.000000005Z","msg":"{\"@timestamp\":\"2026-12-24T10:00:00Z\",\"message\":\"m\",\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"a\":{\"ab\":1}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}}","fields":{"container":"name-c1","container_id":"c1","format":"raw","host":"web1","image":"img","stream":"stdout"}}
+# arrays nested deep
+{"time":"2026-12-24T10:00:00Z","msg":"m","fields":{"a":{"bytes":"10000","head":"\"[[[[[[[[[[[[[[[[[[[[\"","sha256":"bb0fe1604ba08f14daa9daf72e5db17b282e6e357c43d7b85b56f2d68334fedb","tail":"\"]]]]]]]]]]]]]]]]]]]]\""},"container":"name-c1","container_id":"c1","format":"ecs","host":"web1","image":"img","stream":"stdout"}}
+# text
+{"time":"2026-12-24T10:00:01.000000005Z","msg":"plain <text> \"quoted\" \u001b[31mred\u001b[0m","fields":{"container":"name-c1","container_id":"c1","format":"raw","host":"web1","image":"img","stream":"stdout"}}
+# blank
+{"time":"2026-12-24T10:00:01.000000005Z","msg":"  \t","fields":{"container":"name-c1","container_id":"c1","format":"raw","host":"web1","image":"img","stream":"stdout"}}
+# empty
+# no UTF-8
+{"time":"2026-12-24T10:00:01.000000005Z","msg":{"go":"\"\\xff\\xfe a\\xc3\""},"fields":{"container":"name-c1","container_id":"c1","format":"raw","host":"web1","image":"img","stream":"stdout"}}
+# text exactly full
+{"time":"2026-12-24T10:00:01.000000005Z","msg":{"bytes":"16384","head":"\"aaaaaaaaaaaaaaaaaaaa\"","sha256":"f3336bea752b5a28743033dd2c844a4a63fba08871aaee2586a2bf2d69be83a2","tail":"\"aaaaaaaaaaaaaaaaaaaa\""},"fields":{"container":"name-c1","container_id":"c1","format":"raw","host":"web1","image":"img","stream":"stdout"}}
+# text over the limit
+{"time":"2026-12-24T10:00:01.000000005Z","msg":{"bytes":"16384","head":"\"aaaaaaaaaaaaaaaaaaaa\"","sha256":"f3336bea752b5a28743033dd2c844a4a63fba08871aaee2586a2bf2d69be83a2","tail":"\"aaaaaaaaaaaaaaaaaaaa\""},"fields":{"container":"name-c1","container_id":"c1","format":"raw","host":"web1","image":"img","stream":"stdout"}}
+# rune at the limit
+{"time":"2026-12-24T10:00:01.000000005Z","msg":{"bytes":"16383","head":"\"aaaaaaaaaaaaaaaaaaaa\"","sha256":"2e1023f5ad46df0d01aa4b73ce3db452ed0a768387949efa5a858b532b763012","tail":"\"aaaaaaaaaaaaaaaaaaaa\""},"fields":{"container":"name-c1","container_id":"c1","format":"raw","host":"web1","image":"img","stream":"stdout"}}
+# rune before the limit
+{"time":"2026-12-24T10:00:01.000000005Z","msg":{"bytes":"16384","head":"\"aaaaaaaaaaaaaaaaaaaa\"","sha256":"8eb5cde8a9a37b37175473d3a5a0526f224a781671062c4ff75b0cceb7d0245b","tail":"\"aaaaaaaaaaaaaaaaa€\""},"fields":{"container":"name-c1","container_id":"c1","format":"raw","host":"web1","image":"img","stream":"stdout"}}
+# no UTF-8 over the limit
+{"time":"2026-12-24T10:00:01.000000005Z","msg":{"bytes":"16384","head":"\"\\x80\\x80\\x80\\x80\\x80\\x80\\x80\\x80\\x80\\x80\\x80\\x80\\x80\\x80\\x80\\x80\\x80\\x80\\x80\\x80\"","sha256":"9febfa442e392f042ed554036318921c8bbeb3192d4c4f23d5fa6c6ddb22aeb8","tail":"\"\\x80\\x80\\x80\\x80\\x80\\x80\\x80\\x80\\x80\\x80\\x80\\x80\\x80\\x80\\x80\\x80\\x80\\x80\\x80\\x80\""},"fields":{"container":"name-c1","container_id":"c1","format":"raw","host":"web1","image":"img","stream":"stdout"}}
+# ECS exactly full
+{"time":"2026-12-24T10:00:00Z","msg":"m","fields":{"a":{"bytes":"16326","head":"\"aaaaaaaaaaaaaaaaaaaa\"","sha256":"f05b1f45cce7d1e6996002864c12806c2753a70189c2e08949a25e79efb32ed8","tail":"\"aaaaaaaaaaaaaaaaaaaa\""},"container":"name-c1","container_id":"c1","format":"ecs","host":"web1","image":"img","stream":"stdout"}}
+# ECS over the limit
+{"time":"2026-12-24T10:00:01.000000005Z","msg":{"bytes":"16384","head":"\"{\\\"@timestamp\\\":\\\"2026-\"","sha256":"c56cbf0aa4d73aed1a0f467b894be96e90935a5dc14ec2d1f5b8d35b0743b15b","tail":"\"aaaaaaaaaaaaaaaaaab\\\"\""},"fields":{"container":"name-c1","container_id":"c1","format":"raw","host":"web1","image":"img","stream":"stdout"}}
+# all in one batch
+{"stored":111,"duplicate":0,"cursors":{"c1":{"stdout":{"ts":"2026-12-24T10:00:01.000000005Z","n":111}}}}
+# both streams above and below the cursors
+{"time":"2026-12-24T10:00:01.000000005Z","msg":"above it","fields":{"container":"name-c1","container_id":"c1","format":"raw","host":"web1","image":"img","stream":"stdout"}}
+{"time":"2026-12-24T10:00:01.000000005Z","msg":"behind stdout","fields":{"container":"name-c1","container_id":"c1","format":"raw","host":"web1","image":"img","stream":"stderr"}}
+{"time":"2026-12-24T10:00:00Z","msg":"m","fields":{"container":"name-c1","container_id":"c1","format":"ecs","host":"web1","image":"img","stream":"stderr"}}
+{"time":"2026-12-24T10:00:01.000000007Z","msg":"no stream","fields":{"container":"name-c1","container_id":"c1","format":"raw","host":"web1","image":"img","stream":"stdout"}}
+{"time":"2026-12-24T10:00:01.000000006Z","msg":"the same container later","fields":{"container":"name-c1","container_id":"c1","format":"raw","host":"web1","image":"img","stream":"stderr"}}
+{"time":"2026-12-24T10:00:01.000000012Z","msg":"new","fields":{"container":"name-c4","container_id":"c4","format":"raw","host":"web1","image":"img","stream":"stderr"}}
+{"stored":6,"duplicate":5,"cursors":{"c1":{"stdout":{"ts":"2026-12-24T10:00:01.000000007Z","n":0},"stderr":{"ts":"2026-12-24T10:00:01.000000006Z","n":0}},"c4":{"stderr":{"ts":"2026-12-24T10:00:01.000000012Z","n":2}}}}

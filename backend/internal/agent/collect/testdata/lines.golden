@@ -1,0 +1,379 @@
+# plain
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000000Z","n":0,"text":"one"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000001Z","n":0,"text":"GET /x?a=1&b=<2> 200 \"quoted\" back\\slash"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000002Z","n":0,"text":"tab\tbell\u0007 nul\u0000 del"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000003Z","n":0,"text":"  spaces  "}
+# multi-byte
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000000Z","n":0,"text":"grüezi wält"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000001Z","n":0,"text":"€ 𝄞 日本語"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000002Z","n":0,"text":"é \u2028 ﻿"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000003Z","n":0,"text":"� as sent"}
+# invalid UTF-8
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000000Z","n":0,"text":"a�b"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000001Z","n":0,"text":"�"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000002Z","n":0,"text":"�"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000003Z","n":0,"text":"a�"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000004Z","n":0,"text":"a��"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000005Z","n":0,"text":"a���"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000006Z","n":0,"text":"a���"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000007Z","n":0,"text":"��x�y"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000008Z","n":0,"text":"�� ��� ���� ��"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000009Z","n":0,"text":"ends in �"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000010Z","n":0,"text":"��"}
+# line ends
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000000Z","n":0,"text":"lf"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000001Z","n":0,"text":"crlf"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000002Z","n":0,"text":"none"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000003Z","n":0,"text":"cr\r"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000004Z","n":0,"text":"cr cr lf\r"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000005Z","n":0,"text":"lf lf\n"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000006Z","n":0,"text":"lf cr\n\r"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000007Z","n":0,"text":"a\nb\r\nc"}
+# empty
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000000Z","n":0,"text":""}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000001Z","n":0,"text":""}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000002Z","n":0,"text":""}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000003Z","n":0,"text":"\r"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000004Z","n":0,"text":" "}
+# empty with equal timestamps
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000001Z","n":0,"text":""}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000001Z","n":1,"text":""}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000001Z","n":2,"text":""}
+# both streams
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000001Z","n":0,"text":"a"}
+{"stream":"stderr","ts":"2026-12-24T10:00:00.000000001Z","n":0,"text":"b"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000001Z","n":1,"text":"c"}
+{"stream":"stderr","ts":"2026-12-24T10:00:00.000000001Z","n":1,"text":"d"}
+{"stream":"stderr","ts":"2026-12-24T10:00:00.000000001Z","n":2,"text":"e"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000001Z","n":2,"text":"f"}
+{"stream":"stderr","ts":"2026-12-24T10:00:00.000000002Z","n":0,"text":"g"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000001Z","n":3,"text":"h"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000002Z","n":0,"text":"i"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000003Z","n":0,"text":"j"}
+{"stream":"stderr","ts":"2026-12-24T10:00:00.000000002Z","n":1,"text":"k"}
+{"stream":"stderr","ts":"2026-12-24T10:00:00.000000001Z","n":0,"text":"back"}
+{"stream":"stderr","ts":"2026-12-24T10:00:00.000000001Z","n":1,"text":"back again"}
+{"stream":"stderr","ts":"2026-12-24T10:00:00.000000002Z","n":0,"text":"l"}
+# timestamps
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000000Z","n":0,"text":"whole second"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.500000000Z","n":0,"text":"short fraction"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.500000000Z","n":1,"text":"the same in another zone"}
+{"stream":"stdout","ts":"2026-12-24T10:00:01.000000001Z","n":0,"text":" two spaces"}
+{"stream":"stdout","ts":"2026-12-24T10:00:02.000000000Z","n":0,"text":""}
+{"stream":"stdout","ts":"2026-12-24T10:00:02.000000000Z","n":1,"text":"2026-12-24T10:00:03Z"}
+{"stream":"stdout","ts":"2026-12-24T10:00:02.000000000Z","n":2,"text":"2026-12-24 10:00:04 unreadable"}
+{"stream":"stdout","ts":"2026-12-24T10:00:02.000000000Z","n":3,"text":"word"}
+{"stream":"stdout","ts":"2026-12-24T10:00:02.000000000Z","n":4,"text":""}
+{"stream":"stdout","ts":"2026-12-24T10:00:02.000000000Z","n":5,"text":""}
+{"stream":"stdout","ts":"2026-12-24T10:00:02.000000000Z","n":6,"text":" leading space"}
+{"stream":"stdout","ts":"2026-12-24T10:00:02.000000000Z","n":7,"text":"zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz late space"}
+{"stream":"stderr","ts":"2026-12-24T10:00:02.000000000Z","n":0,"text":"stderr has none yet"}
+{"stream":"stderr","ts":"2026-12-24T10:00:01.000000000Z","n":0,"text":"behind"}
+{"stream":"stderr","ts":"2026-12-24T10:00:01.000000000Z","n":1,"text":"own"}
+# first without a timestamp
+error: first message without a timestamp: "unstamped\n"
+# one full line
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000000Z","n":0,"text":{"bytes":16384,"head":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","tail":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","sha256":"f3336bea752b5a28743033dd2c844a4a63fba08871aaee2586a2bf2d69be83a2"}}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000001Z","n":0,"text":{"bytes":16384,"head":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","tail":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","sha256":"f3336bea752b5a28743033dd2c844a4a63fba08871aaee2586a2bf2d69be83a2"}}
+# long ASCII
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000001Z","n":0,"text":{"bytes":16384,"head":"0123456789012345678901234567890123456789","tail":"4567890123456789012345678901234567890123","sha256":"e076f92a043f3907d51418d2db40d7e311641d60761d0ff174485d0791758882"}}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000001Z","n":1,"text":{"bytes":16384,"head":"4567890123456789012345678901234567890123","tail":"8901234567890123456789012345678901234567","sha256":"cc993ffd8141e75dc3a301e62e5b2ad49b29e29657bfe0699d02d4cc4e365545"}}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000001Z","n":2,"text":{"bytes":16384,"head":"8901234567890123456789012345678901234567","tail":"2345678901234567890123456789012345678901","sha256":"fcd3b15c771ef450e629dad17c00c3e4df92806abebe3ddd898f1eda2a27ddf8"}}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000001Z","n":3,"text":"23456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789012345678901234567890123456789"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000001Z","n":4,"text":"next"}
+# one over
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000000Z","n":0,"text":{"bytes":16384,"head":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","tail":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","sha256":"f3336bea752b5a28743033dd2c844a4a63fba08871aaee2586a2bf2d69be83a2"}}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000000Z","n":1,"text":"b"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000001Z","n":0,"text":{"bytes":16384,"head":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","tail":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","sha256":"f3336bea752b5a28743033dd2c844a4a63fba08871aaee2586a2bf2d69be83a2"}}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000001Z","n":1,"text":"\r"}
+# long multi-byte
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000000Z","n":0,"text":{"bytes":16384,"head":"ääääääääääääääääääää","tail":"ääääääääääääääääääää","sha256":"625f837bd04708aba00c4a072110cd4ee1b244819c87fd53969cab35ae754040"}}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000000Z","n":1,"text":{"bytes":16384,"head":"ääääääääääääääääääää","tail":"ääääääääääääääääääää","sha256":"625f837bd04708aba00c4a072110cd4ee1b244819c87fd53969cab35ae754040"}}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000001Z","n":0,"text":{"bytes":16383,"head":"xäääääääääääääääääää","tail":"ääääääääääääääääääää","sha256":"fd0ab7516a5917a116762eea5a4242f303e9e147311251a6c6f74219bcd23129"}}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000001Z","n":1,"text":{"bytes":16384,"head":"ääääääääääääääääääää","tail":"ääääääääääääääääääää","sha256":"625f837bd04708aba00c4a072110cd4ee1b244819c87fd53969cab35ae754040"}}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000001Z","n":2,"text":"ä"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000002Z","n":0,"text":{"bytes":16383,"head":"€€€€€€€€€€€€€","tail":"€€€€€€€€€€€€€","sha256":"84183b43efa847dd2e2ee762188cc26775e1529f29d014435b9aad71a71a8a2f"}}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000002Z","n":1,"text":{"bytes":16383,"head":"€€€€€€€€€€€€€","tail":"€€€€€€€€€€€€€","sha256":"84183b43efa847dd2e2ee762188cc26775e1529f29d014435b9aad71a71a8a2f"}}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000002Z","n":2,"text":{"bytes":16383,"head":"€€€€€€€€€€€€€","tail":"€€€€€€€€€€€€€","sha256":"84183b43efa847dd2e2ee762188cc26775e1529f29d014435b9aad71a71a8a2f"}}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000002Z","n":3,"text":"€"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000003Z","n":0,"text":{"bytes":16384,"head":"x€€€€€€€€€€€€€","tail":"€€€€€€€€€€€€€","sha256":"df89e5c6bf838d86a7a2efea77049e1921df31f38df173ad44be67ea5753919f"}}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000003Z","n":1,"text":{"bytes":16383,"head":"€€€€€€€€€€€€€","tail":"€€€€€€€€€€€€€","sha256":"84183b43efa847dd2e2ee762188cc26775e1529f29d014435b9aad71a71a8a2f"}}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000003Z","n":2,"text":{"bytes":16383,"head":"€€€€€€€€€€€€€","tail":"€€€€€€€€€€€€€","sha256":"84183b43efa847dd2e2ee762188cc26775e1529f29d014435b9aad71a71a8a2f"}}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000003Z","n":3,"text":"€"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000004Z","n":0,"text":{"bytes":16382,"head":"xx€€€€€€€€€€€€","tail":"€€€€€€€€€€€€€","sha256":"d4823d6140507d56e624097d636bac105d6a0d052e74102e0dbb0e401ff08a70"}}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000004Z","n":1,"text":{"bytes":16383,"head":"€€€€€€€€€€€€€","tail":"€€€€€€€€€€€€€","sha256":"84183b43efa847dd2e2ee762188cc26775e1529f29d014435b9aad71a71a8a2f"}}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000004Z","n":2,"text":{"bytes":16383,"head":"€€€€€€€€€€€€€","tail":"€€€€€€€€€€€€€","sha256":"84183b43efa847dd2e2ee762188cc26775e1529f29d014435b9aad71a71a8a2f"}}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000004Z","n":3,"text":"€€"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000005Z","n":0,"text":{"bytes":16384,"head":"𝄞𝄞𝄞𝄞𝄞𝄞𝄞𝄞𝄞𝄞","tail":"𝄞𝄞𝄞𝄞𝄞𝄞𝄞𝄞𝄞𝄞","sha256":"5f42f505471b6c90b541f0338cdf69ea6253cb35b1b600b327aa2b142ba5acac"}}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000005Z","n":1,"text":{"bytes":16384,"head":"𝄞𝄞𝄞𝄞𝄞𝄞𝄞𝄞𝄞𝄞","tail":"𝄞𝄞𝄞𝄞𝄞𝄞𝄞𝄞𝄞𝄞","sha256":"5f42f505471b6c90b541f0338cdf69ea6253cb35b1b600b327aa2b142ba5acac"}}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000005Z","n":2,"text":{"bytes":16384,"head":"𝄞𝄞𝄞𝄞𝄞𝄞𝄞𝄞𝄞𝄞","tail":"𝄞𝄞𝄞𝄞𝄞𝄞𝄞𝄞𝄞𝄞","sha256":"5f42f505471b6c90b541f0338cdf69ea6253cb35b1b600b327aa2b142ba5acac"}}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000005Z","n":3,"text":{"bytes":16384,"head":"𝄞𝄞𝄞𝄞𝄞𝄞𝄞𝄞𝄞𝄞","tail":"𝄞𝄞𝄞𝄞𝄞𝄞𝄞𝄞𝄞𝄞","sha256":"5f42f505471b6c90b541f0338cdf69ea6253cb35b1b600b327aa2b142ba5acac"}}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000006Z","n":0,"text":{"bytes":16383,"head":"xxx𝄞𝄞𝄞𝄞𝄞𝄞𝄞𝄞𝄞","tail":"𝄞𝄞𝄞𝄞𝄞𝄞𝄞𝄞𝄞𝄞","sha256":"48f246af03fc5890a0e988a96b979fe682b1b6092ba16bcacf2ba0de3db49561"}}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000006Z","n":1,"text":{"bytes":16384,"head":"𝄞𝄞𝄞𝄞𝄞𝄞𝄞𝄞𝄞𝄞","tail":"𝄞𝄞𝄞𝄞𝄞𝄞𝄞𝄞𝄞𝄞","sha256":"5f42f505471b6c90b541f0338cdf69ea6253cb35b1b600b327aa2b142ba5acac"}}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000006Z","n":2,"text":{"bytes":16384,"head":"𝄞𝄞𝄞𝄞𝄞𝄞𝄞𝄞𝄞𝄞","tail":"𝄞𝄞𝄞𝄞𝄞𝄞𝄞𝄞𝄞𝄞","sha256":"5f42f505471b6c90b541f0338cdf69ea6253cb35b1b600b327aa2b142ba5acac"}}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000006Z","n":3,"text":{"bytes":16384,"head":"𝄞𝄞𝄞𝄞𝄞𝄞𝄞𝄞𝄞𝄞","tail":"𝄞𝄞𝄞𝄞𝄞𝄞𝄞𝄞𝄞𝄞","sha256":"5f42f505471b6c90b541f0338cdf69ea6253cb35b1b600b327aa2b142ba5acac"}}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000006Z","n":4,"text":"𝄞"}
+# rune at the cut
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000000Z","n":0,"text":{"bytes":16383,"head":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","tail":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","sha256":"2e1023f5ad46df0d01aa4b73ce3db452ed0a768387949efa5a858b532b763012"}}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000000Z","n":1,"text":"€b"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000001Z","n":0,"text":{"bytes":16384,"head":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","tail":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa€","sha256":"8eb5cde8a9a37b37175473d3a5a0526f224a781671062c4ff75b0cceb7d0245b"}}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000001Z","n":1,"text":"b"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000002Z","n":0,"text":{"bytes":16381,"head":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","tail":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","sha256":"4c929b7b2a2a66cdb3751d3eb127309af6fca3217e3dc21eb9e951dc3cc3a6d5"}}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000002Z","n":1,"text":"𝄞b"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000003Z","n":0,"text":{"bytes":16383,"head":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","tail":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","sha256":"2e1023f5ad46df0d01aa4b73ce3db452ed0a768387949efa5a858b532b763012"}}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000003Z","n":1,"text":"��"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000004Z","n":0,"text":{"bytes":16384,"head":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","tail":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","sha256":"f3336bea752b5a28743033dd2c844a4a63fba08871aaee2586a2bf2d69be83a2"}}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000004Z","n":1,"text":"€"}
+# long invalid
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000000Z","n":0,"text":{"bytes":16383,"head":"�������������","tail":"�������������","sha256":"5d972ad36a830091bab0fc561b817ddf32e58d672368221334192d58ee3bf0bf"}}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000000Z","n":1,"text":{"bytes":16383,"head":"�������������","tail":"�������������","sha256":"5d972ad36a830091bab0fc561b817ddf32e58d672368221334192d58ee3bf0bf"}}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000000Z","n":2,"text":{"bytes":16383,"head":"�������������","tail":"�������������","sha256":"5d972ad36a830091bab0fc561b817ddf32e58d672368221334192d58ee3bf0bf"}}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000000Z","n":3,"text":"�"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000001Z","n":0,"text":{"bytes":16383,"head":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","tail":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","sha256":"2e1023f5ad46df0d01aa4b73ce3db452ed0a768387949efa5a858b532b763012"}}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000001Z","n":1,"text":"�b"}
+# text grown by the mask
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000000Z","n":0,"text":{"bytes":16384,"head":"://u:p@h xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx","tail":"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx","sha256":"1f0a42f2a1a909b631fd9b832529f7b4efda97307c5761d02da7234c5ab0948f"}}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000001Z","n":0,"text":{"bytes":16381,"head":"a://*@h xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx","tail":"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx","sha256":"a0ea69dddc19114ba249dc288d2a194f23c77a2cdd3c35dff879e12f8fc0bc7e"}}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000002Z","n":0,"text":{"bytes":16383,"head":"a://[redacted]@h xxxxxxxxxxxxxxxxxxxxxxx","tail":"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx","sha256":"6dc37de06bfdf7eaa3324e3740f70a8717f2f93fe51e907683c6c3c1db2302bb"}}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000003Z","n":0,"text":{"bytes":16384,"head":"a://[redacted]@h xxxxxxxxxxxxxxxxxxxxxxx","tail":"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx","sha256":"6a2a95b7dfa2af1ac10ab7fc162ae8fd8b49f62253b7ee788e6d93e51126d332"}}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000004Z","n":0,"text":{"bytes":16376,"head":"a://*@h xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx","tail":"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx","sha256":"5b9b8de1f153008c0b737829aad4ec6d55bce022b16fde9555d1d23018bbf015"}}
+# JSON grown by the mask
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000000Z","n":0,"text":{"bytes":16382,"head":"{\"message\":\"a://*@h xxxxxxxxxxxxxxxxxxxx","tail":"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"}","sha256":"fa7d9718c8c85c4f277fae4ac91e51a4d62654096cd12fdb24e2533990ac773d"}}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000001Z","n":0,"text":{"bytes":16384,"head":"{\"message\":\"a://[redacted]@h xxxxxxxxxxx","tail":"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"}","sha256":"aad7fb1b8c1c3ae07c9392b6ee3a84126faf6db5fcba322c60bf757229c43e02"}}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000002Z","n":0,"text":{"bytes":16376,"head":"{\"message\":\"a://*@h xxxxxxxxxxxxxxxxxxxx","tail":"xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx\"}","sha256":"f4b38408fa5cbb5df36ec44523b242e579ff0fb459db7d073c2ec626bd812ec2"}}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000003Z","n":0,"text":{"bytes":16371,"head":"{\"message\":\"* a://*@h xxxxxxxxxxxxxxxxxx","tail":"xxxxxxxxxxxxxxxxxxxxxxxx\",\"b\":\"a://*@h\"}","sha256":"131ab677af82f2f2a1413821c520d07d99d3f2a418882fda4684bdfb40385f26"}}
+# secret url
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000000Z","n":0,"text":"postgres://[redacted]@db:5432/x?a=1"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000001Z","n":0,"text":"start postgres://[redacted]@db:5432/x?a=1 end"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000002Z","n":0,"text":"a=postgres://[redacted]@db:5432/x?a=1"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000003Z","n":0,"text":"xpostgres://[redacted]@db:5432/x?a=1"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000004Z","n":0,"text":"postgres://[redacted]@db:5432/x?a=1x"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000005Z","n":0,"text":"«postgres://[redacted]@db:5432/x?a=1»"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000006Z","n":0,"text":"\u001b[31mpostgres://[redacted]@db:5432/x?a=1\u001b[0m"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000007Z","n":0,"text":"msg=\"env:\\npostgres://[redacted]@db:5432/x?a=1\\r\""}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000008Z","n":0,"text":"\\\\npostgres://[redacted]@db:5432/x?a=1"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000009Z","n":0,"text":"{\"message\":\"postgres://[redacted]@db:5432/x?a=1\"}"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000010Z","n":0,"text":"{\"message\":\"start postgres://[redacted]@db:5432/x?a=1 end\",\"n\":1.0,\"a\":\"\\u00e4\\/<&>\"}"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000011Z","n":0,"text":"  {\"message\":\"postgres://[redacted]@db:5432/x?a=1\"} "}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000012Z","n":0,"text":"\t{\"labels\":{\"a\":[\"x\",\"postgres://[redacted]@db:5432/x?a=1\"]}}"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000013Z","n":0,"text":"{\"postgres://[redacted]@db:5432/x?a=1\":1}"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000014Z","n":0,"text":"{\"a\":\"\\u001b[31mpostgres://[redacted]@db:5432/x?a=1\\u001b[0m\",\"b\":\"one\\npostgres://[redacted]@db:5432/x?a=1\\ttwo\"}"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000015Z","n":0,"text":"{\"a\":\"one\\\\npostgres://[redacted]@db:5432/x?a=1\"}"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000016Z","n":0,"text":"{\"a\":\"\\\"postgres://[redacted]@db:5432/x?a=1\\\"\",\"b\":\"postgres://[redacted]@db:5432/x?a=1 � \\u2028 ü\"}"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000017Z","n":0,"text":"{\"a\":\"postgres://[redacted]@db:5432/x?a=1\""}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000018Z","n":0,"text":"[\"postgres://[redacted]@db:5432/x?a=1\"]"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000019Z","n":0,"text":"\"postgres://[redacted]@db:5432/x?a=1\""}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000020Z","n":0,"text":"{\"a\":\"postgres://[redacted]@db:5432/x?a=1\"}"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000021Z","n":0,"text":"{\"a\":\"postgres://[redacted]@db:5432/x?a=1\"}"}
+# secret bearer
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000000Z","n":0,"text":"[redacted]"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000001Z","n":0,"text":"start [redacted] end"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000002Z","n":0,"text":"a=[redacted],b=[redacted]"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000003Z","n":0,"text":"xBearer abc.def-123=="}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000004Z","n":0,"text":"[redacted]x"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000005Z","n":0,"text":"«[redacted]»"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000006Z","n":0,"text":"\u001b[31m[redacted]\u001b[0m"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000007Z","n":0,"text":"msg=\"env:\\n[redacted]\\t[redacted]\\r\""}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000008Z","n":0,"text":"\\\\n[redacted]"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000009Z","n":0,"text":"{\"message\":\"[redacted]\"}"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000010Z","n":0,"text":"{\"message\":\"start [redacted] end\",\"n\":1.0,\"a\":\"\\u00e4\\/<&>\"}"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000011Z","n":0,"text":"  {\"message\":\"[redacted]\"} "}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000012Z","n":0,"text":"\t{\"labels\":{\"a\":[\"x\",\"[redacted]\"]}}"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000013Z","n":0,"text":"{\"[redacted]\":1}"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000014Z","n":0,"text":"{\"a\":\"\\u001b[31m[redacted]\\u001b[0m\",\"b\":\"one\\n[redacted]\\ttwo\"}"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000015Z","n":0,"text":"{\"a\":\"one\\\\n[redacted]\"}"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000016Z","n":0,"text":"{\"a\":\"\\\"[redacted]\\\"\",\"b\":\"[redacted] � \\u2028 ü\"}"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000017Z","n":0,"text":"{\"a\":\"[redacted]\""}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000018Z","n":0,"text":"[\"[redacted]\"]"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000019Z","n":0,"text":"\"[redacted]\""}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000020Z","n":0,"text":"{\"a\":\"[redacted]\"}"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000021Z","n":0,"text":"{\"a\":\"[redacted]\"}"}
+# secret github
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000000Z","n":0,"text":"[redacted]"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000001Z","n":0,"text":"start [redacted] end"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000002Z","n":0,"text":"a=[redacted],b=[redacted]"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000003Z","n":0,"text":"xghp_aB3aB3aB3aB3aB3aB3aB3aB3aB3aB3aB3aB3"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000004Z","n":0,"text":"[redacted]"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000005Z","n":0,"text":"«[redacted]»"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000006Z","n":0,"text":"\u001b[31m[redacted]\u001b[0m"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000007Z","n":0,"text":"msg=\"env:\\n[redacted]\\t[redacted]\\r\""}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000008Z","n":0,"text":"\\\\n[redacted]"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000009Z","n":0,"text":"{\"message\":\"[redacted]\"}"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000010Z","n":0,"text":"{\"message\":\"start [redacted] end\",\"n\":1.0,\"a\":\"\\u00e4\\/<&>\"}"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000011Z","n":0,"text":"  {\"message\":\"[redacted]\"} "}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000012Z","n":0,"text":"\t{\"labels\":{\"a\":[\"x\",\"[redacted]\"]}}"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000013Z","n":0,"text":"{\"[redacted]\":1}"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000014Z","n":0,"text":"{\"a\":\"\\u001b[31m[redacted]\\u001b[0m\",\"b\":\"one\\n[redacted]\\ttwo\"}"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000015Z","n":0,"text":"{\"a\":\"one\\\\n[redacted]\"}"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000016Z","n":0,"text":"{\"a\":\"\\\"[redacted]\\\"\",\"b\":\"[redacted] � \\u2028 ü\"}"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000017Z","n":0,"text":"{\"a\":\"[redacted]\""}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000018Z","n":0,"text":"[\"[redacted]\"]"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000019Z","n":0,"text":"\"[redacted]\""}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000020Z","n":0,"text":"{\"a\":\"[redacted]\"}"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000021Z","n":0,"text":"{\"a\":\"[redacted]\"}"}
+# secret sk
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000000Z","n":0,"text":"[redacted]"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000001Z","n":0,"text":"start [redacted] end"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000002Z","n":0,"text":"a=[redacted],b=[redacted]"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000003Z","n":0,"text":"xsk-aB3-_aB3-_aB3-_aB3-_aB3-_"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000004Z","n":0,"text":"[redacted]"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000005Z","n":0,"text":"«[redacted]»"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000006Z","n":0,"text":"\u001b[31m[redacted]\u001b[0m"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000007Z","n":0,"text":"msg=\"env:\\n[redacted]\\t[redacted]\\r\""}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000008Z","n":0,"text":"\\\\n[redacted]"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000009Z","n":0,"text":"{\"message\":\"[redacted]\"}"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000010Z","n":0,"text":"{\"message\":\"start [redacted] end\",\"n\":1.0,\"a\":\"\\u00e4\\/<&>\"}"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000011Z","n":0,"text":"  {\"message\":\"[redacted]\"} "}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000012Z","n":0,"text":"\t{\"labels\":{\"a\":[\"x\",\"[redacted]\"]}}"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000013Z","n":0,"text":"{\"[redacted]\":1}"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000014Z","n":0,"text":"{\"a\":\"\\u001b[31m[redacted]\\u001b[0m\",\"b\":\"one\\n[redacted]\\ttwo\"}"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000015Z","n":0,"text":"{\"a\":\"one\\\\n[redacted]\"}"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000016Z","n":0,"text":"{\"a\":\"\\\"[redacted]\\\"\",\"b\":\"[redacted] � \\u2028 ü\"}"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000017Z","n":0,"text":"{\"a\":\"[redacted]\""}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000018Z","n":0,"text":"[\"[redacted]\"]"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000019Z","n":0,"text":"\"[redacted]\""}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000020Z","n":0,"text":"{\"a\":\"[redacted]\"}"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000021Z","n":0,"text":"{\"a\":\"[redacted]\"}"}
+# secret jwt
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000000Z","n":0,"text":"[redacted]"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000001Z","n":0,"text":"start [redacted] end"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000002Z","n":0,"text":"a=[redacted],b=[redacted]"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000003Z","n":0,"text":"xeyJhbn0.eyJzdWIi.c2ln-_"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000004Z","n":0,"text":"[redacted]"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000005Z","n":0,"text":"«[redacted]»"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000006Z","n":0,"text":"\u001b[31m[redacted]\u001b[0m"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000007Z","n":0,"text":"msg=\"env:\\n[redacted]\\t[redacted]\\r\""}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000008Z","n":0,"text":"\\\\n[redacted]"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000009Z","n":0,"text":"{\"message\":\"[redacted]\"}"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000010Z","n":0,"text":"{\"message\":\"start [redacted] end\",\"n\":1.0,\"a\":\"\\u00e4\\/<&>\"}"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000011Z","n":0,"text":"  {\"message\":\"[redacted]\"} "}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000012Z","n":0,"text":"\t{\"labels\":{\"a\":[\"x\",\"[redacted]\"]}}"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000013Z","n":0,"text":"{\"[redacted]\":1}"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000014Z","n":0,"text":"{\"a\":\"\\u001b[31m[redacted]\\u001b[0m\",\"b\":\"one\\n[redacted]\\ttwo\"}"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000015Z","n":0,"text":"{\"a\":\"one\\\\n[redacted]\"}"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000016Z","n":0,"text":"{\"a\":\"\\\"[redacted]\\\"\",\"b\":\"[redacted] � \\u2028 ü\"}"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000017Z","n":0,"text":"{\"a\":\"[redacted]\""}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000018Z","n":0,"text":"[\"[redacted]\"]"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000019Z","n":0,"text":"\"[redacted]\""}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000020Z","n":0,"text":"{\"a\":\"[redacted]\"}"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000021Z","n":0,"text":"{\"a\":\"[redacted]\"}"}
+# secret agt
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000000Z","n":0,"text":"[redacted]"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000001Z","n":0,"text":"start [redacted] end"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000002Z","n":0,"text":"a=[redacted],b=[redacted]"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000003Z","n":0,"text":"x[redacted]"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000004Z","n":0,"text":"agt_aB3-_aB3-_aB3-_aB3-_aB3-_aB3-_aB3-_aB3-_xyAx"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000005Z","n":0,"text":"«[redacted]»"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000006Z","n":0,"text":"\u001b[31m[redacted]\u001b[0m"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000007Z","n":0,"text":"msg=\"env:\\n[redacted]\\t[redacted]\\r\""}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000008Z","n":0,"text":"\\\\n[redacted]"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000009Z","n":0,"text":"{\"message\":\"[redacted]\"}"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000010Z","n":0,"text":"{\"message\":\"start [redacted] end\",\"n\":1.0,\"a\":\"\\u00e4\\/<&>\"}"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000011Z","n":0,"text":"  {\"message\":\"[redacted]\"} "}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000012Z","n":0,"text":"\t{\"labels\":{\"a\":[\"x\",\"[redacted]\"]}}"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000013Z","n":0,"text":"{\"[redacted]\":1}"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000014Z","n":0,"text":"{\"a\":\"\\u001b[31m[redacted]\\u001b[0m\",\"b\":\"one\\n[redacted]\\ttwo\"}"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000015Z","n":0,"text":"{\"a\":\"one\\\\n[redacted]\"}"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000016Z","n":0,"text":"{\"a\":\"\\\"[redacted]\\\"\",\"b\":\"[redacted] � \\u2028 ü\"}"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000017Z","n":0,"text":"{\"a\":\"[redacted]\""}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000018Z","n":0,"text":"[\"[redacted]\"]"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000019Z","n":0,"text":"\"[redacted]\""}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000020Z","n":0,"text":"{\"a\":\"[redacted]\"}"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000021Z","n":0,"text":"{\"a\":\"[redacted]\"}"}
+# secret api
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000000Z","n":0,"text":"[redacted]"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000001Z","n":0,"text":"start [redacted] end"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000002Z","n":0,"text":"a=[redacted],b=[redacted]"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000003Z","n":0,"text":"x[redacted]"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000004Z","n":0,"text":"api_aB3-_aB3-_aB3-_aB3-_aB3-_aB3-_aB3-_aB3-_xyAx"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000005Z","n":0,"text":"«[redacted]»"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000006Z","n":0,"text":"\u001b[31m[redacted]\u001b[0m"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000007Z","n":0,"text":"msg=\"env:\\n[redacted]\\t[redacted]\\r\""}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000008Z","n":0,"text":"\\\\n[redacted]"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000009Z","n":0,"text":"{\"message\":\"[redacted]\"}"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000010Z","n":0,"text":"{\"message\":\"start [redacted] end\",\"n\":1.0,\"a\":\"\\u00e4\\/<&>\"}"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000011Z","n":0,"text":"  {\"message\":\"[redacted]\"} "}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000012Z","n":0,"text":"\t{\"labels\":{\"a\":[\"x\",\"[redacted]\"]}}"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000013Z","n":0,"text":"{\"[redacted]\":1}"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000014Z","n":0,"text":"{\"a\":\"\\u001b[31m[redacted]\\u001b[0m\",\"b\":\"one\\n[redacted]\\ttwo\"}"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000015Z","n":0,"text":"{\"a\":\"one\\\\n[redacted]\"}"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000016Z","n":0,"text":"{\"a\":\"\\\"[redacted]\\\"\",\"b\":\"[redacted] � \\u2028 ü\"}"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000017Z","n":0,"text":"{\"a\":\"[redacted]\""}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000018Z","n":0,"text":"[\"[redacted]\"]"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000019Z","n":0,"text":"\"[redacted]\""}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000020Z","n":0,"text":"{\"a\":\"[redacted]\"}"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000021Z","n":0,"text":"{\"a\":\"[redacted]\"}"}
+# secret flow
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000000Z","n":0,"text":"[redacted]"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000001Z","n":0,"text":"start [redacted] end"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000002Z","n":0,"text":"a=[redacted],b=[redacted]"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000003Z","n":0,"text":"x[redacted]"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000004Z","n":0,"text":"flow_ab27ab27ab27ab27ab27ab27ab27ab27ab27ab27ab27ab27ab27x"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000005Z","n":0,"text":"«[redacted]»"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000006Z","n":0,"text":"\u001b[31m[redacted]\u001b[0m"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000007Z","n":0,"text":"msg=\"env:\\n[redacted]\\t[redacted]\\r\""}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000008Z","n":0,"text":"\\\\n[redacted]"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000009Z","n":0,"text":"{\"message\":\"[redacted]\"}"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000010Z","n":0,"text":"{\"message\":\"start [redacted] end\",\"n\":1.0,\"a\":\"\\u00e4\\/<&>\"}"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000011Z","n":0,"text":"  {\"message\":\"[redacted]\"} "}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000012Z","n":0,"text":"\t{\"labels\":{\"a\":[\"x\",\"[redacted]\"]}}"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000013Z","n":0,"text":"{\"[redacted]\":1}"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000014Z","n":0,"text":"{\"a\":\"\\u001b[31m[redacted]\\u001b[0m\",\"b\":\"one\\n[redacted]\\ttwo\"}"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000015Z","n":0,"text":"{\"a\":\"one\\\\n[redacted]\"}"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000016Z","n":0,"text":"{\"a\":\"\\\"[redacted]\\\"\",\"b\":\"[redacted] � \\u2028 ü\"}"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000017Z","n":0,"text":"{\"a\":\"[redacted]\""}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000018Z","n":0,"text":"[\"[redacted]\"]"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000019Z","n":0,"text":"\"[redacted]\""}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000020Z","n":0,"text":"{\"a\":\"[redacted]\"}"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000021Z","n":0,"text":"{\"a\":\"[redacted]\"}"}
+# secret escaped in JSON
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000000Z","n":0,"text":"{\"a\":\"postgres://[redacted]@db/x\"}"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000001Z","n":0,"text":"{\"a\":\"postgres://[redacted]@db/x\"}"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000002Z","n":0,"text":"{\"a\":\"postgres://[redacted]@db/x\"}"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000003Z","n":0,"text":"{\"a\":\"[redacted] \\\"<q>\\\"\"}"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000004Z","n":0,"text":"{\"a\":\"[redacted]\"}"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000005Z","n":0,"text":"{\"a\":\"pass [redacted]\"}"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000006Z","n":0,"text":"{\"a\":\"[redacted]\"}"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000007Z","n":0,"text":"{\"a\":\"[redacted]\"}"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000008Z","n":0,"text":"{\"a\":\"[redacted]\"}"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000009Z","n":0,"text":"{\"a\":\"[redacted]\"}"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000010Z","n":0,"text":"{\"a\":\"[redacted]\"}"}
+# secret at the edges
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000000Z","n":0,"text":"postgres://[redacted]@db/x"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000001Z","n":0,"text":"{\"url\":\"postgres://db:5432/x\",\"mail\":\"a@b\"}"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000002Z","n":0,"text":"url=postgres://db:5432/x mail=a@b"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000003Z","n":0,"text":"https://host:8080/a@b http://[redacted]@h/x HTTPS://[redacted]@h"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000004Z","n":0,"text":"redis://[redacted]@h rediss://u@h"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000005Z","n":0,"text":"postgres://[redacted]@h/x"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000006Z","n":0,"text":"a://[redacted]@h"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000007Z","n":0,"text":"x://[redacted]@h y://[::1]:80/a@b"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000008Z","n":0,"text":"://u:p@h"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000009Z","n":0,"text":"[redacted] [redacted] bearerabc"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000010Z","n":0,"text":"[redacted]"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000011Z","n":0,"text":"https://[redacted]@host/x"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000012Z","n":0,"text":"http://[redacted]@h"}
+# no secret
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000000Z","n":0,"text":"api_key agt_web1 flow_session"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000001Z","n":0,"text":"agt_B3-_aB3-_aB3-_aB3-_aB3-_aB3-_aB3-_aB3-_xyA"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000002Z","n":0,"text":"agt_aB3-_aB3-_aB3-_aB3-_aB3-_aB3-_aB3-_aB3-_xyAx"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000003Z","n":0,"text":"flow_b27ab27ab27ab27ab27ab27ab27ab27ab27ab27ab27ab27ab27"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000004Z","n":0,"text":"flow_ab27ab27ab27ab27ab27ab27ab27ab27ab27ab27ab27ab27ab27a"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000005Z","n":0,"text":"sk-short"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000006Z","n":0,"text":"disk-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000007Z","n":0,"text":"eyJhbn0.only"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000008Z","n":0,"text":"{ \"b\":1.0, \"a\":12345678901234567890, \"a\":\"\\u00e4\\/\" }"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000009Z","n":0,"text":"{}"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000010Z","n":0,"text":"{"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000011Z","n":0,"text":"{\"a\":1} x"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000012Z","n":0,"text":"{\"a\":\"\\ud83d\\ude00 \\u20AC\"}"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000013Z","n":0,"text":"{\"a\":\"[redacted]\"}"}
+# secret at the cut
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000000Z","n":0,"text":{"bytes":16376,"head":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","tail":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa *","sha256":"d1b1940ce224c45fde869c9af4efbb128625c01c17fb16be626b3eb15d9e8501"}}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000000Z","n":1,"text":"3aB3aB3aB3aB3aB3aB3aB3aB3aB3aB3"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000001Z","n":0,"text":{"bytes":16384,"head":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","tail":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa","sha256":"f3336bea752b5a28743033dd2c844a4a63fba08871aaee2586a2bf2d69be83a2"}}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000001Z","n":1,"text":"[redacted]"}
+# secrets on both streams
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000001Z","n":0,"text":"[redacted]"}
+{"stream":"stderr","ts":"2026-12-24T10:00:00.000000001Z","n":0,"text":"[redacted]"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000001Z","n":1,"text":"clean"}
+{"stream":"stdout","ts":"2026-12-24T10:00:00.000000001Z","n":2,"text":"{\"a\":\"[redacted]\"}"}
