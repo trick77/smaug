@@ -12,7 +12,7 @@ import (
 var tokenRE = regexp.MustCompile(`^agt_[A-Za-z0-9_-]{43}$`)
 
 func TestMint(t *testing.T) {
-	plain, hash, err := Mint()
+	plain, hash, err := Mint(Prefix)
 	if err != nil {
 		t.Fatalf("Mint: %v", err)
 	}
@@ -27,7 +27,7 @@ func TestMint(t *testing.T) {
 	if !bytes.Equal(hash, sum[:]) || !bytes.Equal(Hash(plain), sum[:]) {
 		t.Errorf("hash %x, want %x", hash, sum)
 	}
-	other, _, err := Mint()
+	other, _, err := Mint(Prefix)
 	if err != nil || other == plain {
 		t.Errorf("second Mint = %q, err %v: want a different token", other, err)
 	}

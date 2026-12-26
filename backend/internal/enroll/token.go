@@ -16,13 +16,13 @@ const tokenBytes = 32
 
 var nameRE = regexp.MustCompile(`^[a-z0-9][a-z0-9.-]{0,62}$`)
 
-// Mint makes a new agent token: Prefix + base64url (no padding) of 32 random bytes, and its hash.
-func Mint() (plain string, hash []byte, err error) {
+// Mint makes a new token: prefix + base64url (no padding) of 32 random bytes, and its hash.
+func Mint(prefix string) (plain string, hash []byte, err error) {
 	b := make([]byte, tokenBytes)
 	if _, err := rand.Read(b); err != nil {
 		return "", nil, err
 	}
-	plain = Prefix + base64.RawURLEncoding.EncodeToString(b)
+	plain = prefix + base64.RawURLEncoding.EncodeToString(b)
 	return plain, Hash(plain), nil
 }
 

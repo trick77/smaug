@@ -14,7 +14,7 @@ const sessionCookieName = "app_session"
 // sessionTTL bounds how long a browser stays signed in. A month, because nothing renews it: the cookie is minted once
 // and never re-issued on use, so the TTL is the whole session. The provider cannot set it for us: the code flow ends
 // at the callback and Smaug requests no refresh token. Rotating BACKEND_ADMIN_TOKEN still invalidates every session
-// at once, which is what keeps a long window affordable.
+// at once, which is what keeps a long window affordable; API tokens made in one outlive it and are revoked on their own.
 const sessionTTL = 30 * 24 * time.Hour
 
 // adminTokenSubject is the identity of a session minted from the admin token rather than by a person.
