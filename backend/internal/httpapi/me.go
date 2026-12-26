@@ -16,8 +16,9 @@ type meResponse struct {
 	AuthDisabled bool `json:"authDisabled"`
 }
 
-// me answers who the caller is: the provider's user name for an OIDC session, "admin token" for a session minted from
-// the token or a Bearer request. The gate in front admitted the caller by one of the two.
+// me answers who the caller is: the person's full name for an OIDC session (the user name when the provider sends
+// none), "admin token" for a session minted from the token or a Bearer request. The gate in front admitted the caller
+// by one of the two.
 func (a *api) me(w http.ResponseWriter, r *http.Request) {
 	if a.d.AuthDisabled {
 		httpx.WriteJSON(w, http.StatusOK, meResponse{AuthDisabled: true})
@@ -25,7 +26,10 @@ func (a *api) me(w http.ResponseWriter, r *http.Request) {
 	}
 	name := adminTokenName
 	if claims, ok := NewSessions(a.d.AdminToken).Read(r); ok && claims.Subject != adminTokenSubject {
-		name = claims.Username()
+		name = claims.Name
+		if name == "" {
+			name = claims.Username()
+		}
 	}
 	httpx.WriteJSON(w, http.StatusOK, meResponse{Name: name})
 }

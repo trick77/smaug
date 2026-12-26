@@ -16,6 +16,7 @@ import (
 	"testing/fstest"
 	"time"
 
+	kitauth "github.com/trick77/ship/kit/auth"
 	"github.com/trick77/ship/kit/version"
 
 	"github.com/trick77/smaug/internal/agentwire"
@@ -110,9 +111,14 @@ func TestVersionAndMe(t *testing.T) {
 	if fx.admin(t, "/api/v1/me", &me); me != (meResponse{Name: "admin token"}) {
 		t.Errorf("Bearer: me = %+v", me)
 	}
-	rec := fx.do(http.MethodGet, "/api/v1/me", "", "Cookie", NewSessionCookieForTest(adminToken, "jan").String())
-	if !strings.Contains(rec.Body.String(), `"name":"jan"`) {
-		t.Errorf("session: me = %d %s", rec.Code, rec.Body)
+	for want, c := range map[string]kitauth.Claims{
+		"Jan Mueller": {Subject: "sub-jan", PreferredUsername: "jan", Name: "Jan Mueller"},
+		"jan":         {Subject: "sub-jan", PreferredUsername: "jan"},
+	} {
+		rec := fx.do(http.MethodGet, "/api/v1/me", "", "Cookie", ClaimsCookieForTest(adminToken, c).String())
+		if !strings.Contains(rec.Body.String(), `"name":"`+want+`"`) {
+			t.Errorf("session: me = %d %s, want %q", rec.Code, rec.Body, want)
+		}
 	}
 }
 
