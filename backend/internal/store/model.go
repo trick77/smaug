@@ -49,3 +49,21 @@ type LogCursor struct {
 	// UpdatedAt is when the cursor last moved.
 	UpdatedAt time.Time
 }
+
+// Pattern is what log lines have in common once their variables are masked.
+//
+// Table: pattern
+type Pattern struct {
+	// ID is 16 hex digits, a hash of App, Level, Template and Raw.
+	ID  string
+	App string
+	// Level is empty for lines without one.
+	Level    string
+	Template string
+	// Raw is set for a pattern of lines without the common log format.
+	Raw bool
+	// FirstSeen is the hub's clock when the first line arrived.
+	FirstSeen time.Time
+	// MutedAt is nil when the pattern is not muted.
+	MutedAt *time.Time
+}

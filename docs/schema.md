@@ -2,7 +2,7 @@
 
 # Database schema
 
-3 tables; the diagram is at the end. Go types are the `model.go` structs whose rows they hold.
+4 tables; the diagram is at the end. Go types are the `model.go` structs whose rows they hold.
 
 ## api_token
 
@@ -74,6 +74,26 @@ Checks:
 
 - `CHECK (stream IN ('stdout', 'stderr'))`
 
+## pattern
+
+Go types:
+
+- `store.Pattern` (internal/store): Pattern is what log lines have in common once their variables are masked.
+
+| Column | Type | Null | Default | PK |
+| --- | --- | --- | --- | --- |
+| `id` | TEXT | no |  | 1 |
+| `app` | TEXT | no |  |  |
+| `level` | TEXT | no |  |  |
+| `template` | TEXT | no |  |  |
+| `raw` | INTEGER | no |  |  |
+| `first_seen` | INTEGER | no |  |  |
+| `muted_at` | INTEGER | yes |  |  |
+
+Checks:
+
+- `CHECK (raw IN (0, 1))`
+
 ## Diagram
 
 ```mermaid
@@ -105,6 +125,15 @@ erDiagram
         INTEGER ts
         INTEGER n
         INTEGER updated_at
+    }
+    pattern {
+        TEXT id PK
+        TEXT app
+        TEXT level
+        TEXT template
+        INTEGER raw
+        INTEGER first_seen
+        INTEGER muted_at
     }
     log_cursor }o--|| host : "host_id"
 ```
