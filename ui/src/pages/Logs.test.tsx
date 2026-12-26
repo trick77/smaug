@@ -9,20 +9,28 @@ import {
 
 import {
   getLogFacets,
+  getLogHistogram,
   getLogs,
   type LogFacets,
+  type LogHistogram,
   type LogLine,
   type LogPage,
 } from "../api/client";
 import { LogsPage } from "./Logs";
 
-vi.mock("../api/client", () => ({ getLogFacets: vi.fn(), getLogs: vi.fn() }));
+vi.mock("../api/client", () => ({
+  getLogFacets: vi.fn(),
+  getLogHistogram: vi.fn(),
+  getLogs: vi.fn(),
+}));
 
 const logs = vi.mocked(getLogs);
 const facets = vi.mocked(getLogFacets);
+const histogram = vi.mocked(getLogHistogram);
 
 beforeEach(() => {
   logs.mockReset().mockResolvedValue(page([]));
+  histogram.mockReset().mockResolvedValue(volume([]));
   facets.mockReset().mockResolvedValue({
     apps: ["flow", "trakk"],
     hosts: ["nas", "web1"],
@@ -52,6 +60,25 @@ function line(msg: string, over: Partial<LogLine> = {}): LogLine {
 
 function page(lines: LogLine[], over: Partial<LogPage> = {}): LogPage {
   return { lines, patterns: {}, next: null, truncated: false, ...over };
+}
+
+// A histogram of so many errors per half hour, from 25 Dec 14:00 local time.
+function volume(errors: number[]): LogHistogram {
+  const time = (i: number) =>
+    new Date(Date.parse("2026-12-25T13:00:00Z") + i * 1_800_000).toISOString();
+  return {
+    start: time(0),
+    end: time(errors.length),
+    stepSeconds: 1800,
+    buckets: errors.map((error, i) => ({
+      time: time(i),
+      error,
+      warn: 0,
+      info: 0,
+      debug: 0,
+      none: 0,
+    })),
+  };
 }
 
 function open(url = "/") {
@@ -573,6 +600,155 @@ test("a late Load older appends nothing to the next search", async () => {
   expect(screen.queryByText("one")).toBeNull();
   expect(screen.queryByText("late")).toBeNull();
   expect(button("Load older")).toBeEnabled();
+});
+
+test("the histogram takes the filters and ends now, on Refresh too", async () => {
+  histogram.mockResolvedValue(volume([3, 0, 4]));
+  const before = Date.now();
+  open("/?q=dial&range=24h&host=web1&field=x%3D1&muted=hide");
+  expect(await screen.findByText("7 lines")).toBeInTheDocument();
+  expect(screen.getByText(/30 min per bar/)).toBeInTheDocument();
+  const { start, end, ...rest } = histogram.mock.lastCall![0];
+  expect(rest).toMatchObject({
+    q: "dial",
+    host: "web1",
+    level: "",
+    fields: ["x=1"],
+    muted: true,
+  });
+  expect(start).toBe(lastQuery().start);
+  expect(Date.parse(end)).toBeGreaterThanOrEqual(before);
+  expect(Date.parse(end)).toBeLessThanOrEqual(Date.now());
+  expect(Date.parse(end) - Date.parse(start)).toBe(24 * 3_600_000);
+
+  await waitFor(() => expect(button("Refresh")).toBeEnabled());
+  // The last one stays while the next one loads.
+  const next = deferred<LogHistogram>();
+  histogram.mockReturnValueOnce(next.promise);
+  fireEvent.click(button("Refresh"));
+  expect(histogram).toHaveBeenCalledTimes(2);
+  expect(screen.getByRole("region", { name: "Volume" })).toHaveAttribute(
+    "aria-busy",
+    "true",
+  );
+  expect(screen.getByText("7 lines")).toBeInTheDocument();
+  await act(async () => next.resolve(volume([9])));
+  expect(screen.getByText("9 lines")).toBeInTheDocument();
+  expect(screen.getByRole("region", { name: "Volume" })).toHaveAttribute(
+    "aria-busy",
+    "false",
+  );
+});
+
+test("a bar sets a fixed range in the URL, the chip removes it", async () => {
+  vi.useFakeTimers({
+    toFake: ["Date"],
+    now: Date.parse("2026-12-26T12:00:00Z"),
+  });
+  try {
+    logs.mockResolvedValue(page([line("one")], { next: "n1" }));
+    histogram.mockResolvedValue(volume([3, 0, 4]));
+    open("/?range=24h&level=warn");
+    const entries = window.history.length;
+    fireEvent.click(
+      await screen.findByRole("button", { name: /^25 Dec 15:00 to 15:30/ }),
+    );
+    const fixed = {
+      start: "2026-12-25T14:00:00.000Z",
+      end: "2026-12-25T14:30:00.000Z",
+    };
+    expect(Object.fromEntries(url())).toEqual({
+      range: "24h",
+      level: "warn",
+      ...fixed,
+    });
+    expect(window.history.length).toBe(entries + 1);
+    expect(lastQuery()).toMatchObject({ level: "warn", ...fixed });
+    expect(histogram.mock.lastCall![0]).toMatchObject(fixed);
+    expect(facets).toHaveBeenLastCalledWith(fixed.start, fixed.end);
+    expect(select("Time range")).toHaveDisplayValue("Fixed range");
+    await waitFor(() => expect(button("Load older")).toBeEnabled());
+    fireEvent.click(button("Load older"));
+    expect(logs.mock.lastCall![1]).toBe("n1");
+    expect(lastQuery()).toMatchObject(fixed);
+
+    fireEvent.click(button("Remove filter time 25 Dec 15:00 – 15:30"));
+    expect(window.location.search).toBe("?level=warn&range=24h");
+    expect(select("Time range")).toHaveValue("24h");
+    expect(lastQuery().start).toBe("2026-12-25T12:00:00.000Z");
+    await waitFor(() => expect(button("Refresh")).toBeEnabled());
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test("a preset and Clear all end a fixed range", async () => {
+  const fixed = "start=2026-12-25T14:00:00Z&end=2026-12-25T15:00:00Z";
+  open(`/?${fixed}`);
+  await screen.findByText("No lines match");
+  // The preset that stood there before, too.
+  choose("Time range", "1h");
+  expect(window.location.search).toBe("");
+  expect(select("Time range")).toHaveValue("1h");
+  choose("Level", "warn");
+  act(() => {
+    window.history.replaceState(null, "", `/?range=7d&${fixed}`);
+    window.dispatchEvent(new PopStateEvent("popstate"));
+  });
+  expect(lastQuery().start).toBe("2026-12-25T14:00:00.000Z");
+  fireEvent.click(button("Clear all"));
+  expect(window.location.search).toBe("?range=7d");
+  await waitFor(() => expect(button("Refresh")).toBeEnabled());
+});
+
+test.each([
+  "start=2026-12-25T14:00:00Z",
+  "start=2026-12-25T14:00:00Z&end=soon",
+  "start=2026-12-25T14:00:00Z&end=2026-12-25T14:00:00Z",
+  "start=2026-12-25T15:00:00Z&end=2026-12-25T14:00:00Z",
+])("a broken fixed range is ignored: %s", async (query) => {
+  open(`/?${query}`);
+  await screen.findByText("No lines match");
+  const { start, end } = lastQuery();
+  expect(Date.parse(end) - Date.parse(start)).toBe(25 * 3_600_000);
+  expect(select("Time range")).toHaveValue("1h");
+  expect(screen.queryByRole("group", { name: "Active filters" })).toBeNull();
+});
+
+test("a failed histogram leaves the list; the next search brings one", async () => {
+  histogram.mockRejectedValueOnce(new Error("log store unavailable"));
+  logs.mockResolvedValue(page([line("one")]));
+  open();
+  expect(
+    await screen.findByText("The histogram could not be loaded."),
+  ).toBeInTheDocument();
+  expect(await screen.findByText("1 line")).toBeInTheDocument();
+  expect(screen.queryByRole("alert")).toBeNull();
+  histogram.mockResolvedValue(volume([8]));
+  choose("Level", "error");
+  expect(await screen.findByText("8 lines")).toBeInTheDocument();
+  expect(screen.queryByText("The histogram could not be loaded.")).toBeNull();
+  await waitFor(() => expect(button("Refresh")).toBeEnabled());
+});
+
+test("late histograms of an earlier search are dropped", async () => {
+  const first = deferred<LogHistogram>();
+  const failing = deferred<LogHistogram>();
+  histogram
+    .mockReturnValueOnce(first.promise)
+    .mockReturnValueOnce(failing.promise)
+    .mockResolvedValueOnce(volume([5]));
+  open();
+  choose("Level", "warn");
+  choose("Level", "error");
+  expect(await screen.findByText("5 lines")).toBeInTheDocument();
+  await act(async () => {
+    first.resolve(volume([6]));
+    failing.reject(new Error("too late"));
+  });
+  expect(screen.getByText("5 lines")).toBeInTheDocument();
+  expect(screen.queryByText("6 lines")).toBeNull();
+  expect(screen.queryByText("The histogram could not be loaded.")).toBeNull();
 });
 
 test("late answers of an earlier search are dropped", async () => {

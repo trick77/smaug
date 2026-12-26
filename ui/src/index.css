@@ -45,6 +45,9 @@
   --color-accent: #e8823a;
   --color-ok: #5fa97a;
   --color-off: #55534d;
+  /* The two quiet levels in a chart. */
+  --color-info: #6b6962;
+  --color-debug: #45443f;
   --font-sans:
     "App Sans", system-ui, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
   --font-serif: "App Serif", Georgia, "Times New Roman", Times, serif;
@@ -1096,6 +1099,239 @@ body {
     .s-msg {
       grid-column: 1 / -1;
     }
+  }
+
+  /* Charts: the histogram (its panel, head, plot, selection, tooltip, axis)
+     and a table row's sparkline. */
+  .hist {
+    /* As high as with a histogram in it, which comes later. */
+    min-height: 226px;
+    padding: 12px 18px 10px;
+    /* The tooltip may stick out. */
+    overflow: visible;
+  }
+  .hist.stale {
+    opacity: 0.5;
+  }
+  .hist-head {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 4px 20px;
+    align-items: baseline;
+    justify-content: space-between;
+    color: var(--color-muted);
+    font-size: 13px;
+  }
+  .hist-head b {
+    color: var(--color-text);
+    font-weight: 500;
+    font-variant-numeric: tabular-nums;
+  }
+  .legend {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 2px 16px;
+  }
+  .legend > span {
+    white-space: nowrap;
+  }
+  .sw {
+    display: inline-block;
+    width: 8px;
+    height: 8px;
+    margin-right: 6px;
+    border-radius: 2px;
+  }
+  .sw-error {
+    background: var(--color-bad);
+  }
+  .sw-warn {
+    background: var(--color-warn);
+  }
+  .sw-info {
+    background: var(--color-info);
+  }
+  .sw-debug {
+    background: var(--color-debug);
+  }
+  /* Lines without a level: hatched, neither loud nor quiet. */
+  .sw-none {
+    background: repeating-linear-gradient(
+      135deg,
+      var(--color-faint) 0 1.5px,
+      transparent 1.5px 4px
+    );
+  }
+  .plot {
+    position: relative;
+    /* Room for the selection's hint. */
+    margin-top: 30px;
+    border-bottom: 1px solid var(--color-border);
+    box-sizing: content-box;
+  }
+  .plot-select {
+    cursor: crosshair;
+    /* A finger's drag across selects, up and down still scrolls. */
+    touch-action: pan-y;
+    user-select: none;
+  }
+  .plot-empty {
+    display: grid;
+    place-items: center;
+    color: var(--color-faint);
+    font-size: 13px;
+  }
+  .gridline {
+    position: absolute;
+    right: 0;
+    left: 0;
+    border-top: 1px dashed var(--color-raised);
+  }
+  .gridline span {
+    position: absolute;
+    /* Above the bars. */
+    z-index: 1;
+    top: 1px;
+    left: 0;
+    padding: 0 3px 0 0;
+    background: rgb(27 27 26 / 0.8);
+    color: var(--color-muted);
+    font: 10.5px/1.2 var(--font-mono);
+  }
+  .bars {
+    position: absolute;
+    inset: 0;
+    display: block;
+    width: 100%;
+    height: 100%;
+    overflow: visible;
+  }
+  .bar:focus-visible {
+    outline-offset: 0;
+  }
+  .slot {
+    fill: transparent;
+  }
+  .bar.on {
+    filter: brightness(1.25);
+  }
+  .bar.on .slot {
+    fill: rgb(255 255 255 / 0.07);
+  }
+  .seg-error {
+    fill: var(--color-bad);
+  }
+  .seg-warn {
+    fill: var(--color-warn);
+  }
+  .seg-info {
+    fill: var(--color-info);
+  }
+  .seg-debug {
+    fill: var(--color-debug);
+  }
+  .hatch {
+    fill: var(--color-faint);
+  }
+  .band {
+    position: absolute;
+    top: -4px;
+    bottom: -4px;
+    border-right: 1px solid var(--color-ink);
+    border-left: 1px solid var(--color-ink);
+    background: rgb(250 249 245 / 0.09);
+    pointer-events: none;
+  }
+  .band-hint {
+    position: absolute;
+    bottom: calc(100% + 4px);
+    left: -1px;
+    color: var(--color-muted);
+    font-size: 12px;
+    line-height: 18px;
+    white-space: nowrap;
+  }
+  .band-end .band-hint {
+    right: -1px;
+    left: auto;
+  }
+  .band-hint b {
+    color: var(--color-ink);
+    font: 500 12px var(--font-mono);
+  }
+  .tip {
+    position: absolute;
+    z-index: 2;
+    top: -6px;
+    min-width: 176px;
+    margin: 0 8px;
+    padding: 8px 10px;
+    border: 1px solid var(--color-line);
+    border-radius: 8px;
+    background: var(--color-raised);
+    box-shadow: 0 8px 20px rgb(0 0 0 / 0.4);
+    font-size: 12px;
+    line-height: 17px;
+    pointer-events: none;
+  }
+  .tip-head {
+    margin-bottom: 4px;
+    color: var(--color-ink);
+    font-family: var(--font-mono);
+    white-space: nowrap;
+  }
+  .tip-row {
+    display: flex;
+    gap: 16px;
+    align-items: baseline;
+    justify-content: space-between;
+    color: var(--color-muted);
+  }
+  .tip-row b {
+    color: var(--color-text);
+    font-weight: 500;
+    font-variant-numeric: tabular-nums;
+  }
+  .tip-row.zero b {
+    color: var(--color-faint);
+  }
+  .axis {
+    position: relative;
+    height: 18px;
+    margin-top: 5px;
+    overflow: hidden;
+    color: var(--color-faint);
+    font: 11px/18px var(--font-mono);
+  }
+  .axis span {
+    position: absolute;
+    top: 0;
+    padding-left: 5px;
+    border-left: 1px solid var(--color-border);
+    white-space: nowrap;
+  }
+  /* A phone has room for every other time. */
+  @media (max-width: 720px) {
+    .axis span:nth-child(even) {
+      display: none;
+    }
+  }
+  .spark {
+    display: block;
+    width: 100%;
+    height: 22px;
+  }
+  .spark-bad {
+    fill: var(--color-bad);
+  }
+  .spark-warn {
+    fill: var(--color-warn);
+  }
+  .spark-muted {
+    fill: var(--color-off);
+  }
+  .spark .base {
+    fill: var(--color-border);
   }
 }
 
