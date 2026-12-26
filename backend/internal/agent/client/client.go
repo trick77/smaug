@@ -80,13 +80,9 @@ func (c *Client) Post(ctx context.Context, h agentwire.Hello) error {
 	return nil
 }
 
-// PostLogs sends b. Without an error the hub has stored it. A 2xx whose answer does not read as a BatchResult is an
-// error: a proxy's page is no proof, and a batch sent twice does no harm.
-func (c *Client) PostLogs(ctx context.Context, b agentwire.Batch) (agentwire.BatchResult, error) {
-	body, err := agentwire.EncodeBatch(b)
-	if err != nil {
-		return agentwire.BatchResult{}, err
-	}
+// PostLogs sends a batch as agentwire.EncodeBatch returns it. Without an error the hub has stored it. A 2xx whose
+// answer does not read as a BatchResult is an error: a proxy's page is no proof, and a batch sent twice does no harm.
+func (c *Client) PostLogs(ctx context.Context, body []byte) (agentwire.BatchResult, error) {
 	var res agentwire.BatchResult
 	if err := c.do(ctx, c.logs, http.MethodPost, agentwire.LogsPath, "gzip", body, &res); err != nil {
 		return agentwire.BatchResult{}, fmt.Errorf("post logs: %w", err)

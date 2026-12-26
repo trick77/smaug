@@ -163,8 +163,8 @@ func startAgent(tb testing.TB, hub ship.Hub, socket string) (stop func()) {
 // eagerClient is the agent's client without the 5 s the hub asks for after a 503: the retry is tested, not the wait.
 type eagerClient struct{ *client.Client }
 
-func (c eagerClient) PostLogs(ctx context.Context, b agentwire.Batch) (agentwire.BatchResult, error) {
-	res, err := c.Client.PostLogs(ctx, b)
+func (c eagerClient) PostLogs(ctx context.Context, body []byte) (agentwire.BatchResult, error) {
+	res, err := c.Client.PostLogs(ctx, body)
 	var se *client.StatusError
 	if errors.As(err, &se) && se.RetryAfter > 0 {
 		se.RetryAfter = time.Millisecond

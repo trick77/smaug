@@ -1,12 +1,14 @@
 package agentwire
 
 import (
+	"bufio"
 	"bytes"
 	"compress/gzip"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
+	"sync"
 	"time"
 )
 
@@ -145,10 +147,18 @@ func (b Batch) Lines() int {
 	return n
 }
 
-// EncodeBatch returns b as gzip-compressed JSON.
+// gzipWriters keeps the compressors, most of a megabyte each.
+var gzipWriters = sync.Pool{New: func() any { return gzip.NewWriter(io.Discard) }}
+
+// EncodeBatch returns b as gzip-compressed JSON. The slice is the caller's.
 func EncodeBatch(b Batch) ([]byte, error) {
 	var buf bytes.Buffer
-	zw := gzip.NewWriter(&buf)
+	zw := gzipWriters.Get().(*gzip.Writer)
+	defer func() {
+		zw.Reset(io.Discard) // lets go of buf
+		gzipWriters.Put(zw)
+	}()
+	zw.Reset(&buf)
 	enc := json.NewEncoder(zw)
 	enc.SetEscapeHTML(false) // log lines are full of <, > and &
 	if err := enc.Encode(b); err != nil {
@@ -160,15 +170,28 @@ func EncodeBatch(b Batch) ([]byte, error) {
 	return buf.Bytes(), nil
 }
 
+// unzipper is a decompressor with its input buffer. Both start over with a Reset, whatever the last input did to them.
+type unzipper struct {
+	in  bufio.Reader
+	zip gzip.Reader
+}
+
+var unzippers = sync.Pool{New: func() any { return new(unzipper) }}
+
 // DecodeBatch reads what EncodeBatch wrote. The caller limits r (MaxLogsBody); DecodeBatch stops decompressing past
 // MaxLogsRaw and returns ErrTooLarge. It checks neither the schema nor the entry limits.
 func DecodeBatch(r io.Reader) (Batch, error) {
-	zr, err := gzip.NewReader(r)
-	if err != nil {
+	u := unzippers.Get().(*unzipper)
+	defer func() {
+		u.in.Reset(nil) // lets go of r
+		unzippers.Put(u)
+	}()
+	u.in.Reset(r)
+	if err := u.zip.Reset(&u.in); err != nil {
 		return Batch{}, fmt.Errorf("decompress batch: %w", err)
 	}
 	// One byte over the limit tells "too large" from "exactly full".
-	raw, err := io.ReadAll(io.LimitReader(zr, MaxLogsRaw+1))
+	raw, err := io.ReadAll(io.LimitReader(&u.zip, MaxLogsRaw+1))
 	if err != nil {
 		return Batch{}, fmt.Errorf("decompress batch: %w", err)
 	}
