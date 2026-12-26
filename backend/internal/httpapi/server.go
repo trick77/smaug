@@ -29,8 +29,14 @@ type Deps struct {
 	Store *store.Store
 	// PingLogDB is the log store's health check, part of /readyz.
 	PingLogDB func(context.Context) error
-	// InsertLogs writes records to the log store, nil only once they are stored. Without it the logs route answers 503.
+	// InsertLogs writes records to the log store, nil only once they are stored. Without it the agents' logs route
+	// answers 503.
 	InsertLogs func(ctx context.Context, streamFields []string, recs []logdb.Record) error
+	// QueryLogs and LogStreamValues read the log store. Without them their routes answer 503.
+	QueryLogs       func(ctx context.Context, f logdb.Filter) ([]logdb.Record, error)
+	LogStreamValues func(ctx context.Context, field string, start, end time.Time) ([]string, error)
+	// LogQueryTimeout bounds each read of the log store; 0 is 30 s.
+	LogQueryTimeout time.Duration
 	// Now is the clock; nil is time.Now.
 	Now func() time.Time
 	// AdminToken guards /api/v1/ and the UI, as a Bearer header or through the session cookie it signs; "" denies
@@ -64,6 +70,9 @@ func New(d Deps) http.Handler {
 	if d.Now == nil {
 		d.Now = time.Now
 	}
+	if d.LogQueryTimeout == 0 {
+		d.LogQueryTimeout = defaultLogQueryTimeout
+	}
 	a := &api{d: d}
 
 	apiMux := http.NewServeMux()
@@ -72,6 +81,8 @@ func New(d Deps) http.Handler {
 	})
 	apiMux.HandleFunc("GET /api/v1/me", a.me)
 	apiMux.HandleFunc("GET /api/v1/hosts", a.hosts)
+	apiMux.HandleFunc("GET /api/v1/logs", a.getLogs)
+	apiMux.HandleFunc("GET /api/v1/logs/facets", a.getLogFacets)
 
 	mux := http.NewServeMux()
 	// Liveness stays green without the log store: restarting the hub does not bring it back.
