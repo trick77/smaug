@@ -1,18 +1,24 @@
 package collect
 
 import (
+	"fmt"
 	"strings"
 	"testing"
+
+	"github.com/trick77/ship/kit/logging"
 
 	"github.com/trick77/smaug/internal/agentwire"
 )
 
-func TestRedact(t *testing.T) {
-	var (
-		b43 = strings.Repeat("aB3-_", 8) + "xyA"
-		b52 = strings.Repeat("ab27", 13)
-	)
-	for name, tc := range map[string]struct{ in, want string }{
+var (
+	b43 = strings.Repeat("aB3-_", 8) + "xyA"
+	b52 = strings.Repeat("ab27", 13)
+)
+
+type redactCase struct{ in, want string }
+
+func redactCases() map[string]redactCase {
+	return map[string]redactCase{
 		"plain":             {`GET /x 200`, `GET /x 200`},
 		"empty":             {``, ``},
 		"bearer":            {`auth: Bearer abc.def`, `auth: [redacted]`},
@@ -36,19 +42,107 @@ func TestRedact(t *testing.T) {
 		"JSON keeps the rest": {`{"b":1.0,"a":"\u00e4","c":"Bearer x"}`, `{"b":1.0,"a":"\u00e4","c":"[redacted]"}`},
 		"JSON fields stay apart": {`{"url":"postgres://db:5432/x","mail":"a@b"}`,
 			`{"url":"postgres://db:5432/x","mail":"a@b"}`},
-	} {
+	}
+}
+
+func TestRedact(t *testing.T) {
+	for name, tc := range redactCases() {
 		if got := redact(tc.in); got != tc.want {
 			t.Errorf("%s: redact(%s) =\n%s, want\n%s", name, tc.in, got, tc.want)
 		}
 	}
 }
 
-// The hub stores an ECS line over MaxLineBytes raw: a mask longer than its secret must not push one over.
-func TestRedact_keepsTheLineLimit(t *testing.T) {
+// fullLine is a line of exactly agentwire.MaxLineBytes whose mask is longer than its secret, and what becomes of it.
+func fullLine() redactCase {
 	const head, tail = `{"message":"postgres://u:p@db `, `"}`
 	fill := strings.Repeat("x", agentwire.MaxLineBytes-len(head)-len(tail))
-	if got, want := redact(head+fill+tail), `{"message":"postgres://*@db `+fill+tail; got != want {
-		t.Errorf("redact = %.40s… %d bytes, want %.40s… %d bytes", got, len(got), want, len(want))
+	return redactCase{head + fill + tail, `{"message":"postgres://*@db ` + fill + tail}
+}
+
+// The hub stores an ECS line over MaxLineBytes raw: a mask longer than its secret must not push one over.
+func TestRedact_keepsTheLineLimit(t *testing.T) {
+	tc := fullLine()
+	if got := redact(tc.in); got != tc.want {
+		t.Errorf("redact = %.40s… %d bytes, want %.40s… %d bytes", got, len(got), tc.want, len(tc.want))
+	}
+}
+
+// secretLines is every shape of secret in every place that could hide it from mayMask.
+func secretLines() []string {
+	var lines []string
+	for _, s := range []struct{ before, trigger, after string }{
+		{"postgres", "://", "user:pw@db:5432/x"}, {"https", "://", "user:pw@host/x"}, {"redis", "://", ":pw@host"},
+		{"MONGODB+srv", "://", "user:pw@host"},
+		{"", "Bearer", " x"}, {"", "bEaReR", " x"},
+		{"", "gh" + "p_", "aB3"}, {"", "gh" + "o_", "aB3"}, {"", "gh" + "u_", "aB3"}, {"", "gh" + "s_", "aB3"},
+		{"", "gh" + "r_", "aB3"}, {"", "github" + "_pat_", "aB3"},
+		{"", "sk" + "-", strings.Repeat("a", 20)}, {"", "ey" + "J", "hbn0.eyJzdWIi.c2ln-_"},
+		{"", "agt_", b43}, {"", "api_", b43}, {"", "flow_", b52},
+	} {
+		v := s.before + s.trigger + s.after
+		lines = append(lines, v, " \t "+v, "\x1b[31m"+v+"\x1b[0m", `\n`+v+`\t`, `\t`+v+`\n`, `{"message":"`+v+`"}`,
+			" \t{\"message\":\""+v+"\",\"n\":1}", `{"message":"one\n`+v+`\ttwo"}`, `{"`+v+`":1}`)
+		inJSON := func(escaped string) {
+			lines = append(lines, `{"message":"`+escaped+`"}`, " \t{\"message\":\"start "+escaped+"\"}")
+		}
+		for i, c := range []byte(s.trigger) {
+			before, after := s.before+s.trigger[:i], s.trigger[i+1:]+s.after
+			inJSON(before + fmt.Sprintf(`\u%04x`, c) + after)
+			inJSON(before + fmt.Sprintf(`\u%04X`, c) + after)
+			if c == '/' {
+				inJSON(before + `\/` + after)
+			}
+		}
+		if strings.Contains(v, "/") {
+			inJSON(strings.ReplaceAll(v, "/", `\/`))
+		}
+	}
+	return lines
+}
+
+func TestRedact_shortcutFindsEverySecret(t *testing.T) {
+	for _, in := range secretLines() {
+		got, want := redact(in), redactSlow(in)
+		if got != want {
+			t.Errorf("redact(%q) =\n%q, without the shortcut\n%q", in, got, want)
+		}
+		if !strings.Contains(want, logging.Redacted) {
+			t.Errorf("%q holds no secret: %q", in, want)
+		}
+	}
+	for name, tc := range redactCases() {
+		if got, want := redact(tc.in), redactSlow(tc.in); got != want {
+			t.Errorf("%s: redact(%q) =\n%q, without the shortcut\n%q", name, tc.in, got, want)
+		}
+	}
+	if in := fullLine().in; redact(in) != redactSlow(in) {
+		t.Error("a full line differs without the shortcut")
+	}
+}
+
+func FuzzRedact(f *testing.F) {
+	for _, s := range secretLines() {
+		f.Add(s)
+	}
+	for _, tc := range redactCases() {
+		f.Add(tc.in)
+	}
+	f.Add(fullLine().in)
+	f.Fuzz(func(t *testing.T, s string) {
+		if len(s) > agentwire.MaxLineBytes {
+			t.Skip("no line is longer")
+		}
+		if got, want := redact(s), redactSlow(s); got != want {
+			t.Errorf("redact(%q) =\n%q, without the shortcut\n%q", s, got, want)
+		}
+	})
+}
+
+func TestRedact_cleanLineAllocatesNothing(t *testing.T) {
+	line := benchECS(4711, "request served from the session cache")
+	if n := testing.AllocsPerRun(100, func() { redact(line) }); n != 0 {
+		t.Errorf("%v allocations, want 0", n)
 	}
 }
 

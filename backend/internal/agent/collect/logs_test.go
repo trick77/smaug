@@ -246,6 +246,23 @@ func TestLogs_invalidUTF8(t *testing.T) {
 	})
 }
 
+// ASCII is looked at eight bytes at a time: what ends the prefix must be found at every place in such a word.
+func TestValidPrefix(t *testing.T) {
+	for _, tc := range []struct {
+		tail string
+		n    int // bytes of tail in the prefix
+	}{
+		{"", 0}, {"ä", 2}, {"€", 3}, {"𝄞", 4}, {"\uFFFD", 3}, {"ä€𝄞 and more ASCII ä", 27}, {"\xff", 0}, {"\x80ascii ascii", 0},
+		{"\xe2\x82", 0}, {"\xf0\x9d\x84", 0}, {"\xc3ascii ascii", 0}, {"\xed\xa0\x80", 0}, {"ä\xffä", 2}, {"€ ascii ascii\xc3", 15},
+	} {
+		for ascii := range 25 {
+			if got := validPrefix([]byte(strings.Repeat("x", ascii) + tc.tail)); got != ascii+tc.n {
+				t.Errorf("%d ASCII bytes and %q: %d, want %d", ascii, tc.tail, got, ascii+tc.n)
+			}
+		}
+	}
+}
+
 // A resume at any line gives exactly the rest of the uninterrupted read.
 func TestLogs_resume(t *testing.T) {
 	long := strings.Repeat("y", agentwire.MaxLineBytes+10)

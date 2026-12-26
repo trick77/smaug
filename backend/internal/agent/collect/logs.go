@@ -361,8 +361,14 @@ func (m *message) end() error {
 // convert moves raw to text except its last hold bytes, a U+FFFD for each invalid byte, and emits a line whenever the
 // next rune does not fit any more.
 func (m *message) convert(hold int) error {
-	i := 0
-	for i < len(m.raw)-hold {
+	i, end := 0, len(m.raw)-hold
+	for i < end {
+		run := validPrefix(m.raw[i : i+min(end-i, agentwire.MaxLineBytes-len(m.text))])
+		m.text = append(m.text, m.raw[i:i+run]...)
+		if i += run; i >= end {
+			break
+		}
+		// An invalid byte, or a rune across the end of the line or of what is not held back.
 		c, n := utf8.DecodeRune(m.raw[i:])
 		if len(m.text)+utf8.RuneLen(c) > agentwire.MaxLineBytes {
 			if err := m.line(); err != nil {
@@ -374,6 +380,29 @@ func (m *message) convert(hold int) error {
 	}
 	m.raw = append(m.raw[:0], m.raw[i:]...)
 	return nil
+}
+
+// validPrefix is the length of p's longest prefix of whole, valid runes. It looks at no byte behind the first rune that
+// is not: a text full of invalid bytes would cost quadratic time otherwise.
+func validPrefix(p []byte) int {
+	const nonASCII = 0x8080808080808080 // the high bits of eight bytes
+	i := 0
+	for {
+		for len(p)-i >= 8 && binary.NativeEndian.Uint64(p[i:])&nonASCII == 0 {
+			i += 8
+		}
+		for i < len(p) && p[i] < utf8.RuneSelf {
+			i++
+		}
+		if i == len(p) {
+			return i
+		}
+		c, n := utf8.DecodeRune(p[i:])
+		if c == utf8.RuneError && n == 1 {
+			return i
+		}
+		i += n
+	}
 }
 
 // line numbers text and emits it when it is above its stream's cursor. A stream's equal timestamps come in a row,
