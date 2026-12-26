@@ -4,6 +4,7 @@ import { Header } from "./components/Header";
 import { useApi } from "./data";
 import { HostsPage } from "./pages/Hosts";
 import { LogsPage } from "./pages/Logs";
+import { PatternsPage } from "./pages/Patterns";
 import { TokensPage } from "./pages/Tokens";
 import { Link, usePageTitle, useRoute, type Route } from "./router";
 
@@ -19,6 +20,7 @@ function NotFoundPage() {
 
 const pages: Record<Route, () => React.JSX.Element> = {
   logs: LogsPage,
+  patterns: PatternsPage,
   hosts: HostsPage,
   tokens: TokensPage,
   notfound: NotFoundPage,

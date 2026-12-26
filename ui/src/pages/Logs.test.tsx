@@ -51,7 +51,7 @@ function line(msg: string, over: Partial<LogLine> = {}): LogLine {
 }
 
 function page(lines: LogLine[], over: Partial<LogPage> = {}): LogPage {
-  return { lines, next: null, truncated: false, ...over };
+  return { lines, patterns: {}, next: null, truncated: false, ...over };
 }
 
 function open(url = "/") {
@@ -118,6 +118,7 @@ test("lists lines newest first, a raw one without a level", async () => {
     level: "",
     stream: "",
     fields: [],
+    muted: false,
   });
   expect(facets).toHaveBeenCalledWith(start, end);
 });
@@ -274,6 +275,7 @@ test("the URL's filters are searched for and shown; invalid ones are not", async
     level: "warn",
     stream: "stderr",
     fields: ["labels.a=x=y"],
+    muted: false,
   });
   expect(screen.getByRole("searchbox", { name: "Search" })).toHaveValue(
     "timeout dial",
@@ -593,4 +595,96 @@ test("late answers of an earlier search are dropped", async () => {
   expect(screen.getByText("current")).toBeInTheDocument();
   expect(screen.queryByRole("alert")).toBeNull();
   expect(screen.queryByRole("button", { name: "Load older" })).toBeNull();
+});
+
+test("a line's pattern reads as its template and filters by its id", async () => {
+  logs.mockResolvedValue(
+    page([line("dial a", { fields: { pattern: "p1" } })], {
+      patterns: { p1: "dial <*> failed" },
+    }),
+  );
+  open();
+  await screen.findByText("1 line");
+  fireEvent.click(rows()[0]);
+  const value = screen.getByText("pattern").nextElementSibling!;
+  expect(value).toHaveTextContent("dial <*> failed");
+  expect(within(value as HTMLElement).getByText("<*>")).toHaveClass("ph");
+  expect(screen.queryByText("p1")).toBeNull();
+
+  fireEvent.click(button("Filter by pattern"));
+  expect(url().getAll("field")).toEqual(["pattern=p1"]);
+  expect(lastQuery().fields).toEqual(["pattern=p1"]);
+  // The template is known from the line, before the new search answers.
+  expect(button("Remove filter pattern = dial <*> failed")).toBeInTheDocument();
+  await waitFor(() => expect(button("Refresh")).toBeEnabled());
+});
+
+test("a pattern's chip says the id until the template is known", async () => {
+  const first = deferred<LogPage>();
+  logs.mockReturnValueOnce(first.promise);
+  // Two of the same template (another app's), and an id every object has.
+  open("/?field=pattern%3Dp1&field=pattern%3Dp2&field=pattern%3Dconstructor");
+  expect(button("Remove filter pattern = p1")).toBeInTheDocument();
+  await act(async () =>
+    first.resolve(page([], { patterns: { p1: "dial <*>", p2: "dial <*>" } })),
+  );
+  const chips = screen.getAllByRole("button", {
+    name: "Remove filter pattern = dial <*>",
+  });
+  expect(chips).toHaveLength(2);
+  expect(button("Remove filter pattern = constructor")).toBeInTheDocument();
+  expect(url().getAll("field")).toContain("pattern=p1");
+  fireEvent.click(chips[1]);
+  expect(url().getAll("field")).toEqual(["pattern=p1", "pattern=constructor"]);
+  await waitFor(() => expect(button("Refresh")).toBeEnabled());
+});
+
+test("older pages add their templates to the known ones", async () => {
+  logs
+    .mockResolvedValueOnce(
+      page([line("one", { fields: { pattern: "p1" } })], {
+        next: "n1",
+        patterns: { p1: "first <*>" },
+      }),
+    )
+    .mockResolvedValueOnce(
+      page(
+        [
+          line("two", { fields: { pattern: "p2" } }),
+          line("three", { fields: { pattern: "p3" } }),
+        ],
+        { patterns: { p2: "second <*>" } },
+      ),
+    );
+  open();
+  fireEvent.click(await screen.findByRole("button", { name: "Load older" }));
+  await screen.findByText("3 lines");
+  for (const row of rows()) fireEvent.click(row);
+  expect(
+    screen
+      .getAllByText("pattern")
+      .map((dt) => dt.nextElementSibling!.firstElementChild!.textContent),
+  ).toEqual(["first <*>", "second <*>", "p3"]);
+});
+
+test("Hide muted patterns is part of the search and of the URL", async () => {
+  open("/?level=error");
+  await screen.findByText("No lines match");
+  const toggle = screen.getByRole("switch", { name: "Hide muted patterns" });
+  expect(toggle).not.toBeChecked();
+  expect(lastQuery().muted).toBe(false);
+
+  logs.mockResolvedValueOnce(page([line("one")], { next: "n1" }));
+  fireEvent.click(toggle);
+  expect(toggle).toBeChecked();
+  expect(window.location.search).toBe("?level=error&muted=hide");
+  expect(lastQuery()).toMatchObject({ level: "error", muted: true });
+  fireEvent.click(await screen.findByRole("button", { name: "Load older" }));
+  expect(lastQuery().muted).toBe(true);
+  await waitFor(() => expect(button("Refresh")).toBeEnabled());
+
+  fireEvent.click(toggle);
+  expect(window.location.search).toBe("?level=error");
+  expect(lastQuery().muted).toBe(false);
+  await waitFor(() => expect(button("Refresh")).toBeEnabled());
 });

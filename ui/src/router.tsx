@@ -7,7 +7,7 @@ import {
   type AnchorHTMLAttributes,
 } from "react";
 
-export type Route = "logs" | "hosts" | "tokens" | "notfound";
+export type Route = "logs" | "patterns" | "hosts" | "tokens" | "notfound";
 
 const navEvent = "app:navigate";
 
@@ -15,6 +15,7 @@ const navEvent = "app:navigate";
 export function parseRoute(pathname: string): Route {
   const path = pathname.replace(/\/+$/, "");
   if (path === "") return "logs";
+  if (path === "/patterns") return "patterns";
   if (path === "/hosts") return "hosts";
   if (path === "/tokens") return "tokens";
   return "notfound";
