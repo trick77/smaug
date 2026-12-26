@@ -283,9 +283,15 @@ export async function unmutePattern(id: string): Promise<void> {
   await send(mutePath(id), { method: "DELETE" });
 }
 
-// getLogHistogram counts all lines of a search, over exactly its range.
-export function getLogHistogram(query: LogQuery): Promise<LogHistogram> {
-  return get<LogHistogram>(`/logs/histogram?${searchParams(query)}`);
+// getLogHistogram counts all lines of a search, over exactly its range. ownApp
+// keeps those getAppStats counts under that name; the query's app also finds
+// other apps' in a container of its name.
+export function getLogHistogram(
+  query: LogQuery,
+  ownApp = "",
+): Promise<LogHistogram> {
+  const params = searchParams(query, { ownapp: ownApp });
+  return get<LogHistogram>(`/logs/histogram?${params}`);
 }
 
 // getAppStats counts every app's lines since a duration ago, such as "24h".

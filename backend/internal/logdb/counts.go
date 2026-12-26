@@ -28,7 +28,7 @@ type Bucket struct {
 
 // AppStat counts an app's lines.
 type AppStat struct {
-	App       string // as in Filter.App: the name it gives itself, else its container's
+	App       string // as in Filter.OwnApp: the name it gives itself, else its container's
 	Hosts     []string
 	Buckets   []Bucket  // as Histogram returns them
 	LastError time.Time // the newest line of LevelError, zero without one
@@ -98,11 +98,12 @@ func (c *Client) AppStats(ctx context.Context, start, end time.Time, step time.D
 }
 
 // Messages counts the lines of [start, end) from LevelWarn up per app, level and Pattern, in no particular order. app
-// is as in Filter.App. truncated reports that there are more than maxGroups: the rarest are missing.
+// is as in Filter.OwnApp: unless it is "", every row's App is app. truncated reports that there are more than
+// maxGroups: the rarest are missing.
 func (c *Client) Messages(ctx context.Context, start, end time.Time, app string, step time.Duration) (
 	msgs []MessageStat, truncated bool, err error,
 ) {
-	f := Filter{Start: start, End: end, App: app, MinLevel: LevelWarn}
+	f := Filter{Start: start, End: end, OwnApp: app, MinLevel: LevelWarn}
 	groups, truncated, err := c.count(ctx, f, step, nameApp+patternPipes, AppField, levelField, "_msg")
 	if err != nil {
 		return nil, false, err

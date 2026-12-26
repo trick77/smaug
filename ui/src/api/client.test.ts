@@ -132,6 +132,12 @@ test("the histogram takes a search's filters, without a page", async () => {
     "/api/v1/logs/histogram?start=a&end=b&q=timeout&level=all&field=x%3D1&field=y%3D2&muted=hide",
     expect.anything(),
   );
+  fetched.mockResolvedValueOnce(new Response("{}"));
+  await getLogHistogram({ ...query, q: "", fields: [] }, "a b");
+  expect(fetched).toHaveBeenLastCalledWith(
+    "/api/v1/logs/histogram?start=a&end=b&level=all&ownapp=a+b&muted=hide",
+    expect.anything(),
+  );
 });
 
 test("the statistics are asked for since a duration ago", async () => {

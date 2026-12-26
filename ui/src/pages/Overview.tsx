@@ -217,18 +217,21 @@ function AppDetail({ app, apps }: { app: string; apps: Apps }) {
   const volume = useLoad(
     useCallback(
       () =>
-        getLogHistogram({
-          start,
-          end,
-          q: "",
+        getLogHistogram(
+          {
+            start,
+            end,
+            q: "",
+            app: "",
+            host: "",
+            container: "",
+            stream: "",
+            level: "",
+            fields: [],
+            muted: false,
+          },
           app,
-          host: "",
-          container: "",
-          stream: "",
-          level: "",
-          fields: [],
-          muted: false,
-        }),
+        ),
       [app, start, end],
     ),
     apps,

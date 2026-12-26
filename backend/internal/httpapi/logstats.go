@@ -76,7 +76,7 @@ type levelBucket struct {
 // appStats is GET /api/v1/stats/apps' answer, the app with the most errors first.
 type appStats struct {
 	countedRange
-	// Previous says that the period before the range, of the same length, has lines of any app to compare with.
+	// Previous says that the log store covers the period before the range, of the same length: see covers.
 	Previous bool      `json:"previous"`
 	Apps     []appStat `json:"apps"`
 }
@@ -115,7 +115,7 @@ type messageStat struct {
 	Level   string `json:"level"`
 	App     string `json:"app"`
 	Count   int    `json:"count"`
-	// New says that the app did not log it in the period before, which has other lines.
+	// New says that the app did not log it in the period before, which the store covers.
 	New       bool    `json:"new"`
 	FirstSeen *string `json:"firstSeen"` // nil when the app logged it in the period before
 	LastSeen  string  `json:"lastSeen"`
@@ -153,7 +153,7 @@ func (a *api) getLogHistogram(w http.ResponseWriter, r *http.Request) {
 }
 
 func (a *api) getAppStats(w http.ResponseWriter, r *http.Request) {
-	if a.d.LogAppStats == nil {
+	if a.d.LogAppStats == nil || a.d.LogHasLines == nil {
 		httpx.WriteError(w, http.StatusServiceUnavailable, "no log store")
 		return
 	}
@@ -170,8 +170,12 @@ func (a *api) getAppStats(w http.ResponseWriter, r *http.Request) {
 	span := end.Sub(start)
 	step := stepFor(span, maxStatsSteps)
 	apps, err := read(start, end, step)
-	var before []logdb.AppStat
+	previous := false
 	if err == nil {
+		previous, err = a.covers(r.Context(), start.Add(-span))
+	}
+	var before []logdb.AppStat
+	if err == nil && previous {
 		before, err = read(start.Add(-span), start, span)
 	}
 	if err != nil {
@@ -184,7 +188,7 @@ func (a *api) getAppStats(w http.ResponseWriter, r *http.Request) {
 			prevErrors[app.App] += b.Counts[logdb.LevelError]
 		}
 	}
-	answer := appStats{countedRange: rangeOf(start, end, step), Previous: len(before) > 0,
+	answer := appStats{countedRange: rangeOf(start, end, step), Previous: previous,
 		Apps: make([]appStat, 0, len(apps))}
 	for _, app := range apps {
 		answer.Apps = append(answer.Apps, toAppStat(app, prevErrors[app.App]))
@@ -265,7 +269,7 @@ type appPattern struct{ app, pattern string }
 // messagePeriods is what a range's messages are and which of them the period before had.
 type messagePeriods struct {
 	msgs      []logdb.MessageStat
-	previous  bool // the period before has lines, of any app and level
+	previous  bool // as in appStats
 	seen      map[appPattern]bool
 	truncated bool
 }
@@ -284,7 +288,7 @@ func (a *api) messagePeriods(ctx context.Context, start, end time.Time, app stri
 		return p, err
 	}
 	span := end.Sub(start)
-	if p.previous, err = a.logHasLines(ctx, start.Add(-span), start); err != nil || !p.previous {
+	if p.previous, err = a.covers(ctx, start.Add(-span)); err != nil || !p.previous {
 		return p, err
 	}
 	before, err := read(start.Add(-span), start, span)
@@ -298,13 +302,15 @@ func (a *api) messagePeriods(ctx context.Context, start, end time.Time, app stri
 	return p, nil
 }
 
-func (a *api) logHasLines(ctx context.Context, start, end time.Time) (bool, error) {
+// covers reports whether the log store holds all that was logged from start on: any line older than that proves it, as
+// the store drops the oldest first. Lines after start prove nothing, collecting may have begun among them.
+func (a *api) covers(ctx context.Context, start time.Time) (bool, error) {
 	ctx, cancel := context.WithTimeout(ctx, a.d.LogQueryTimeout)
 	defer cancel()
-	return a.d.LogHasLines(ctx, start, end)
+	return a.d.LogHasLines(ctx, time.Time{}, start)
 }
 
-// histogramFilter reads GET /api/v1/logs/histogram's parameters: logFilter's without those of a page.
+// histogramFilter reads GET /api/v1/logs/histogram's parameters: logFilter's without those of a page, and ownapp.
 func histogramFilter(r *http.Request, now time.Time) (logdb.Filter, error) {
 	q, start, end, err := statsParams(r, now)
 	if err != nil {
@@ -313,8 +319,19 @@ func histogramFilter(r *http.Request, now time.Time) (logdb.Filter, error) {
 	q.Del("limit")
 	q.Del("before")
 	f, _, err := logFilter(&http.Request{URL: &url.URL{RawQuery: q.Encode()}}, now)
-	f.Start, f.End = start, end
-	return f, err
+	if err != nil {
+		return f, err
+	}
+	f.Start, f.End, f.OwnApp = start, end, q.Get("ownapp")
+	size := 2*(len(f.App)+len(f.OwnApp)) + len(f.Host) + len(f.Container) // as in logFilter
+	for _, ff := range f.Fields {
+		size += len(ff.Name) + len(ff.Value)
+	}
+	if size > maxExactBytes {
+		return f, fmt.Errorf("app and ownapp (counted twice), host, container and field are longer than %d bytes together",
+			maxExactBytes)
+	}
+	return f, nil
 }
 
 // statsParams reads the query string and its range: logRange's, but one without an end goes on to now. A chart has no
@@ -334,7 +351,7 @@ func statsParams(r *http.Request, now time.Time) (q url.Values, start, end time.
 
 // messagesParam reads GET /api/v1/stats/messages' limit and checks its app.
 func messagesParam(q url.Values) (limit int, err error) {
-	if 2*len(q.Get("app")) > maxExactBytes { // twice in the query, as in logFilter
+	if 2*len(q.Get("app")) > maxExactBytes { // twice in the query, as ownapp in histogramFilter
 		return 0, fmt.Errorf("app is longer than %d bytes", maxExactBytes/2)
 	}
 	s := q.Get("limit")
