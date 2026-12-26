@@ -89,6 +89,12 @@ func TestQuery_logsQL(t *testing.T) {
 			Fields: []FieldFilter{{"f", "v"}}},
 			`*:i("x") "host":="h" "container":="c" "stream":="stdout" ` +
 				`"log.level":~"(?i)^(error|err|fatal|critical|panic)$" "f":="v"`},
+		"no patterns out":   {Filter{NotPatterns: []string{}}, `*`},
+		"one pattern out":   {Filter{NotPatterns: []string{"a1"}}, `!"pattern":in("a1")`},
+		"patterns out":      {Filter{Host: "h", NotPatterns: []string{"a1", "b2"}}, `"host":="h" !"pattern":in("a1","b2")`},
+		"hostile pattern":   {Filter{NotPatterns: []string{`a") or *`, "*"}}, `!"pattern":in("a\") or *","*")`},
+		"empty pattern":     {Filter{NotPatterns: []string{"", "a1"}}, `!"pattern":in("a1")`},
+		"only empty's none": {Filter{NotPatterns: []string{""}}, `*`},
 		// Nothing a user types ends its literal.
 		"hostile": {Filter{Terms: []string{`") | delete`}, Host: `h" or *`, Fields: []FieldFilter{{`a":*|`, "x\ny\\"}}},
 			`*:i("\") | delete") "host":="h\" or *" "a\":*|":="x\ny\\"`},
