@@ -17,6 +17,11 @@ func NewSessionCookieForTest(adminToken, user string) *http.Cookie {
 	if user != "" {
 		c = kitauth.Claims{Subject: "sub-" + user, PreferredUsername: user}
 	}
+	return ClaimsCookieForTest(adminToken, c)
+}
+
+// ClaimsCookieForTest mints the session cookie of a sign-in that yielded c.
+func ClaimsCookieForTest(adminToken string, c kitauth.Claims) *http.Cookie {
 	rec := httptest.NewRecorder()
 	if err := NewSessions(adminToken).Issue(rec, c); err != nil {
 		panic(err)
