@@ -27,6 +27,8 @@ const (
 	levelField = "log.level"
 	// AppField holds the name an app gives itself in its ECS lines.
 	AppField = "service.name"
+	// PatternField holds the id of the line's pattern, set by the hub.
+	PatternField = "pattern"
 )
 
 // Level is a severity rank; LevelNone = no or unknown log.level.
@@ -92,7 +94,9 @@ type Filter struct {
 	// MinLevel is the lowest rank wanted, LevelNone = any. A line without a known log.level has none and never matches.
 	MinLevel Level
 	Fields   []FieldFilter // see Filterable
-	Limit    int           // above 0
+	// NotPatterns leaves out the lines whose PatternField is one of these; lines without the field stay.
+	NotPatterns []string
+	Limit       int // above 0
 }
 
 // Filterable reports whether a FieldFilter can name the field. The store reads its own fields in a syntax of their
@@ -110,15 +114,33 @@ func (c *Client) Query(ctx context.Context, f Filter) ([]Record, error) {
 	if f.Limit <= 0 {
 		return nil, errors.New("log store: query without a limit") // the store would take 0 for "all"
 	}
-	for _, ff := range f.Fields {
-		if !Filterable(ff.Name) {
-			return nil, fmt.Errorf("log store: cannot filter by field %q", ff.Name)
-		}
+	if err := checkFields(f); err != nil {
+		return nil, err
 	}
 	args := rangeArgs(f.Start, f.End)
 	args.Set("query", logsQL(f))
 	args.Set("limit", strconv.Itoa(f.Limit)) // the newest ones, in whatever order they were inserted
-	var recs []Record
+	recs, err := readLines(ctx, c, args, toRecord)
+	if err != nil {
+		return nil, err
+	}
+	slices.SortStableFunc(recs, func(a, b Record) int { return b.Time.Compare(a.Time) }) // the store promises no order
+	return recs[:min(len(recs), f.Limit)], nil
+}
+
+// checkFields refuses an f with a field the store would misread.
+func checkFields(f Filter) error {
+	for _, ff := range f.Fields {
+		if !Filterable(ff.Name) {
+			return fmt.Errorf("log store: cannot filter by field %q", ff.Name)
+		}
+	}
+	return nil
+}
+
+// readLines sends args to the query endpoint and converts each line of the answer; one that fails fails the call.
+func readLines[T any](ctx context.Context, c *Client, args url.Values, convert func(map[string]string) (T, error)) ([]T, error) {
+	var all []T
 	err := c.read(ctx, "/select/logsql/query", args, func(dec *json.Decoder) error {
 		for {
 			var line map[string]string
@@ -127,18 +149,17 @@ func (c *Client) Query(ctx context.Context, f Filter) ([]Record, error) {
 			} else if err != nil {
 				return err
 			}
-			rec, err := toRecord(line)
+			v, err := convert(line)
 			if err != nil {
 				return err
 			}
-			recs = append(recs, rec)
+			all = append(all, v)
 		}
 	})
 	if err != nil {
 		return nil, err
 	}
-	slices.SortStableFunc(recs, func(a, b Record) int { return b.Time.Compare(a.Time) }) // the store promises no order
-	return recs[:min(len(recs), f.Limit)], nil
+	return all, nil
 }
 
 // toRecord takes over line, one of the store's answer.
@@ -267,10 +288,28 @@ func logsQL(f Filter) string {
 	for _, ff := range f.Fields {
 		exact(ff.Name, ff.Value)
 	}
+	if in := patternIn(f.NotPatterns); in != "" {
+		conds = append(conds, "!"+in)
+	}
 	if len(conds) == 0 {
 		return "*"
 	}
 	return strings.Join(conds, " ") // a space is AND
+}
+
+// patternIn is the condition that a line's pattern is one of ids, "" without any. An empty id is skipped: to the
+// store it means the lines without the field.
+func patternIn(ids []string) string {
+	var quoted []string
+	for _, id := range ids {
+		if id != "" {
+			quoted = append(quoted, quote(id))
+		}
+	}
+	if len(quoted) == 0 {
+		return ""
+	}
+	return quote(PatternField) + ":in(" + strings.Join(quoted, ",") + ")"
 }
 
 // quote is s as a LogsQL string literal, which follows Go's syntax. Nothing a user typed goes into a query without it.
