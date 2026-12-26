@@ -2,6 +2,7 @@
 // history entry and tells the subscribers.
 import {
   useEffect,
+  useMemo,
   useSyncExternalStore,
   type AnchorHTMLAttributes,
 } from "react";
@@ -38,6 +39,27 @@ export function useRoute(): Route {
   return parseRoute(
     useSyncExternalStore(subscribe, () => window.location.pathname),
   );
+}
+
+// useQuery is the URL's query, the same object until it changes.
+export function useQuery(): URLSearchParams {
+  const search = useSyncExternalStore(subscribe, () => window.location.search);
+  return useMemo(() => new URLSearchParams(search), [search]);
+}
+
+// setQuery puts params, without its empty values, into the URL of the page
+// shown: as a new history entry, or with replace in the place of this one.
+export function setQuery(
+  params: URLSearchParams,
+  { replace = false }: { replace?: boolean } = {},
+) {
+  const query = new URLSearchParams(
+    [...params].filter(([, value]) => value !== ""),
+  ).toString();
+  const to = window.location.pathname + (query && `?${query}`);
+  if (replace) window.history.replaceState(null, "", to);
+  else window.history.pushState(null, "", to);
+  window.dispatchEvent(new Event(navEvent));
 }
 
 // sep is the middot between title parts, an en space on each side.
