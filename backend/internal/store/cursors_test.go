@@ -2,7 +2,9 @@ package store
 
 import (
 	"errors"
+	"fmt"
 	"reflect"
+	"slices"
 	"testing"
 	"time"
 )
@@ -56,6 +58,59 @@ func TestCursors_roundTripPerHost(t *testing.T) {
 		LogCursor{HostID: web1, ContainerID: "b", Stream: "stdout", TS: lineTS, N: 2, UpdatedAt: now})
 	wantCursors(t, s, web2,
 		LogCursor{HostID: web2, ContainerID: "a", Stream: "stdout", TS: lineTS.Add(5), N: 7, UpdatedAt: now})
+}
+
+func TestCursorsOf(t *testing.T) {
+	s := open(t)
+	web1, web2 := addHost(t, s, "web1"), addHost(t, s, "web2")
+	var all []LogCursor // web1's, in Cursors' order
+	var ids []string
+	for i := range 2*cursorChunk + 1 {
+		id := fmt.Sprintf("c%04d", i)
+		ids = append(ids, id)
+		for _, stream := range []string{"stderr", "stdout"} {
+			all = append(all, LogCursor{HostID: web1, ContainerID: id, Stream: stream, TS: lineTS, N: i, UpdatedAt: now})
+		}
+	}
+	putCursors(t, s, web1, now, all...)
+	putCursors(t, s, web2, now, LogCursor{ContainerID: ids[1], Stream: "stdout", TS: lineTS.Add(5)},
+		LogCursor{ContainerID: "web2's", Stream: "stdout", TS: lineTS})
+	reversed := slices.Clone(ids)
+	slices.Reverse(reversed)
+	for name, tc := range map[string]struct {
+		ids  []string
+		want []LogCursor
+	}{
+		"nil":                  {nil, nil},
+		"empty":                {[]string{}, nil},
+		"unknown":              {[]string{"x", "web2's"}, nil},
+		"both streams of one":  {ids[1:2], all[2:4]},
+		"some, one unknown":    {[]string{ids[3], "x", ids[1]}, slices.Concat(all[2:4], all[6:8])},
+		"duplicates":           {[]string{ids[1], ids[1], ids[1]}, all[2:4]},
+		"several chunks":       {reversed, all},
+		"duplicates in chunks": {slices.Concat(ids, reversed), all},
+	} {
+		asked := slices.Clone(tc.ids)
+		got, err := s.CursorsOf(t.Context(), web1, tc.ids)
+		if err != nil || !reflect.DeepEqual(got, tc.want) {
+			t.Errorf("%s: %d cursors %.300v, %v, want %d", name, len(got), got, err, len(tc.want))
+		}
+		if !slices.Equal(tc.ids, asked) {
+			t.Errorf("%s: the caller's ids were reordered", name)
+		}
+	}
+}
+
+// A cursor that cannot be stored takes those before it back.
+func TestPutCursors_allOrNone(t *testing.T) {
+	s := open(t)
+	id := addHost(t, s, "web1")
+	err := s.PutCursors(t.Context(), id, []LogCursor{{ContainerID: "a", Stream: "stdout", TS: lineTS},
+		{ContainerID: "b", Stream: "x", TS: lineTS}}, now)
+	if err == nil {
+		t.Error("a cursor of an unknown stream was stored")
+	}
+	wantCursors(t, s, id)
 }
 
 func TestPutCursors_streamsAreIndependent(t *testing.T) {
