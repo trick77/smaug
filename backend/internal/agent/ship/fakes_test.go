@@ -26,17 +26,31 @@ type fakeHub struct {
 	mu         sync.Mutex
 	answer     func(ctx context.Context, attempt int) error
 	posts      []agentwire.Batch
+	bodies     [][]byte // of posts
 	at         []time.Time
 	accepted   []agentwire.Batch
+	open       int // posts without an answer yet
+	mostOpen   int
 	cursors    agentwire.Cursors
 	cursorErrs []error // one per call, then success
 }
 
-func (h *fakeHub) PostLogs(ctx context.Context, b agentwire.Batch) (agentwire.BatchResult, error) {
+func (h *fakeHub) PostLogs(ctx context.Context, body []byte) (agentwire.BatchResult, error) {
+	b, err := agentwire.DecodeBatch(bytes.NewReader(body))
+	if err != nil {
+		panic(err) // an error would be one more reason to retry
+	}
 	h.mu.Lock()
-	h.posts, h.at = append(h.posts, b), append(h.at, time.Now())
+	h.posts, h.bodies, h.at = append(h.posts, b), append(h.bodies, bytes.Clone(body)), append(h.at, time.Now())
+	h.open++
+	h.mostOpen = max(h.mostOpen, h.open)
 	attempt, answer := len(h.posts), h.answer
 	h.mu.Unlock()
+	defer func() {
+		h.mu.Lock()
+		defer h.mu.Unlock()
+		h.open--
+	}()
 	if answer != nil {
 		if err := answer(ctx, attempt); err != nil {
 			return agentwire.BatchResult{}, err
@@ -272,6 +286,19 @@ func lines(n int) (out []agentwire.Line, texts []string) {
 	for i := range n {
 		out = append(out, line(i))
 		texts = append(texts, line(i).Text)
+	}
+	return out, texts
+}
+
+// perFull is how many of fullLines' lines make a full batch.
+const perFull = agentwire.BatchBytes / agentwire.MaxLineBytes
+
+// fullLines is lines of the greatest length.
+func fullLines(n int) (out []agentwire.Line, texts []string) {
+	out, texts = lines(n)
+	for i := range out {
+		texts[i] += strings.Repeat("x", agentwire.MaxLineBytes-len(texts[i]))
+		out[i].Text = texts[i]
 	}
 	return out, texts
 }

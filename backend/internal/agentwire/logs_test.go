@@ -5,9 +5,11 @@ import (
 	"compress/gzip"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"reflect"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -59,6 +61,94 @@ func TestBatch_roundTrip(t *testing.T) {
 	if p := l.Pos(); p.TS.Nanosecond() != 123456789 || p.N != 1 {
 		t.Errorf("Pos() = %+v", p)
 	}
+}
+
+// An agent and a hub of different versions understand each other: gzip and JSON are all there is to the format.
+func TestBatch_plainFormat(t *testing.T) {
+	if LogsSchema != 1 {
+		t.Errorf("LogsSchema = %d, want 1", LogsSchema)
+	}
+	want := sample()
+	body, err := EncodeBatch(want)
+	if err != nil {
+		t.Fatal(err)
+	}
+	zr, err := gzip.NewReader(bytes.NewReader(body))
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := io.ReadAll(zr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var got Batch
+	if err := json.Unmarshal(raw, &got); err != nil || !reflect.DeepEqual(got, want) {
+		t.Errorf("read plainly: %+v, %v\nwant %+v", got, err, want)
+	}
+
+	doc, err := json.Marshal(want)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := DecodeBatch(bytes.NewReader(pack(t, bytes.NewReader(doc)))); err != nil || !reflect.DeepEqual(got, want) {
+		t.Errorf("written plainly: %+v, %v\nwant %+v", got, err, want)
+	}
+}
+
+// numbered is a batch no other number has.
+func numbered(n int) Batch {
+	b := sample()
+	b.Containers[0].ID = fmt.Sprint(n)
+	b.Containers[1].Lines[0].Text = strings.Repeat(fmt.Sprintf("text %d ", n), 1+n%50)
+	return b
+}
+
+func TestEncodeBatch_ownSlice(t *testing.T) {
+	first, err := EncodeBatch(numbered(1))
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := bytes.Clone(first)
+	for n := range 10 {
+		if _, err := EncodeBatch(numbered(n + 2)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !bytes.Equal(first, before) {
+		t.Error("a later EncodeBatch wrote into an earlier one's result")
+	}
+}
+
+// Compressors and decompressors are shared; one that a broken input or batch has gone through is as good as new.
+func TestBatch_concurrent(t *testing.T) {
+	broken := sample()
+	broken.Containers[1].Lines[0].TS = time.Date(10000, 1, 1, 0, 0, 0, 0, time.UTC) // JSON takes no such year
+	var wg sync.WaitGroup
+	for g := range 16 {
+		wg.Go(func() {
+			for i := range 50 {
+				want := numbered(100*g + i)
+				body, err := EncodeBatch(want)
+				if err != nil {
+					t.Errorf("encode: %v", err)
+					return
+				}
+				if _, err := EncodeBatch(broken); err == nil {
+					t.Error("a broken batch was encoded")
+				}
+				for _, in := range [][]byte{nil, []byte("not gzip"), body[:len(body)/2]} {
+					if _, err := DecodeBatch(bytes.NewReader(in)); err == nil {
+						t.Errorf("%d broken bytes were decoded", len(in))
+					}
+				}
+				if got, err := DecodeBatch(bytes.NewReader(body)); err != nil || !reflect.DeepEqual(got, want) {
+					t.Errorf("got %+v, %v\nwant %+v", got, err, want)
+					return
+				}
+			}
+		})
+	}
+	wg.Wait()
 }
 
 func TestCursor_Less(t *testing.T) {

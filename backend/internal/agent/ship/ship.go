@@ -1,5 +1,6 @@
 // Package ship brings the containers' log lines to the hub: a supervisor per socket keeps a reader on every container,
-// all readers fill one bounded buffer, one sender empties it.
+// all readers fill one bounded buffer, one sender empties it: it posts one batch at a time and has the next one encoded
+// meanwhile.
 package ship
 
 import (
@@ -11,6 +12,7 @@ import (
 	"math/rand/v2"
 	"net/http"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/trick77/ship/kit/logging"
@@ -25,7 +27,8 @@ const flushTimeout = 5 * time.Second
 
 // Hub is what the pipeline needs of a client.Client.
 type Hub interface {
-	PostLogs(ctx context.Context, b agentwire.Batch) (agentwire.BatchResult, error)
+	// PostLogs takes what agentwire.EncodeBatch returns.
+	PostLogs(ctx context.Context, body []byte) (agentwire.BatchResult, error)
 	Cursors(ctx context.Context) (agentwire.Cursors, error)
 }
 
@@ -92,6 +95,8 @@ func (p *Pipeline) Run(ctx context.Context) {
 
 // status is what the hello reports about the pipeline.
 type status struct {
+	steps atomic.Int64 // len(behind), for reached: every line of every reader asks
+
 	mu      sync.Mutex
 	errs    map[string]string // by container id
 	behind  map[stream]clockStep
@@ -161,15 +166,21 @@ func (s *status) wentBack(of stream, step clockStep) (isNew bool) {
 	_, out := s.behind[stream{of.id, agentwire.StreamStdout}]
 	_, err := s.behind[stream{of.id, agentwire.StreamStderr}]
 	s.behind[of] = step
+	s.steps.Store(int64(len(s.behind)))
 	return !out && !err
 }
 
-// reached drops a stream's clock step once a line is past its mark.
+// reached drops a stream's clock step once a line is past its mark. The stream's own reader records the step, so it
+// cannot miss one without the lock.
 func (s *status) reached(of stream, ts time.Time) {
+	if s.steps.Load() == 0 {
+		return
+	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if step, ok := s.behind[of]; ok && ts.After(step.mark) {
 		delete(s.behind, of)
+		s.steps.Store(int64(len(s.behind)))
 	}
 }
 
@@ -180,6 +191,7 @@ func (s *status) forget(id string) {
 	delete(s.errs, id)
 	delete(s.behind, stream{id, agentwire.StreamStdout})
 	delete(s.behind, stream{id, agentwire.StreamStderr})
+	s.steps.Store(int64(len(s.behind)))
 }
 
 // clear drops a container's read error and reports whether it had one.

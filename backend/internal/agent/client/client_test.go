@@ -78,7 +78,11 @@ func TestPostLogs(t *testing.T) {
 		_, _ = w.Write([]byte(`{"stored":1,"duplicate":2}`))
 	}))
 	defer srv.Close()
-	res, err := New(srv.URL, token, "1.2.3", nil).PostLogs(t.Context(), batch)
+	body, err := agentwire.EncodeBatch(batch)
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := New(srv.URL, token, "1.2.3", nil).PostLogs(t.Context(), body)
 	if err != nil || res != (agentwire.BatchResult{Stored: 1, Duplicate: 2}) {
 		t.Errorf("PostLogs = %+v, %v", res, err)
 	}
@@ -126,7 +130,7 @@ func TestLogs_faults(t *testing.T) {
 			}))
 			defer srv.Close()
 			c := New(srv.URL, token, "v", nil)
-			_, postErr := c.PostLogs(t.Context(), agentwire.Batch{})
+			_, postErr := c.PostLogs(t.Context(), []byte("a batch"))
 			_, cursorsErr := c.Cursors(t.Context())
 			for _, err := range []error{postErr, cursorsErr} {
 				var se *StatusError
