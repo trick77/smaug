@@ -64,7 +64,19 @@ func TestMask(t *testing.T) {
 		{"eight digits with a fraction", "sum 12345678.5", "sum <*>"},
 		{"very long number", strings.Repeat("1", 200), "<*>"},
 		{"after punctuation", "a=1 b:2 #3 (4) [5] {6,7}", "a=<*> b:<*> #<*> (<*>) [<*>] {<*>,<*>}"},
-		{"identifiers keep digits", "http2 sha256 v1 x_12 utf8mb4 3x 5über", "http2 sha256 v1 x_12 utf8mb4 3x 5über"},
+		{"identifiers keep digits", "http2 sha256 v1 x_12 utf8mb4", "http2 sha256 v1 x_12 utf8mb4"},
+
+		{"glued unit", "12MB, 30d, 4k, 200OK, 3x, 12µA, 5über", "<*>, <*>, <*>, <*>, <*>, <*>, <*>"},
+		{"glued unit, decimal", "143.2MB, 1.5GiB", "<*>, <*>"},
+		{"glued unit, signed", "delta -12MB, +1.5k", "delta <*>, <*>"},
+		{"glued unit in a sentence", "wrote 143.2MB in 12 files", "wrote <*> in <*> files"},
+		{"spaced word", "5 seconds", "<*> seconds"},
+		{"integer, then more than 4 letters", "5abcde 5minutes", "5abcde 5minutes"},
+		{"integer, then letters and digits", "3x4 4f2a 12MB_x", "3x4 4f2a 12MB_x"},
+		{"decimal, then more than 4 letters", "143.2abcdef done", "<*> done"},
+		{"decimal, then letters and digits", "1.5x12 1.27.4rc1", "<*> <*>"},
+		{"exponent is no unit", "5e+3 1.5e-7", "<*> <*>"},
+		{"path starting like a unit", "read 4k/a.mp4 at 10MB/s", "read <*> at <*>"},
 
 		{"single quotes", "user 'bob smith' gone", "user <*> gone"},
 		{"empty quotes", `name=""`, "name=<*>"},
@@ -141,6 +153,8 @@ func BenchmarkMask(b *testing.B) {
 		"quotes": strings.Repeat(`'a`, 128<<10),
 		"digits": strings.Repeat("1", 256<<10),
 		"spaces": strings.Repeat(" ", 256<<10),
+		"units":  strings.Repeat("1k-", 87<<10),
+		"dotted": strings.Repeat("1.", 128<<10),
 	} {
 		b.Run(name, func(b *testing.B) {
 			b.SetBytes(int64(len(s)))
