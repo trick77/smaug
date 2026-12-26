@@ -207,8 +207,9 @@ func serve(log *slog.Logger) error {
 		hops = 1
 	}
 	srv := httpx.NewServer(cfg.Addr, httpapi.New(httpapi.Deps{Log: log, Dist: web.Dist(), Store: st,
-		PingLogDB: logs.Ping, InsertLogs: logs.Insert, AdminToken: cfg.AdminToken, AuthDisabled: cfg.AuthDisabled,
-		TrustedHops: hops, OIDC: browserSignIn(ctx, cfg, log, &background)}))
+		PingLogDB: logs.Ping, InsertLogs: logs.Insert, QueryLogs: logs.Query, LogStreamValues: logs.StreamValues,
+		AdminToken: cfg.AdminToken, AuthDisabled: cfg.AuthDisabled, TrustedHops: hops,
+		OIDC: browserSignIn(ctx, cfg, log, &background)}))
 	return httpx.ServeReady(ctx, srv, shutdownTimeout, func(net.Addr) {
 		log.Info("started", "addr", cfg.Addr)
 	})

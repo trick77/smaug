@@ -1,0 +1,266 @@
+package logdb
+
+import (
+	"context"
+	"errors"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"net/url"
+	"reflect"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+)
+
+var (
+	from = time.Date(2026, 12, 24, 10, 0, 0, 0, time.UTC)
+	to   = time.Date(2026, 12, 24, 11, 0, 0, 1, time.UTC)
+)
+
+// answering is a client of a server that sends body to every request, and the arguments of the last one.
+func answering(t *testing.T, path, body string) (*Client, *url.Values) {
+	t.Helper()
+	got := new(url.Values)
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodPost || r.URL.Path != path || r.URL.RawQuery != "" {
+			t.Errorf("request = %s %s, want POST %s and the arguments in the body", r.Method, r.URL, path)
+		}
+		if err := r.ParseForm(); err != nil {
+			t.Errorf("form: %v", err)
+		}
+		*got = r.PostForm
+		_, _ = io.WriteString(w, body)
+	}))
+	t.Cleanup(srv.Close)
+	return New(srv.URL), got
+}
+
+func TestLevel(t *testing.T) {
+	for name, want := range map[string]Level{"debug": LevelDebug, "INFO": LevelInfo, "warn": LevelWarn,
+		"Warning": LevelWarn, "error": LevelError, "ERR": LevelError, "fatal": LevelError, "critical": LevelError,
+		"panic": LevelError, "": LevelNone, "trace": LevelNone, "warn ": LevelNone} {
+		if got := LevelOf(name); got != want {
+			t.Errorf("LevelOf(%q) = %d, want %d", name, got, want)
+		}
+	}
+	for l, name := range map[Level]string{LevelDebug: "debug", LevelInfo: "info", LevelWarn: "warn", LevelError: "error"} {
+		if got := l.String(); got != name {
+			t.Errorf("Level(%d) = %q, want %q", l, got, name)
+		}
+		if got, ok := ParseLevel(name); !ok || got != l {
+			t.Errorf("ParseLevel(%q) = %d, %v", name, got, ok)
+		}
+	}
+	for _, l := range []Level{LevelNone, -1, LevelError + 1} {
+		if got := l.String(); got != "" {
+			t.Errorf("Level(%d) = %q, want none", l, got)
+		}
+	}
+	for _, name := range []string{"", "warning", "INFO", "nope"} {
+		if _, ok := ParseLevel(name); ok {
+			t.Errorf("ParseLevel(%q) accepted", name)
+		}
+	}
+}
+
+func TestQuery_logsQL(t *testing.T) {
+	for name, tc := range map[string]struct {
+		f    Filter
+		want string
+	}{
+		"none":      {Filter{}, `*`},
+		"term":      {Filter{Terms: []string{"Timeout"}}, `*:i("Timeout")`},
+		"two terms": {Filter{Terms: []string{"a", "b"}}, `*:i("a") *:i("b")`},
+		"host":      {Filter{Host: "h"}, `"host":="h"`},
+		"container": {Filter{Container: "c"}, `"container":="c"`},
+		"stream":    {Filter{Stream: "stderr"}, `"stream":="stderr"`},
+		"debug": {Filter{MinLevel: LevelDebug},
+			`"log.level":~"(?i)^(debug|info|warn|warning|error|err|fatal|critical|panic)$"`},
+		"warn":  {Filter{MinLevel: LevelWarn}, `"log.level":~"(?i)^(warn|warning|error|err|fatal|critical|panic)$"`},
+		"error": {Filter{MinLevel: LevelError}, `"log.level":~"(?i)^(error|err|fatal|critical|panic)$"`},
+		"fields": {Filter{Fields: []FieldFilter{{"labels.a", "1"}, {"b c", ""}}},
+			`"labels.a":="1" "b c":=""`},
+		"all": {Filter{Terms: []string{"x"}, Host: "h", Container: "c", Stream: "stdout", MinLevel: LevelError,
+			Fields: []FieldFilter{{"f", "v"}}},
+			`*:i("x") "host":="h" "container":="c" "stream":="stdout" ` +
+				`"log.level":~"(?i)^(error|err|fatal|critical|panic)$" "f":="v"`},
+		// Nothing a user types ends its literal.
+		"hostile": {Filter{Terms: []string{`") | delete`}, Host: `h" or *`, Fields: []FieldFilter{{`a":*|`, "x\ny\\"}}},
+			`*:i("\") | delete") "host":="h\" or *" "a\":*|":="x\ny\\"`},
+	} {
+		t.Run(name, func(t *testing.T) {
+			c, got := answering(t, "/select/logsql/query", "")
+			tc.f.Start, tc.f.End, tc.f.Limit = from.In(time.FixedZone("CET", 3600)), to, 7
+			recs, err := c.Query(t.Context(), tc.f)
+			if err != nil || len(recs) != 0 {
+				t.Errorf("Query = %v, %v, want nothing", recs, err)
+			}
+			want := url.Values{"query": {tc.want}, "limit": {"7"}, "start": {"2026-12-24T10:00:00Z"},
+				"end": {"2026-12-24T11:00:00.000000001Z"}}
+			if !reflect.DeepEqual(*got, want) {
+				t.Errorf("arguments =\n%v, want\n%v", *got, want)
+			}
+		})
+	}
+}
+
+func TestQuote(t *testing.T) {
+	for in, want := range map[string]string{
+		`a"b`: `"a\"b"`, `a\`: `"a\\"`, "a\nb": `"a\nb"`, "a|b": `"a|b"`, "*": `"*"`, ")": `")"`, "ä": `"ä"`,
+		"\x00\xff": `"\x00\xff"`, "": `""`,
+	} {
+		got := quote(in)
+		if got != want {
+			t.Errorf("quote(%q) = %s, want %s", in, got, want)
+		}
+		if back, err := strconv.Unquote(got); err != nil || back != in {
+			t.Errorf("quote(%q) reads back as %q, %v", in, back, err)
+		}
+	}
+}
+
+func TestQuery_records(t *testing.T) {
+	c, _ := answering(t, "/select/logsql/query",
+		`{"_time":"2026-12-24T10:00:01Z","_msg":"old","_stream":"{host=\"h\"}","_stream_id":"1","host":"h"}`+"\n"+
+			`{"_time":"2026-12-24T10:00:02.123456789Z","_msg":"new, first","log.level":"info"}`+"\n"+
+			`{"_time":"2026-12-24T10:00:02.123456789Z","_msg":"new, second"}`+"\n"+
+			`{"_time":"2026-12-24T10:00:02.123456788Z","_msg":"1 ns older"}`+"\n")
+	newest := time.Date(2026, 12, 24, 10, 0, 2, 123456789, time.UTC)
+	want := []Record{
+		{Time: newest, Msg: "new, first", Fields: map[string]string{"log.level": "info"}},
+		{Time: newest, Msg: "new, second", Fields: map[string]string{}},
+		{Time: newest.Add(-1), Msg: "1 ns older", Fields: map[string]string{}},
+		{Time: time.Date(2026, 12, 24, 10, 0, 1, 0, time.UTC), Msg: "old", Fields: map[string]string{"host": "h"}},
+	}
+	for _, limit := range []int{10, 2} { // a server that sends more than asked for
+		got, err := c.Query(t.Context(), Filter{Start: from, End: to, Limit: limit})
+		if err != nil || !reflect.DeepEqual(got, want[:min(limit, len(want))]) {
+			t.Errorf("limit %d: %v, %v, want %v", limit, got, err, want)
+		}
+	}
+}
+
+func TestQuery_refusesFilter(t *testing.T) {
+	c := New("http://192.0.2.1") // never asked
+	if _, err := c.Query(t.Context(), Filter{}); err == nil {
+		t.Error("a query without a limit was sent")
+	}
+	for _, name := range []string{"", "_time", "_stream", "_stream_id", "*", "lab*"} {
+		if _, err := c.Query(t.Context(), Filter{Limit: 1, Fields: []FieldFilter{{name, "x"}}}); err == nil {
+			t.Errorf("a filter by %q was sent", name)
+		}
+	}
+	for _, name := range []string{"_msg", "labels.a", "a*b"} {
+		if !Filterable(name) {
+			t.Errorf("%q is not filterable", name)
+		}
+	}
+}
+
+// A bound outside the unix-nanosecond range makes the store answer nothing at all.
+func TestQuery_clampsRange(t *testing.T) {
+	c, got := answering(t, "/select/logsql/query", "")
+	if _, err := c.Query(t.Context(), Filter{End: time.Date(9999, 1, 1, 0, 0, 0, 0, time.UTC), Limit: 1}); err != nil {
+		t.Fatal(err)
+	}
+	if s, e := got.Get("start"), got.Get("end"); s != "1677-09-21T00:12:43.145224192Z" || e != "2262-04-11T23:47:16.854775807Z" {
+		t.Errorf("range = %s to %s", s, e)
+	}
+}
+
+func TestStreamValues(t *testing.T) {
+	c, got := answering(t, "/select/logsql/stream_field_values",
+		`{"values":[{"value":"web2","hits":9},{"value":"db","hits":3},{"value":"web1","hits":1}]}`)
+	values, err := c.StreamValues(t.Context(), "host", from, to)
+	if err != nil || !reflect.DeepEqual(values, []string{"db", "web1", "web2"}) {
+		t.Errorf("StreamValues = %v, %v", values, err)
+	}
+	want := url.Values{"query": {"*"}, "field": {"host"}, "limit": {"1000"}, "start": {"2026-12-24T10:00:00Z"},
+		"end": {"2026-12-24T11:00:00.000000001Z"}}
+	if !reflect.DeepEqual(*got, want) {
+		t.Errorf("arguments =\n%v, want\n%v", *got, want)
+	}
+}
+
+// reads are the client's reading calls, which fail alike.
+var reads = map[string]func(context.Context, *Client) error{
+	"Query": func(ctx context.Context, c *Client) error {
+		_, err := c.Query(ctx, Filter{Start: from, End: to, Limit: 1, Terms: []string{"s3cret"}})
+		return err
+	},
+	"StreamValues": func(ctx context.Context, c *Client) error {
+		_, err := c.StreamValues(ctx, "host", from, to)
+		return err
+	},
+}
+
+func TestRead_refused(t *testing.T) {
+	for name, read := range reads {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = io.WriteString(w, "cannot parse"+strings.Repeat("x", 2000))
+		}))
+		c := New(srv.URL)
+		err := read(t.Context(), c)
+		if err == nil || !strings.Contains(err.Error(), "status 400: cannot parsexxx") || len(err.Error()) > 600 {
+			t.Errorf("%s: err = %v, want the status and the body's start", name, err)
+		}
+		srv.Close()
+		if err := read(t.Context(), c); err == nil || strings.Contains(err.Error(), "s3cret") {
+			t.Errorf("%s from a stopped server: err = %v, want one without the query", name, err)
+		}
+		if err := read(t.Context(), New("http://bad host")); err == nil {
+			t.Errorf("%s from a malformed URL succeeded", name)
+		}
+	}
+}
+
+func TestRead_garbled(t *testing.T) {
+	for _, body := range []string{"oops", `{"_time":"2026-12-24T10:00:01Z","_msg":"cut o`, `{"_msg":"no time"}`} {
+		c, _ := answering(t, "/select/logsql/query", body)
+		if recs, err := c.Query(t.Context(), Filter{Start: from, End: to, Limit: 1}); err == nil {
+			t.Errorf("%s: %v, want an error", body, recs)
+		}
+	}
+	c, _ := answering(t, "/select/logsql/stream_field_values", "oops")
+	if v, err := c.StreamValues(t.Context(), "host", from, to); err == nil {
+		t.Errorf("StreamValues = %v, want an error", v)
+	}
+}
+
+func TestRead_cancel(t *testing.T) {
+	for name, read := range reads {
+		t.Run(name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			release := make(chan struct{})
+			srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {
+				cancel() // the request has arrived, the answer never does
+				<-release
+			}))
+			defer srv.Close()
+			defer close(release)
+			if err := read(ctx, New(srv.URL)); !errors.Is(err, context.Canceled) {
+				t.Errorf("err = %v, want context.Canceled", err)
+			}
+		})
+	}
+}
+
+func TestQuery_oversize(t *testing.T) {
+	line := `{"_time":"2026-12-24T10:00:01Z","_msg":"` + strings.Repeat("x", 4<<20) + `"}` + "\n"
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		for range maxResponse/len(line) + 1 {
+			if _, err := io.WriteString(w, line); err != nil {
+				return
+			}
+		}
+	}))
+	defer srv.Close()
+	_, err := New(srv.URL).Query(t.Context(), Filter{Start: from, End: to, Limit: 1})
+	if err == nil || !strings.Contains(err.Error(), "longer than") {
+		t.Errorf("err = %v, want the answer refused as too long", err)
+	}
+}
