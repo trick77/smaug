@@ -484,6 +484,10 @@ body {
   .lines.dated {
     --time-col: 148px;
   }
+  /* The previous search's list, while the next one runs. */
+  .lines .stale {
+    opacity: 0.5;
+  }
   .lhead,
   .line {
     display: grid;
