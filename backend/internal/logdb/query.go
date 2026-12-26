@@ -91,6 +91,9 @@ type Filter struct {
 	Host, Container, Stream string
 	// App matches the AppField or, since a raw line has none, the container's name; "" = any.
 	App string
+	// OwnApp matches what AppStats counts under this name: the AppField, the container's name only where a line has no
+	// AppField; "" = any.
+	OwnApp string
 	// MinLevel is the lowest rank wanted, LevelNone = any. A line without a known log.level has none and never matches.
 	MinLevel Level
 	Fields   []FieldFilter // see Filterable
@@ -274,6 +277,11 @@ func logsQL(f Filter) string {
 	}
 	if f.App != "" {
 		conds = append(conds, "("+quote(AppField)+":="+quote(f.App)+` or "container":=`+quote(f.App)+")")
+	}
+	if f.OwnApp != "" {
+		// AND binds tighter than or; :="" matches a line without the field.
+		conds = append(conds, "("+quote(AppField)+":="+quote(f.OwnApp)+" or "+
+			quote(AppField)+`:="" "container":=`+quote(f.OwnApp)+")")
 	}
 	if f.MinLevel > LevelNone {
 		var names []string

@@ -35,7 +35,7 @@ type fakeCounts struct {
 	apps, prevApps     []logdb.AppStat
 	msgs, prevMsgs     []logdb.MessageStat
 	cut, prevCut       bool
-	hasPrev            bool
+	oldest             time.Time // the store's oldest line, zero without any
 	filters            []logdb.Filter
 	reads              []statsRead
 	err, prevErr, hErr error
@@ -65,9 +65,15 @@ func (s *fakeCounts) deps(d *Deps) {
 	}
 	d.LogHasLines = func(_ context.Context, start, end time.Time) (bool, error) {
 		s.reads = append(s.reads, statsRead{start, end, 0, "any"})
-		return s.hasPrev, errors.Join(s.err, s.hErr)
+		return !s.oldest.IsZero() && !s.oldest.Before(start) && s.oldest.Before(end), errors.Join(s.err, s.hErr)
 	}
 }
+
+// The period before statsRange starts at prevStart; a store with a line at covered holds all of it.
+var (
+	prevStart = logStart.Add(-time.Hour)
+	covered   = prevStart.Add(-1)
+)
 
 // statsFixture is a hub over a fakeCounts whose previous period lies before logStart.
 func statsFixture(t *testing.T, change ...func(*Deps)) (*fixture, *fakeCounts) {
@@ -178,6 +184,7 @@ func TestStats_badParams(t *testing.T) {
 	long := strings.Repeat("x", maxExactBytes/2+1)
 	for path, queries := range map[string][]string{
 		statsPaths[0]: {"level=loud", "muted=x", "stream=stdin", "field=x", "field=_time%3Dx", "app=" + long, "host=" + long + long,
+			"ownapp=" + long, "ownapp=" + long[1:] + "&host=h", "ownapp=" + long[1:] + "&app=a", "ownapp=" + long[1:] + "&field=a%3D",
 			"q=" + strings.Repeat("x", maxSearchBytes+1)},
 		statsPaths[2]: {"limit=0", "limit=101", "limit=x", "app=" + long},
 	} {
@@ -219,10 +226,10 @@ func TestStats_unavailable(t *testing.T) {
 	down := errors.New("status 400: s3cret")
 	s.err = down
 	broken("every read", statsPaths...)
-	s.err, s.prevErr, s.hasPrev = nil, down, true
+	s.err, s.prevErr, s.oldest = nil, down, covered
 	broken("the previous period", statsPaths[1:]...)
 	s.prevErr, s.hErr = nil, down
-	broken("the look for lines", statsPaths[2])
+	broken("the look for lines", statsPaths[1:]...)
 }
 
 func TestStats_timeout(t *testing.T) {
@@ -272,6 +279,12 @@ func TestLogHistogram_filter(t *testing.T) {
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("filter = %+v, want %+v", got, want)
 	}
+	// Beside app, not instead of it, and up to the bound of the filters.
+	own := strings.Repeat("x", maxExactBytes/2-1)
+	fx.admin(t, statsPaths[0]+statsRange+"&app=a&ownapp="+own, &logHistogram{})
+	if f := s.filters[1]; f.App != "a" || f.OwnApp != own {
+		t.Errorf("app = %q, ownapp = %q", f.App, f.OwnApp)
+	}
 	for query, level := range map[string]logdb.Level{"": logdb.LevelWarn, "?level=all": logdb.LevelNone} {
 		s.filters = nil
 		if fx.admin(t, statsPaths[0]+query, &logHistogram{}); s.filters[0].MinLevel != level {
@@ -319,8 +332,12 @@ func TestAppStats_answer(t *testing.T) {
 	if rec := fx.adminGet(statsPaths[1] + statsRange); rec.Body.String() != applied+`"previous":false,"apps":[]}`+"\n" {
 		t.Errorf("no apps: %s", rec.Body)
 	}
-	if want := []statsRead{{logStart, logStart.Add(time.Hour), 2 * time.Minute, ""},
-		{logStart.Add(-time.Hour), logStart, time.Hour, ""}}; !reflect.DeepEqual(s.reads, want) {
+	s.oldest, s.reads = covered, nil
+	if rec := fx.adminGet(statsPaths[1] + statsRange); rec.Body.String() != applied+`"previous":true,"apps":[]}`+"\n" {
+		t.Errorf("no apps, the previous period covered: %s", rec.Body)
+	}
+	if want := []statsRead{{logStart, logStart.Add(time.Hour), 2 * time.Minute, ""}, {time.Time{}, prevStart, 0, "any"},
+		{prevStart, logStart, time.Hour, ""}}; !reflect.DeepEqual(s.reads, want) {
 		t.Errorf("reads = %v, want %v", s.reads, want)
 	}
 	flow := counted("flow", logdb.LevelCounts{1, 2, 3, 4, 5})
@@ -338,6 +355,22 @@ func TestAppStats_answer(t *testing.T) {
 		`"lastError":null,"buckets":[{"time":"2026-12-24T09:00:00Z","errors":0,"warns":0,"lines":7}]}]}` + "\n"
 	if rec := fx.adminGet(statsPaths[1] + statsRange); rec.Body.String() != want {
 		t.Errorf("answer =\n%swant\n%s", rec.Body, want)
+	}
+}
+
+// A previous period collected only in part would make every app look louder: no comparison.
+func TestAppStats_partlyCovered(t *testing.T) {
+	fx, s := statsFixture(t)
+	s.apps = []logdb.AppStat{counted("flow", logdb.LevelCounts{logdb.LevelError: 7})}
+	s.prevApps = []logdb.AppStat{counted("flow", logdb.LevelCounts{logdb.LevelError: 1})}
+	for oldest, want := range map[time.Time]bool{{}: false, prevStart.Add(time.Minute): false, prevStart: false,
+		covered: true, prevStart.Add(-30 * day): true} {
+		s.oldest = oldest
+		var got appStats
+		fx.admin(t, statsPaths[1]+statsRange, &got)
+		if got.Previous != want || got.Apps[0].PrevErrors != map[bool]int{true: 1}[want] {
+			t.Errorf("oldest line at %s: previous = %v, app = %+v, want %v", oldest, got.Previous, got.Apps[0], want)
+		}
 	}
 }
 
@@ -370,7 +403,7 @@ func TestMessageStats_answer(t *testing.T) {
 	if rec := fx.adminGet(statsPaths[2] + statsRange); rec.Body.String() != want {
 		t.Errorf("no messages: %s", rec.Body)
 	}
-	s.hasPrev, s.reads = true, nil
+	s.oldest, s.reads = covered, nil
 	s.msgs = []logdb.MessageStat{message("flow", "job <n> failed", logdb.LevelError, 2, 1),
 		message("flow", "slow", logdb.LevelWarn, 3, 2)}
 	s.prevMsgs = []logdb.MessageStat{message("flow", "slow", logdb.LevelError, 1, 0), // another level counts too
@@ -383,22 +416,28 @@ func TestMessageStats_answer(t *testing.T) {
 	if rec := fx.adminGet(statsPaths[2] + statsRange + "&app=flow"); rec.Body.String() != want {
 		t.Errorf("answer =\n%swant\n%s", rec.Body, want)
 	}
-	prev := logStart.Add(-time.Hour)
-	reads := []statsRead{{logStart, logStart.Add(time.Hour), 2 * time.Minute, "flow"}, {prev, logStart, 0, "any"},
-		{prev, logStart, time.Hour, "flow"}}
+	reads := []statsRead{{logStart, logStart.Add(time.Hour), 2 * time.Minute, "flow"},
+		{time.Time{}, prevStart, 0, "any"}, {prevStart, logStart, time.Hour, "flow"}}
 	if !reflect.DeepEqual(s.reads, reads) {
 		t.Errorf("reads = %v, want %v", s.reads, reads)
 	}
 }
 
-// Without a line in the previous period there is nothing to compare with: nothing is new, everything has a first time.
-func TestMessageStats_noPrevious(t *testing.T) {
+// Unless the store covers the previous period there is nothing to compare with, even if the period has lines: nothing
+// is new, everything has a first time.
+func TestMessageStats_partlyCovered(t *testing.T) {
 	fx, s := statsFixture(t)
 	s.msgs = []logdb.MessageStat{message("flow", "slow", logdb.LevelWarn, 3, 2)}
-	var got messageStats
-	fx.admin(t, statsPaths[2]+statsRange, &got)
-	if m := got.Messages[0]; got.Previous || m.New || m.FirstSeen == nil || *m.FirstSeen != logTime(logStart) {
-		t.Errorf("previous = %v, message = %+v", got.Previous, m)
+	s.prevMsgs = []logdb.MessageStat{message("flow", "other", logdb.LevelWarn, 1, 0)}
+	for oldest, want := range map[time.Time]bool{{}: false, prevStart.Add(time.Minute): false, prevStart: false,
+		covered: true, prevStart.Add(-30 * day): true} {
+		s.oldest = oldest
+		var got messageStats
+		fx.admin(t, statsPaths[2]+statsRange, &got)
+		if m := got.Messages[0]; got.Previous != want || m.New != want || m.FirstSeen == nil ||
+			*m.FirstSeen != logTime(logStart) {
+			t.Errorf("oldest line at %s: previous = %v, message = %+v, want %v", oldest, got.Previous, m, want)
+		}
 	}
 }
 
@@ -407,7 +446,10 @@ func TestMessageStats_truncated(t *testing.T) {
 		{false, false, true, false}, {true, false, true, true}, {false, true, true, true}, {true, false, false, true},
 	} {
 		fx, s := statsFixture(t)
-		s.cut, s.prevCut, s.hasPrev = tc.cut, tc.prevCut, tc.hasPrev
+		s.cut, s.prevCut = tc.cut, tc.prevCut
+		if tc.hasPrev {
+			s.oldest = covered
+		}
 		var got messageStats
 		if fx.admin(t, statsPaths[2]+statsRange, &got); got.Truncated != tc.want {
 			t.Errorf("%+v: truncated = %v", tc, got.Truncated)

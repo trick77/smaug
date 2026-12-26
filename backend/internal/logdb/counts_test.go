@@ -2,6 +2,9 @@ package logdb
 
 import (
 	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"reflect"
 	"strings"
@@ -126,7 +129,7 @@ func TestMessages(t *testing.T) {
 	if err != nil || truncated || !reflect.DeepEqual(msgs, want) {
 		t.Errorf("Messages = %+v, %v, %v, want %+v", msgs, truncated, err, want)
 	}
-	args := countArgs(`("service.name":="a\") or *" or "container":="a\") or *")`+
+	args := countArgs(`("service.name":="a\") or *" or "service.name":="" "container":="a\") or *")`+
 		` "log.level":~"(?i)^(warn|warning|error|err|fatal|critical|panic)$"`, nameApp+patternPipes,
 		`"service.name", "log.level", "_msg"`)
 	if !reflect.DeepEqual(*got, args) {
@@ -134,6 +137,35 @@ func TestMessages(t *testing.T) {
 	}
 	if n := strings.Count(patternPipes, " | replace_regexp ("); n != len(patternRules) {
 		t.Errorf("%d of the %d pattern rules run in the store", n, len(patternRules))
+	}
+}
+
+// The messages of a row of AppStats are that app's own, not those of an app in a container of its name.
+func TestMessages_ofOneApp(t *testing.T) {
+	own := map[string]string{ // what VictoriaLogs v1.56 finds with the query for each name
+		`("service.name":="flow" or "service.name":="" "container":="flow")`:         "flow",
+		`("service.name":="flow-hub" or "service.name":="" "container":="flow-hub")`: "flow-hub",
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		cond, _, _ := strings.Cut(r.FormValue("query"), ` "log.level":~`)
+		for query, app := range own {
+			if cond == query {
+				_, _ = io.WriteString(w, strings.ReplaceAll(messageAnswer, `"service.name":"flow"`,
+					`"service.name":"`+app+`"`))
+			}
+		}
+	}))
+	defer srv.Close()
+	for _, app := range own {
+		msgs, _, err := New(srv.URL).Messages(t.Context(), statsStart, statsEnd, app, time.Minute)
+		if err != nil || len(msgs) != 2 {
+			t.Errorf("%s: %+v, %v, want 2 messages", app, msgs, err)
+		}
+		for _, m := range msgs {
+			if m.App != app {
+				t.Errorf("%s: a message of %s: %+v", app, m.App, m)
+			}
+		}
 	}
 }
 

@@ -219,6 +219,29 @@ test.each([
   },
 );
 
+test.each([
+  { stepSeconds: 120, per: "2 min" },
+  { stepSeconds: 3600, per: "hour" },
+  { stepSeconds: 21600, per: "6 h" },
+])(
+  "steps of $stepSeconds s are headed Per $per",
+  async ({ stepSeconds, per }) => {
+    apps.mockResolvedValue(appStats([app("netra")], { stepSeconds }));
+    messages.mockResolvedValue(
+      messageStats([message("down")], { stepSeconds }),
+    );
+    open();
+    const row = await rowOf("netra");
+    await screen.findByText("down");
+    expect(
+      screen.getAllByText(/^Per /).map((heading) => heading.textContent),
+    ).toEqual([`Per ${per}`, `Per ${per}`]);
+    expect(
+      within(row).getByRole("img", { name: `Errors per ${per}` }),
+    ).toBeInTheDocument();
+  },
+);
+
 test("without an earlier period nothing is compared", async () => {
   apps.mockResolvedValue(
     appStats([app("netra", { errors: 50 })], { previous: false }),
@@ -271,18 +294,22 @@ test("the chevron opens an app's histogram and messages under its row", async ()
   const panel = within(details("netra"));
   expect(await panel.findByText("12 lines")).toBeInTheDocument();
   expect(await panel.findByText("netra is down")).toBeInTheDocument();
-  expect(histogram).toHaveBeenCalledExactlyOnceWith({
-    start: counted.start,
-    end: counted.end,
-    q: "",
-    app: "netra",
-    host: "",
-    container: "",
-    stream: "",
-    level: "",
-    fields: [],
-    muted: false,
-  });
+  // Its own lines, as its row counts them.
+  expect(histogram).toHaveBeenCalledExactlyOnceWith(
+    {
+      start: counted.start,
+      end: counted.end,
+      q: "",
+      app: "",
+      host: "",
+      container: "",
+      stream: "",
+      level: "",
+      fields: [],
+      muted: false,
+    },
+    "netra",
+  );
   expect(messages).toHaveBeenLastCalledWith("1h", { app: "netra", limit: 6 });
   expect(target(panel.getByRole("link", { name: "Open in Logs" }))).toEqual([
     "/",

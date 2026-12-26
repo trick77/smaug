@@ -89,18 +89,20 @@ Only ECS lines have a level. Those of a plain text log count as lines, never as 
 ### `GET /api/v1/logs/histogram`
 
 The lines of a search over time. Takes the parameters of `/logs` without `limit` and `before`; **`level` is `warn` by
-default** here too. Each of the at most 60 `buckets` has its `time` and the lines per level: `error`, `warn`, `info`,
+default** here too. One more, `ownapp`, takes an app as `/stats/apps` names it and finds the lines counted there: those
+with this `service.name`, and those without any from the container of this name. `app` also finds the lines another app
+logged in that container. Each of the at most 60 `buckets` has its `time` and the lines per level: `error`, `warn`, `info`,
 `debug`, and `none` for those without one.
 
 ### `GET /api/v1/stats/apps`
 
 Every app that logged in the range, most errors first, in at most 30 steps.
 
-- `previous`: the period of the same length right before `start` has lines, of any app. False: there is nothing to
-  compare with.
-- `apps`: `app` (as in `/logs`), `hosts`, `lines`, `errors`, `warns`, and
+- `previous`: the store covers the whole period of the same length right before `start`: it holds a line, of any app,
+  older than that period. False: there is nothing to compare with, even if a part of the period has lines.
+- `apps`: `app` (its `service.name`, for lines without one the container's name), `hosts`, `lines`, `errors`, `warns`, and
   - `raw`: none of its lines has a level, so `errors` and `warns` say nothing.
-  - `prevErrors`: its errors in the previous period.
+  - `prevErrors`: its errors in the previous period, 0 when `previous` is false.
   - `lastError`: the time of its newest error in the range, null without one.
   - `buckets`: `time`, `errors`, `warns`, `lines`.
 
@@ -111,7 +113,7 @@ are one: `<n>` stands for a number, `<ip>` for an IPv4 address, `<id>` for a UUI
 
 | Parameter | Meaning |
 | --- | --- |
-| `app` | as in `/logs`. Default: all |
+| `app` | an app as `/stats/apps` names it, like the histogram's `ownapp`: each message's `app` is this one. Default: all |
 | `limit` | messages, 1 to 100. **Default 10** |
 
 - `previous`: as in `/stats/apps`.
