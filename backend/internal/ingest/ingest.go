@@ -4,9 +4,10 @@ package ingest
 
 import (
 	"bytes"
-	"encoding/json"
+	"encoding/json/jsontext"
 	"errors"
 	"fmt"
+	"io"
 	"math"
 	"regexp"
 	"strings"
@@ -101,6 +102,10 @@ func checkContainer(c agentwire.ContainerLines) error {
 // Convert turns a checked batch of host's agent into records. cursors is how far each container (by id) is stored.
 func Convert(host string, b agentwire.Batch, cursors map[string]agentwire.StreamCursors) Result {
 	res := Result{Cursors: map[string]agentwire.StreamCursors{}}
+	if n := b.Lines(); n > 0 {
+		res.Records = make([]logdb.Record, 0, n)
+	}
+	p := newParser()
 	for _, c := range b.Containers {
 		cur, moved := res.Cursors[c.ID] // the same container earlier in this batch
 		if !moved {
@@ -116,7 +121,7 @@ func Convert(host string, b agentwire.Batch, cursors map[string]agentwire.Stream
 			if l.Text == "" {
 				continue
 			}
-			rec := parse(l)
+			rec := p.parse(l)
 			rec.Fields["host"] = host
 			rec.Fields["container"] = c.Name
 			rec.Fields["container_id"] = c.ID
@@ -138,7 +143,7 @@ func Convert(host string, b agentwire.Batch, cursors map[string]agentwire.Stream
 
 // candidate is what a finished record's pattern is made of. A line that names no app has its container's name.
 func candidate(rec logdb.Record) pattern.Candidate {
-	app := rec.Fields[logdb.AppField]
+	app := strings.Clone(rec.Fields[logdb.AppField]) // the registry keeps it for good, not the line it is a part of
 	if app == "" {
 		app = serviceOf(rec.Fields["container"])
 	}
@@ -153,9 +158,28 @@ var oneOffRE = regexp.MustCompile(`(?:-run-|_run_)[0-9a-f]{12}$`)
 // --rm` would make new patterns, and no mute would last.
 func serviceOf(container string) string { return oneOffRE.ReplaceAllString(container, "") }
 
+// parser reads the lines of one Convert call: what it allocates serves all of them. The strings it hands out are parts
+// of the line's text where the text holds them as they are, so a record keeps its line alive.
+type parser struct {
+	in     strings.Reader
+	dec    *jsontext.Decoder
+	names  map[string]string // each field name once: the lines of an app repeat them
+	buf    []byte            // for unescaping
+	fields int               // the last ECS line's number of fields, the next one's is likely the same
+
+	line flattener
+}
+
+// Options of the decoder: what encoding/json accepts, log lines are not all clean.
+var decoderOptions = []jsontext.Options{jsontext.AllowDuplicateNames(true), jsontext.AllowInvalidUTF8(true)}
+
+func newParser() *parser {
+	return &parser{dec: jsontext.NewDecoder(strings.NewReader(""), decoderOptions...), names: map[string]string{}}
+}
+
 // parse returns the line's record without the fields that name its origin.
-func parse(l agentwire.Line) logdb.Record {
-	if rec, ok := parseECS(l); ok {
+func (p *parser) parse(l agentwire.Line) logdb.Record {
+	if rec, ok := p.parseECS(l); ok {
 		rec.Fields["format"] = formatECS
 		return rec
 	}
@@ -166,15 +190,22 @@ func parse(l agentwire.Line) logdb.Record {
 
 // parseECS reads an ECS Logging line: a JSON object with a message and an RFC 3339 @timestamp. Not ok also when the
 // store would not keep the record as it is (see logdb's limits): raw, the line is at least there.
-func parseECS(l agentwire.Line) (logdb.Record, bool) {
-	text := []byte(l.Text)
-	if len(text) > agentwire.MaxLineBytes || !isObject(text) || !json.Valid(text) {
+func (p *parser) parseECS(l agentwire.Line) (logdb.Record, bool) {
+	if len(l.Text) > agentwire.MaxLineBytes || !isObject(l.Text) {
 		return logdb.Record{}, false
 	}
-	f := flattener{fields: map[string]string{}}
-	if !f.object("", text) || f.message == "" {
+	p.in.Reset(l.Text)
+	p.dec.Reset(&p.in, decoderOptions...)
+	p.line = flattener{text: l.Text, name: p.line.name[:0], fields: make(map[string]string, p.fields+hubFields)}
+	f := &p.line
+	if !p.object() || f.message == "" {
 		return logdb.Record{}, false
 	}
+	// Read to the end: one object and nothing behind it, else the line is no JSON as a whole.
+	if _, err := p.dec.ReadToken(); !errors.Is(err, io.EOF) {
+		return logdb.Record{}, false
+	}
+	p.fields = len(f.fields)
 	ts, err := time.Parse(time.RFC3339, f.timestamp) // accepts a fraction too
 	if err != nil {
 		return logdb.Record{}, false
@@ -185,85 +216,126 @@ func parseECS(l agentwire.Line) (logdb.Record, bool) {
 	return logdb.Record{Time: ts, Msg: f.message, Fields: f.fields}, true
 }
 
-// flattener collects an ECS line's fields. It walks the keys in the line's order, so of two values for one name
-// ("a.b" next to {"a":{"b":…}} too) the last one wins, always the same.
+// flattener holds what one ECS line gave so far.
 type flattener struct {
+	text      string
+	name      []byte // of the member being read, its parents' included
 	message   string
 	timestamp string
 	fields    map[string]string
 	size      int // bytes taken so far, overwritten values included
 }
 
-// object adds the members of raw, a valid JSON object. It reports false when the line is not ECS or exceeds a limit.
-func (f *flattener) object(prefix string, raw []byte) bool {
-	dec := json.NewDecoder(bytes.NewReader(raw))
-	if _, err := dec.Token(); err != nil { // the opening brace
+// object adds the members of the object that comes next, their names behind what line.name holds. It walks them in the
+// line's order, so of two values for one name ("a.b" next to {"a":{"b":…}} too) the last one wins, always the same.
+// It reports false when the line is no JSON, not ECS or exceeds a limit.
+func (p *parser) object() bool {
+	if _, err := p.dec.ReadToken(); err != nil { // the opening brace
 		return false
 	}
-	for dec.More() {
-		tok, err := dec.Token()
+	f := &p.line
+	prefix := len(f.name)
+	for p.dec.PeekKind() == jsontext.KindString {
+		key, err := p.dec.ReadValue()
 		if err != nil {
 			return false
 		}
-		key, _ := tok.(string)
-		var val json.RawMessage
-		if err := dec.Decode(&val); err != nil {
+		if inner := key[1 : len(key)-1]; verbatim(inner) {
+			f.name = append(f.name, inner...)
+		} else {
+			f.name = unquote(f.name, key)
+		}
+		if !p.member(prefix) {
 			return false
 		}
-		if !f.member(prefix, key, val) {
-			return false
-		}
+		f.name = f.name[:prefix]
 	}
-	return true
+	_, err := p.dec.ReadToken() // the closing brace, or what is wrong
+	return err == nil
 }
 
-func (f *flattener) member(prefix, key string, val json.RawMessage) bool {
-	if key == "" {
-		return true
+// member reads the value of the member line.name, whose own part begins at prefix.
+func (p *parser) member(prefix int) bool {
+	f := &p.line
+	if len(f.name) == prefix {
+		return p.dec.SkipValue() == nil
 	}
-	if prefix == "" {
-		switch key {
+	if prefix == 0 {
+		switch string(f.name) {
 		case "_time", "_msg", "_stream", "_stream_id":
-			return true
+			return p.dec.SkipValue() == nil
 		case "message":
-			return f.text(&f.message, val)
+			return p.text(&f.message)
 		case "@timestamp":
-			return f.text(&f.timestamp, val)
+			return p.text(&f.timestamp)
 		}
 	}
-	name := prefix + key
-	// Checked before descending: it also bounds the depth, and with it the rescanning of nested objects.
-	if len(name) > logdb.MaxFieldName {
+	// Checked before descending: it also bounds the depth.
+	if len(f.name) > logdb.MaxFieldName {
 		return false
 	}
-	value := string(val)
-	switch val[0] {
-	case 'n': // null
-		return true
-	case '{':
-		return f.object(name+".", val)
-	case '"':
-		if json.Unmarshal(val, &value) != nil {
-			return false
-		}
+	if p.dec.PeekKind() == jsontext.KindBeginObject {
+		f.name = append(f.name, '.')
+		return p.object()
+	}
+	value, kind, ok := p.value()
+	if !ok || kind == jsontext.KindNull {
+		return ok
+	}
+	name, known := p.names[string(f.name)]
+	if !known {
+		name = string(f.name)
+		p.names[name] = name
 	}
 	f.fields[name] = value
 	f.size += len(name) + len(value)
 	return f.size <= maxECSBytes && len(f.fields)+hubFields <= logdb.MaxFields
 }
 
-// text reads val into dst, false when it is not a string.
-func (f *flattener) text(dst *string, val json.RawMessage) bool {
-	if val[0] != '"' || json.Unmarshal(val, dst) != nil {
+// text reads the next value into dst, false when it is not a string.
+func (p *parser) text(dst *string) bool {
+	value, kind, ok := p.value()
+	if !ok || kind != jsontext.KindString {
 		return false
 	}
-	f.size += len(*dst)
-	return f.size <= maxECSBytes
+	*dst = value
+	p.line.size += len(value)
+	return p.line.size <= maxECSBytes
+}
+
+// value reads the next value: a string's content, anything else as the line writes it.
+func (p *parser) value() (string, jsontext.Kind, bool) {
+	val, err := p.dec.ReadValue()
+	if err != nil {
+		return "", jsontext.KindInvalid, false
+	}
+	end := int(p.dec.InputOffset())
+	written := p.line.text[end-len(val) : end]
+	kind := val.Kind()
+	if kind != jsontext.KindString {
+		return written, kind, true
+	}
+	if verbatim(val[1 : len(val)-1]) {
+		return written[1 : len(written)-1], kind, true
+	}
+	p.buf = unquote(p.buf[:0], val)
+	return string(p.buf), kind, true
+}
+
+// verbatim reports whether the content of a valid JSON string stands for itself.
+func verbatim(s []byte) bool {
+	return bytes.IndexByte(s, '\\') < 0 && utf8.Valid(s)
+}
+
+// unquote appends the content of val, a string the decoder has accepted.
+func unquote(dst []byte, val jsontext.Value) []byte {
+	dst, _ = jsontext.AppendUnquote(dst, val) // the error names invalid UTF-8 or a lone surrogate, replaced by U+FFFD
+	return dst
 }
 
 // isObject spares the plain text lines, most of a foreign container's, the JSON scanner.
-func isObject(text []byte) bool {
-	text = bytes.TrimLeft(text, " \t\r\n")
+func isObject(text string) bool {
+	text = strings.TrimLeft(text, " \t\r\n")
 	return len(text) > 0 && text[0] == '{'
 }
 

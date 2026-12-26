@@ -2,11 +2,14 @@ package logdb
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 )
@@ -31,10 +34,15 @@ func TestInsert(t *testing.T) {
 		if err != nil {
 			t.Errorf("read body: %v", err)
 		}
-		want = `{"_msg":"a <b> & \"c\"\nd","_time":"2026-12-24T10:00:00.123456789Z","host":"h","log.level":"info"}` + "\n" +
-			`{"_msg":"second","_time":"2026-12-24T10:00:00Z"}` + "\n"
-		if string(body) != want {
-			t.Errorf("body =\n%swant\n%s", body, want)
+		const head = `{"_time":"2026-12-24T10:00:00.123456789Z","_msg":"a <b> & \"c\"\nd",`
+		const second = `{"_time":"2026-12-24T10:00:00Z","_msg":"second"}` + "\n"
+		got := string(body)
+		if got != head+`"host":"h","log.level":"info"}`+"\n"+second && // the fields come in any order
+			got != head+`"log.level":"info","host":"h"}`+"\n"+second {
+			t.Errorf("body =\n%s", got)
+		}
+		if r.ContentLength != int64(len(body)) {
+			t.Errorf("Content-Length = %d, want %d", r.ContentLength, len(body))
 		}
 		w.WriteHeader(http.StatusNoContent)
 	}))
@@ -57,6 +65,117 @@ func TestInsert(t *testing.T) {
 	if calls != 1 {
 		t.Errorf("%d requests, want 1: none for no records", calls)
 	}
+}
+
+// encoded is s as a json.Encoder without HTML escaping writes it.
+func encoded(t *testing.T, s string) string {
+	t.Helper()
+	var b strings.Builder
+	enc := json.NewEncoder(&b)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(s); err != nil {
+		t.Fatal(err)
+	}
+	return strings.TrimSuffix(b.String(), "\n")
+}
+
+func quoteTexts() []string {
+	texts := []string{
+		"", "plain", "<a href='x'>&</a>", `"`, `\`, `\"`, "a\u2028b\u2029", "\u2027\u202a", "\ufffd", "\xff", "a\xffb\xfe", "é\xc3",
+		"\xe2\x80", "\xe2\x80\xa8", "\xed\xa0\x80", "\xf0\x9f\x98\x80", "\xf4\x90\x80\x80", "\xc0\x80", "\n\n", "a\nb", "\u0080\u009f",
+	}
+	for c := range 256 {
+		texts = append(texts, string([]byte{byte(c)}), string([]byte{'a', byte(c), 'b'}))
+	}
+	return texts
+}
+
+func TestAppendQuote(t *testing.T) {
+	for _, s := range quoteTexts() {
+		if got, want := string(appendQuote([]byte("x"), s)), "x"+encoded(t, s); got != want {
+			t.Errorf("%q = %s, want %s", s, got, want)
+		}
+	}
+}
+
+func FuzzQuote(f *testing.F) {
+	for _, s := range quoteTexts() {
+		f.Add(s)
+	}
+	f.Fuzz(func(t *testing.T, s string) {
+		if got, want := string(appendQuote(nil, s)), encoded(t, s); got != want {
+			t.Errorf("%q = %s, want %s", s, got, want)
+		}
+	})
+}
+
+// A reader the transport has not closed yet keeps the buffer from the next insert.
+func TestInsertBody_release(t *testing.T) {
+	b := newInsertBody()
+	b.buf = append(b.buf, "abc"...)
+	first, second := b.reader(), b.reader()
+	for i, r := range []io.ReadCloser{first, second} { // each reads all of it
+		if got, err := io.ReadAll(r); err != nil || string(got) != "abc" {
+			t.Errorf("reader %d: %q, %v", i, got, err)
+		}
+	}
+	b.release()
+	for range 2 { // the second Close counts for nothing
+		if err := first.Close(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if n := b.users.Load(); n != 1 {
+		t.Errorf("%d users, want 1: the open reader", n)
+	}
+	if err := second.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if n := b.users.Load(); n != 0 {
+		t.Errorf("%d users, want 0", n)
+	}
+}
+
+// Inserts at once and answers before the body is read: no request carries another one's bytes (and -race sees a
+// buffer used again too early).
+func TestInsert_concurrent(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Query().Get("_stream_fields") == "early" {
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		body, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Errorf("read body: %v", err)
+		}
+		lines := strings.SplitAfter(string(body), "\n")
+		if len(lines) != 1001 {
+			t.Errorf("%d lines, want 1000", len(lines)-1)
+		}
+		for _, l := range lines[:len(lines)-1] {
+			if l != lines[0] {
+				t.Errorf("a line of another insert: %.100s", l)
+				return
+			}
+		}
+	}))
+	defer srv.Close()
+	c := New(srv.URL)
+	var wg sync.WaitGroup
+	for i := range 8 {
+		wg.Go(func() {
+			recs := slices.Repeat([]Record{{Time: time.Unix(1, 0), Msg: strings.Repeat(string(rune('a'+i)), 500+i)}}, 1000)
+			for range 5 {
+				if err := c.Insert(t.Context(), []string{"early"}, recs); err == nil {
+					t.Error("a refused insert succeeded")
+				}
+				if err := c.Insert(t.Context(), []string{"host"}, recs); err != nil {
+					t.Errorf("Insert: %v", err)
+				}
+			}
+		})
+	}
+	wg.Wait()
 }
 
 func TestInsert_refused(t *testing.T) {
