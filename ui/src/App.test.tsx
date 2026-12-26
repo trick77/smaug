@@ -26,7 +26,7 @@ beforeEach(() => {
     .mockResolvedValue({ lines: [], next: null, truncated: false });
   vi.mocked(getLogFacets)
     .mockReset()
-    .mockResolvedValue({ hosts: [], containers: [] });
+    .mockResolvedValue({ apps: [], hosts: [], containers: [] });
   me.mockReset().mockResolvedValue({ name: "jan", authDisabled: false });
 });
 

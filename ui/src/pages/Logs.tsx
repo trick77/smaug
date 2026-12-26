@@ -43,6 +43,7 @@ type Filters = Omit<LogQuery, "start" | "end"> & { range: string };
 
 const noFilters: Omit<Filters, "range"> = {
   q: "",
+  app: "",
   host: "",
   container: "",
   level: "",
@@ -82,6 +83,7 @@ function parseFilters(params: URLSearchParams): Filters {
   return {
     q: get("q").trim(),
     range: ranges.find((r) => r.value === get("range"))?.value ?? defaultRange,
+    app: get("app"),
     host: get("host"),
     container: get("container"),
     level: levels.find((l) => l.value === get("level"))?.value ?? "",
@@ -143,11 +145,14 @@ function useSearch(filters: Filters) {
   const [failure, setFailure] = useState<Failure>();
   const [older, setOlder] = useState<Request>();
   const [facets, setFacets] = useState<LogFacets>({
+    apps: [],
     hosts: [],
     containers: [],
   });
   // The search whose answers still count; all others are dropped.
   const current = useRef(0);
+  // The range and reload the facets were last asked for.
+  const facetsOf = useRef("");
 
   useEffect(() => {
     const run = ++current.current;
@@ -164,11 +169,20 @@ function useSearch(filters: Filters) {
         if (live()) setFailure({ request, error: toError(err), older: false });
       },
     );
+    // Finding the apps scans the whole range, and no other filter changes the
+    // answer: ask only for another range or on reload.
+    const range = `${request.filters.range} ${request.tick}`;
+    if (facetsOf.current === range) return;
+    facetsOf.current = range;
     getLogFacets(query.start, query.end).then(
       (f) => {
-        if (live()) setFacets(f);
+        if (facetsOf.current === range)
+          setFacets((old) => ({ ...f, apps: f.apps ?? old.apps }));
       },
-      () => {}, // the selects keep their options
+      () => {
+        // The selects keep their options; the next search asks again.
+        if (facetsOf.current === range) facetsOf.current = "";
+      },
     );
   }, [request]);
 
@@ -306,6 +320,13 @@ function FilterBar({
           onChange={(range) => set({ range })}
         />
         <Select
+          label="App"
+          value={filters.app}
+          all="All apps"
+          options={named(facets.apps ?? [], filters.app)}
+          onChange={(app) => set({ app })}
+        />
+        <Select
           label="Host"
           value={filters.host}
           all="All hosts"
@@ -350,9 +371,10 @@ function Chips({
   filters: Filters;
   set: (change: Partial<Filters>) => void;
 }) {
-  const { q, host, container, level, stream, fields } = filters;
+  const { q, app, host, container, level, stream, fields } = filters;
   const all: { name: string; value: string; without: Partial<Filters> }[] = [
     { name: "contains", value: q, without: { q: "" } },
+    { name: "app", value: app, without: { app: "" } },
     { name: "host", value: host, without: { host: "" } },
     { name: "container", value: container, without: { container: "" } },
     {
