@@ -25,6 +25,7 @@ import (
 	"github.com/trick77/smaug/internal/enroll"
 	"github.com/trick77/smaug/internal/ingest"
 	"github.com/trick77/smaug/internal/logdb"
+	"github.com/trick77/smaug/internal/pattern"
 	"github.com/trick77/smaug/internal/store"
 )
 
@@ -392,13 +393,19 @@ func TestLogs_bodyDeadline(t *testing.T) {
 // readOnlyFixture is a fixture whose database refuses every cursor until writable is called.
 func readOnlyFixture(t *testing.T, change ...func(*Deps)) (fx *fixture, writable func()) {
 	t.Helper()
+	return refusingFixture(t, "log_cursor", change...)
+}
+
+// refusingFixture is a fixture whose database takes no new row in table until writable is called.
+func refusingFixture(t *testing.T, table string, change ...func(*Deps)) (fx *fixture, writable func()) {
+	t.Helper()
 	path := filepath.Join(t.TempDir(), "app.db")
 	st, err := store.Open(t.Context(), path)
 	if err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = st.Close() })
-	fx = newFixture(t, append(change, func(d *Deps) { d.Store = st })...)
+	fx = newFixture(t, append(change, func(d *Deps) { d.Store, d.Patterns = st, newRegistry(t, st, d.Now) })...)
 	fx.store = st
 	fx.addHost(t, "web1", hostToken)
 	exec := func(query string) {
@@ -412,7 +419,7 @@ func readOnlyFixture(t *testing.T, change ...func(*Deps)) (fx *fixture, writable
 			t.Fatal(err)
 		}
 	}
-	exec(`CREATE TRIGGER full BEFORE INSERT ON log_cursor BEGIN SELECT RAISE(ABORT, 'disk full'); END`)
+	exec(`CREATE TRIGGER full BEFORE INSERT ON ` + table + ` BEGIN SELECT RAISE(ABORT, 'disk full'); END`)
 	return fx, func() { t.Helper(); exec(`DROP TRIGGER full`) }
 }
 
@@ -475,6 +482,73 @@ func TestLogs_unsavedCursorsGoWithTheHost(t *testing.T) {
 	fx.wantCursors(t, "agt_web2", map[string]agentwire.StreamCursors{})
 	writable()
 	wantResult(t, fx.post("agt_web2", encode(t, batch())), agentwire.BatchResult{Stored: 3})
+}
+
+// A line goes to the log store with its pattern's id, and the pattern's row is there before it.
+func TestLogs_patterns(t *testing.T) {
+	var recs []logdb.Record
+	var fx *fixture
+	fx = newFixture(t, withInsert(func(ctx context.Context, _ []string, rs []logdb.Record) error {
+		for _, r := range rs {
+			ps, err := fx.store.Patterns(ctx, []string{r.Fields[logdb.PatternField]})
+			if err != nil || len(ps) != 1 || ps[0].Template != pattern.Mask(r.Msg) || !ps[0].FirstSeen.Equal(fx.now) {
+				t.Errorf("%q is inserted with the patterns %+v, %v", r.Msg, ps, err)
+			}
+		}
+		recs = append(recs, rs...)
+		return nil
+	}))
+	const own = `{"@timestamp":"2026-12-24T09:59:58Z","message":"took 5 ms","log.level":"warn","service.name":"api","pattern":"x"}`
+	wantResult(t, fx.post(hostToken, encode(t, batch(line(0, "stdout", "try 1"), line(1, "stdout", "try 2"),
+		line(2, "stdout", own)))), agentwire.BatchResult{Stored: 3})
+	raw := pattern.ID("flow", "", "try <*>", true)
+	var got []string
+	for _, r := range recs {
+		got = append(got, r.Fields[logdb.PatternField])
+	}
+	if want := []string{raw, raw, pattern.ID("api", "warn", "took <*>", false)}; !reflect.DeepEqual(got, want) {
+		t.Errorf("patterns = %v, want %v", got, want)
+	}
+
+	wantRetry(t, "no registry", newFixture(t, keep(&recs), func(d *Deps) { d.Patterns = nil }).
+		post(hostToken, encode(t, batch())))
+}
+
+func TestLogs_patternsNotSaved(t *testing.T) {
+	var recs []logdb.Record
+	fx, writable := refusingFixture(t, "pattern", keep(&recs))
+	for range 2 {
+		if rec := fx.post(hostToken, encode(t, batch())); rec.Code != http.StatusInternalServerError {
+			t.Errorf("patterns not saved = %d, want 500", rec.Code)
+		}
+	}
+	if len(recs) != 0 {
+		t.Errorf("inserted without patterns: %+v", recs)
+	}
+	fx.wantCursors(t, hostToken, map[string]agentwire.StreamCursors{})
+	writable()
+	wantResult(t, fx.post(hostToken, encode(t, batch())), agentwire.BatchResult{Stored: 3})
+	fx.wantCursors(t, hostToken, stored())
+}
+
+func TestLogs_patternOverflow(t *testing.T) {
+	var recs []logdb.Record
+	fx := newFixture(t, keep(&recs), func(d *Deps) {
+		full := make([]store.Pattern, pattern.MaxPerApp)
+		for i := range full {
+			full[i] = store.Pattern{ID: fmt.Sprintf("%016x", i), App: "flow", Template: fmt.Sprint(i), FirstSeen: lineTS}
+		}
+		if err := d.Store.AddPatterns(t.Context(), full); err != nil {
+			t.Fatal(err)
+		}
+		d.Patterns = newRegistry(t, d.Store, d.Now)
+	})
+	wantResult(t, fx.post(hostToken, encode(t, batch())), agentwire.BatchResult{Stored: 3})
+	for _, r := range recs {
+		if r.Fields[logdb.PatternField] != pattern.Overflow("flow") {
+			t.Errorf("%q has pattern %s, want the overflow one", r.Msg, r.Fields[logdb.PatternField])
+		}
+	}
 }
 
 func TestLogs_storeFaultIs500(t *testing.T) {

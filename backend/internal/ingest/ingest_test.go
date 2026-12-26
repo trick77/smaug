@@ -11,6 +11,7 @@ import (
 
 	"github.com/trick77/smaug/internal/agentwire"
 	"github.com/trick77/smaug/internal/logdb"
+	"github.com/trick77/smaug/internal/pattern"
 )
 
 var t0 = time.Date(2026, 12, 24, 10, 0, 1, 5, time.UTC)
@@ -159,6 +160,34 @@ func TestConvert_format(t *testing.T) {
 				t.Errorf("got  %q %v\nwant %q %v", got.Msg, got.Fields, want.Msg, want.Fields)
 			}
 		})
+	}
+}
+
+func TestConvert_patterns(t *testing.T) {
+	tooMany := ecs(`,"service.name":"flow","log.level":"error","` + strings.Repeat("k", logdb.MaxFieldName+1) + `":1`)
+	lines := []struct {
+		text string
+		want pattern.Candidate
+	}{
+		{`{"@timestamp":"2026-12-24T10:00:00Z","message":"took 12 ms","log.level":"WARNING","service.name":"flow"}`,
+			pattern.Candidate{App: "flow", Level: "warn", Template: "took <*>"}},
+		{ecs(`,"service.name":"","log.level":"loud","pattern":"x"`), pattern.Candidate{App: "name-c", Template: "m"}},
+		{"", pattern.Candidate{}}, // not stored
+		{"ERROR after 3 tries", pattern.Candidate{App: "name-c", Template: "ERROR after <*> tries", Raw: true}},
+		// The store would garble it: raw, so neither its app nor its level counts.
+		{tooMany, pattern.Candidate{App: "name-c", Template: pattern.Mask(tooMany), Raw: true}},
+	}
+	var in []agentwire.Line
+	var want []pattern.Candidate
+	for i, l := range lines {
+		in = append(in, line(t0, i, l.text))
+		if l.text != "" {
+			want = append(want, l.want)
+		}
+	}
+	res := Convert("h", batch(container("c", in...)), nil)
+	if len(res.Patterns) != len(res.Records) || !reflect.DeepEqual(res.Patterns, want) {
+		t.Errorf("%d records with patterns\n%+v, want\n%+v", len(res.Records), res.Patterns, want)
 	}
 }
 

@@ -17,6 +17,7 @@ import (
 
 	"github.com/trick77/smaug/internal/agentwire"
 	"github.com/trick77/smaug/internal/logdb"
+	"github.com/trick77/smaug/internal/pattern"
 	"github.com/trick77/smaug/internal/store"
 	"github.com/trick77/smaug/web"
 )
@@ -36,6 +37,13 @@ type Deps struct {
 	QueryLogs       func(ctx context.Context, f logdb.Filter) ([]logdb.Record, error)
 	LogStreamValues func(ctx context.Context, field string, start, end time.Time) ([]string, error)
 	LogFieldValues  func(ctx context.Context, field string, start, end time.Time) ([]string, error)
+	// Patterns gives each ingested line its pattern. Without it the agents' logs route answers 503, like without a log
+	// store.
+	Patterns *pattern.Registry
+	// PatternCounts and PatternHits count the log store's lines per pattern. Without them the patterns route answers
+	// 503.
+	PatternCounts func(ctx context.Context, f logdb.Filter) ([]logdb.PatternCount, error)
+	PatternHits   func(ctx context.Context, f logdb.Filter, ids []string, step time.Duration) ([]logdb.PatternBucket, error)
 	// LogQueryTimeout bounds each read of the log store; 0 is 30 s.
 	LogQueryTimeout time.Duration
 	// Now is the clock; nil is time.Now.
@@ -85,12 +93,15 @@ func New(d Deps) http.Handler {
 		mux.HandleFunc("GET /api/v1/hosts", a.hosts)
 		mux.HandleFunc("GET /api/v1/logs", a.getLogs)
 		mux.HandleFunc("GET /api/v1/logs/facets", a.getLogFacets)
+		mux.HandleFunc("GET /api/v1/patterns", a.getPatterns)
 	}
 	tokenMux.HandleFunc("/", a.forbiddenToAPIToken)
 	apiMux.HandleFunc("GET /api/v1/me", a.me)
 	apiMux.HandleFunc("GET /api/v1/tokens", a.getAPITokens)
 	apiMux.HandleFunc("POST /api/v1/tokens", a.postAPIToken)
 	apiMux.HandleFunc("DELETE /api/v1/tokens/{id}", a.deleteAPIToken)
+	apiMux.HandleFunc("PUT /api/v1/patterns/{id}/mute", a.mutePattern(true))
+	apiMux.HandleFunc("DELETE /api/v1/patterns/{id}/mute", a.mutePattern(false))
 
 	mux := http.NewServeMux()
 	// Liveness stays green without the log store: restarting the hub does not bring it back.

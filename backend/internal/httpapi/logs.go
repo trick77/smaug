@@ -54,6 +54,8 @@ type logLine struct {
 // logPage is GET /api/v1/logs' answer, newest line first.
 type logPage struct {
 	Lines []logLine `json:"lines"`
+	// Patterns is the templates of the pattern ids in Lines and in the request's field filters, unknown ids left out.
+	Patterns map[string]string `json:"patterns"`
 	// Next is the "before" of the next page, nil on the last one.
 	Next *string `json:"next"`
 	// Truncated says that lines are missing: more than maxSameTime share the page's oldest timestamp.
@@ -84,16 +86,33 @@ func (a *api) getLogs(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	switch r.URL.Query().Get("muted") { // logFilter has refused a malformed query
+	case "":
+	case "hide":
+		muted, err := a.d.Store.MutedPatterns(r.Context())
+		if err != nil {
+			failed(w, r, err)
+			return
+		}
+		for _, p := range muted {
+			f.NotPatterns = append(f.NotPatterns, p.ID)
+		}
+	default:
+		httpx.WriteError(w, http.StatusBadRequest, "muted must be hide")
+		return
+	}
 	recs, more, truncated, err := a.logPage(r.Context(), f)
 	if err != nil {
 		a.logStoreDown(w, r, err)
 		return
 	}
-	page := logPage{Lines: make([]logLine, 0, len(recs)), Truncated: truncated, Start: logTime(f.Start),
-		End: logTime(end), Level: levelAll, Limit: f.Limit}
-	if f.MinLevel > logdb.LevelNone {
-		page.Level = f.MinLevel.String()
+	templates, err := a.templates(r.Context(), f, recs)
+	if err != nil {
+		failed(w, r, err)
+		return
 	}
+	page := logPage{Lines: make([]logLine, 0, len(recs)), Patterns: templates, Truncated: truncated,
+		Start: logTime(f.Start), End: logTime(end), Level: levelName(f.MinLevel), Limit: f.Limit}
 	for _, rec := range recs {
 		page.Lines = append(page.Lines, logLine{Time: logTime(rec.Time), Msg: rec.Msg,
 			Level: logdb.LevelOf(rec.Fields["log.level"]).String(), Fields: rec.Fields})
@@ -102,6 +121,30 @@ func (a *api) getLogs(w http.ResponseWriter, r *http.Request) {
 		page.Next = &page.Lines[len(page.Lines)-1].Time
 	}
 	httpx.WriteJSON(w, http.StatusOK, page)
+}
+
+// templates is the template of each pattern id in recs and in f's field filters, never nil.
+func (a *api) templates(ctx context.Context, f logdb.Filter, recs []logdb.Record) (map[string]string, error) {
+	out := map[string]string{}
+	var ids []string
+	for _, ff := range f.Fields {
+		if ff.Name == logdb.PatternField {
+			ids = append(ids, ff.Value)
+		}
+	}
+	for _, rec := range recs {
+		if id := rec.Fields[logdb.PatternField]; id != "" {
+			ids = append(ids, id)
+		}
+	}
+	ps, err := a.d.Store.Patterns(ctx, ids)
+	if err != nil {
+		return nil, err
+	}
+	for _, p := range ps {
+		out[p.ID] = p.Template
+	}
+	return out, nil
 }
 
 // logPage reads f's newest lines. more reports that older ones may follow, before the last one's time. For that a page
@@ -146,7 +189,7 @@ func (a *api) getLogFacets(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, http.StatusBadRequest, "malformed query string")
 		return
 	}
-	start, end, err := logRange(q, a.d.Now())
+	start, end, err := logRange(q, a.d.Now(), endAhead)
 	if err != nil {
 		httpx.WriteError(w, http.StatusBadRequest, err.Error())
 		return
@@ -193,7 +236,7 @@ func logFilter(r *http.Request, now time.Time) (f logdb.Filter, end time.Time, e
 		return f, end, errors.New("malformed query string")
 	}
 	f = logdb.Filter{App: q.Get("app"), Host: q.Get("host"), Container: q.Get("container"), Stream: q.Get("stream")}
-	if f.Start, end, err = logRange(q, now); err != nil {
+	if f.Start, end, err = logRange(q, now, endAhead); err != nil {
 		return f, end, err
 	}
 	f.End = end
@@ -236,6 +279,14 @@ func logFilter(r *http.Request, now time.Time) (f logdb.Filter, end time.Time, e
 			maxExactBytes)
 	}
 	return f, end, nil
+}
+
+// levelName is how an answer names the lowest level applied, levelParam's reverse.
+func levelName(l logdb.Level) string {
+	if l == logdb.LevelNone {
+		return levelAll
+	}
+	return l.String()
 }
 
 // levelParam is the lowest level asked for: warn when none is named, LevelNone (any line) for "all".
@@ -284,10 +335,10 @@ func fieldFilters(params []string) ([]logdb.FieldFilter, error) {
 }
 
 // logRange reads the range: since, or start and end. Without a start it begins defaultSince before the end asked for,
-// else before now; without an end it goes on to endAhead after now.
-func logRange(q url.Values, now time.Time) (start, end time.Time, err error) {
+// else before now; without an end it goes on to ahead after now.
+func logRange(q url.Values, now time.Time, ahead time.Duration) (start, end time.Time, err error) {
 	hasStart, hasEnd := q.Get("start") != "", q.Get("end") != ""
-	start, end = now.Add(-defaultSince), now.Add(endAhead)
+	start, end = now.Add(-defaultSince), now.Add(ahead)
 	if s := q.Get("since"); s != "" {
 		if hasStart || hasEnd {
 			return start, end, errors.New("since excludes start and end")

@@ -14,6 +14,7 @@ import (
 
 	"github.com/trick77/smaug/internal/agentwire"
 	"github.com/trick77/smaug/internal/logdb"
+	"github.com/trick77/smaug/internal/pattern"
 )
 
 // StreamFields identify a log stream in the store. Not container_id: it changes with every re-create.
@@ -28,8 +29,8 @@ const (
 const (
 	// maxSkew is how far an app's @timestamp may be from the runtime's before it is taken for wrong.
 	maxSkew = 24 * time.Hour
-	// hubFields is how many fields Convert sets itself.
-	hubFields = 6
+	// hubFields is how many fields the hub sets itself: six in Convert, logdb.PatternField by the caller.
+	hubFields = 7
 	// maxECSBytes limits an ECS line's message, names and values together. Flattening repeats the parents' names, so
 	// a small line can grow a lot; escaped (6 bytes for 1 at worst) it must stay under logdb.MaxRecordBytes, with room
 	// for the hub's fields and the punctuation.
@@ -45,6 +46,7 @@ var (
 // Result is what became of a batch.
 type Result struct {
 	Records   []logdb.Record
+	Patterns  []pattern.Candidate                // Patterns[i] is Records[i]'s; its id is the caller's to get and set
 	Cursors   map[string]agentwire.StreamCursors // by container id: only where a cursor moved, both streams' values
 	Stored    int                                // == len(Records)
 	Duplicate int                                // lines not above their stream's cursor
@@ -123,6 +125,7 @@ func Convert(host string, b agentwire.Batch, cursors map[string]agentwire.Stream
 				rec.Fields["stream"] = agentwire.StreamStderr
 			}
 			res.Records = append(res.Records, rec)
+			res.Patterns = append(res.Patterns, candidate(rec))
 		}
 		if moved {
 			res.Cursors[c.ID] = cur
@@ -130,6 +133,16 @@ func Convert(host string, b agentwire.Batch, cursors map[string]agentwire.Stream
 	}
 	res.Stored = len(res.Records)
 	return res
+}
+
+// candidate is what a finished record's pattern is made of. A line that names no app has its container's name.
+func candidate(rec logdb.Record) pattern.Candidate {
+	app := rec.Fields[logdb.AppField]
+	if app == "" {
+		app = rec.Fields["container"]
+	}
+	return pattern.Candidate{App: app, Level: logdb.LevelOf(rec.Fields["log.level"]).String(),
+		Template: pattern.Mask(rec.Msg), Raw: rec.Fields["format"] == formatRaw}
 }
 
 // parse returns the line's record without the fields that name its origin.

@@ -12,6 +12,7 @@ Collects the app logs of self-hosted services (netra, ipverse-core, trakk, flow,
 ## State
 
 - Agents follow every container live and ship lines in batches, the hub stores them in VictoriaLogs. The Logs page searches a time range by app, host, container, level, stream, exact fields and whole words; no live tail, refresh by hand.
+- Each line gets a pattern at ingest; the "Patterns" page lists them (new, count, mute).
 - Read API for scripts and agents: `docs/api.md`, opened by API tokens (`api_…`, made on the "API tokens" page).
 - Common log format: ECS Logging as `kit/logging`'s `ECS` writes it (kit's `ecs.go` holds the field names), app fields under `labels`; other containers' lines stay raw.
 - ipverse-core runs as `docker compose run --rm`: such a container's logs are gone when it ends, so the agent must follow containers live, never collect afterwards; hence also one read on `die`. Under ~20 ms of life it is lost: Docker answers 409 while removing it.
@@ -46,5 +47,12 @@ Collects the app logs of self-hosted services (netra, ipverse-core, trakk, flow,
 - `/api/agent/` authenticates by host token: keep it outside the sign-in gate.
 - Secrets are masked in the agent, not the hub (owner: "der smaug-agent sollte schon gar keine secrets liefern"): lines stored before that, or by an older agent, still hold theirs. In a JSON line string by string: over the whole line a URL password runs past a quote to the next @ and merges two fields.
 - API without `level` = `warn`, without `limit` = 100 (owner's choice): lines without a level are left out, so the answer names what was applied and the UI sends `level=all`.
+- Pattern = masked variables + hash, owner's choice over Drain: stateless, stable ids. Price: a variable that is a word splits patterns, raw JSON lines of non-ECS apps collapse into few.
+- A changed masking rule changes the ids: mutes on old ones are lost. Lines stored before patterns existed have none.
+- Mute only hides, lines stay stored and searchable (owner).
+- 2000 patterns per app, the rest share one catch-all (memory, list length). 300 muted: all their ids go into one query, the store refuses above 16 KiB (~860 ids measured).
+- Pattern row before its line. Prune spares what was assigned in the last hour: such a line may not be visible in the store yet.
+- `new` = hub's clock at first arrival, not the line's timestamp.
+- Patterns without a level show at every level filter, unlike lines in the search: foreign containers' errors must not go under (owner).
 - `BACKEND_AUTH_DISABLED` is refused with a public URL: one leftover env line would otherwise put every log on the internet.
 - Sign-in: `BACKEND_ADMIN_TOKEN` is the fallback login, the `/api/v1` Bearer and the session-cookie key (rotation signs everyone out; API tokens outlive it, revoke them apart). OIDC issuer kept byte for byte (go-oidc compares exactly, Authentik's ends in `/`). An IdP down at start must not stop Smaug: token-only until discovery succeeds in the background.

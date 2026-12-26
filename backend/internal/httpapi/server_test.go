@@ -22,6 +22,7 @@ import (
 	"github.com/trick77/smaug/internal/agentwire"
 	"github.com/trick77/smaug/internal/enroll"
 	"github.com/trick77/smaug/internal/logdb"
+	"github.com/trick77/smaug/internal/pattern"
 	"github.com/trick77/smaug/internal/store"
 )
 
@@ -54,11 +55,21 @@ func newFixture(t *testing.T, change ...func(*Deps)) *fixture {
 		Dist:      fstest.MapFS{"index.html": {Data: []byte("<!doctype html><title>Smaug</title>")}},
 		PingLogDB: func(context.Context) error { return fx.logDB },
 		Now:       func() time.Time { return fx.now }}
+	d.Patterns = newRegistry(t, st, d.Now)
 	for _, c := range change {
 		c(&d)
 	}
 	fx.h = New(d)
 	return fx
+}
+
+func newRegistry(t *testing.T, st *store.Store, now func() time.Time) *pattern.Registry {
+	t.Helper()
+	reg, err := pattern.NewRegistry(t.Context(), st, now)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return reg
 }
 
 // do sends a request as a caller on this host would (kit's probes answer only loopback peers). headers are name,

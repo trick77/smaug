@@ -29,6 +29,7 @@ Newest line first. Filters combine.
 | `host`, `container`, `stream` | exact; `stream` is `stdout` or `stderr` |
 | `q` | whole words in the message or any field, in any case; all of them must occur |
 | `field` | `name=value`, exact, repeatable: `field=labels.id=7`. Escape it: `curl -G --data-urlencode` |
+| `muted` | `hide` leaves out the lines of muted patterns |
 | `before` | the next page: the previous answer's `next` |
 
 A line without a level (a plain text log: Postgres, Traefik) shows only with `level=all`.
@@ -36,6 +37,8 @@ A line without a level (a plain text log: Postgres, Traefik) shows only with `le
 The answer:
 
 - `lines`: `time`, `msg`, `level` (`""` without one), `fields` (`service.name`, `host`, `container`, `labels.*`, …).
+- `patterns`: the template of each pattern id in the lines' field `pattern`, `{"<id>": "<template>"}`. All lines of one
+  pattern: `field=pattern=<id>`.
 - `next`: null on the last page. Else ask again with it as `before` and the answer's `start` and `end`: with `since` or
   no range, the range would have moved on.
 - `start`, `end`, `level`, `limit`: what was applied, defaults filled in.
@@ -47,6 +50,29 @@ A page never ends inside a timestamp, so it can be longer than `limit`.
 
 What to filter by: `apps`, `hosts` and `containers` that logged in the range; `apps` is null when a long range takes too
 long to scan. Takes `since`, `start` and `end` as above.
+
+## `GET /api/v1/patterns`
+
+Lines of the same kind counted as one: a pattern is an app, a level and a message with its variables masked as `<*>`.
+New ones first, then the most frequent.
+
+| Parameter | Meaning |
+| --- | --- |
+| `app`, `level` | as above. A pattern without a level shows at every `level`, unlike a line in `/logs` |
+| `since`, `start`, `end` | as above, but the range ends now, not a day ahead |
+| `show` | `all`; `new`: first seen in the range and not muted; `muted`: every muted one, whatever its level, also without lines in the range. **Default `all`** |
+
+The answer:
+
+- `patterns`, at most 300:
+  - `id`, `app`, `level` (`""` without one), `template`, `raw` (not in the common log format), `muted`.
+  - `count`: its lines in the range. `hits`: the same in 24 steps, oldest first.
+  - `firstSeen`: when its first line reached the hub; `new`: that was in the range.
+  - `lastSeen`: the time of its newest line in the range, null without one.
+- `truncated`: more than 300 matched.
+- `start`, `end`, `level`: what was applied. `step`: how long one of `hits` is, `1h0m0s`.
+
+Muting is done on the "Patterns" page, not with an API token.
 
 ## `GET /api/v1/hosts`, `GET /api/v1/version`
 

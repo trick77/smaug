@@ -15,6 +15,7 @@ import (
 
 	"github.com/trick77/smaug/internal/agentwire"
 	"github.com/trick77/smaug/internal/ingest"
+	"github.com/trick77/smaug/internal/logdb"
 	"github.com/trick77/smaug/internal/store"
 )
 
@@ -121,7 +122,7 @@ func (a *api) postLogs(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if a.d.InsertLogs == nil {
+	if a.d.InsertLogs == nil || a.d.Patterns == nil {
 		retryLater(w, "no log store")
 		return
 	}
@@ -141,8 +142,18 @@ func (a *api) postLogs(w http.ResponseWriter, r *http.Request) {
 	}
 	// The enrolled name, never one the agent reports.
 	res := ingest.Convert(h.Name, batch, cursors)
+	// Patterns first: a crash in between leaves at most a pattern without lines, pruned later, never a line whose
+	// pattern id is unknown.
 	// Insert, then move the cursors: a crash in between stores one batch twice, the other order would lose it.
 	if len(res.Records) > 0 {
+		ids, err := a.d.Patterns.Assign(r.Context(), res.Patterns)
+		if err != nil {
+			failed(w, r, err) // the agent keeps the batch and sends it again
+			return
+		}
+		for i, id := range ids {
+			res.Records[i].Fields[logdb.PatternField] = id
+		}
 		if err := a.insert(r.Context(), res); err != nil {
 			a.d.Log.WarnContext(r.Context(), "log batch not stored", "host", h.Name, "records", len(res.Records),
 				logging.Err(err))
