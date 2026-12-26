@@ -105,9 +105,9 @@ test("lists lines newest first, a raw one without a level", async () => {
   expect(screen.getByRole("heading", { name: "Logs" })).toHaveClass("sr-only");
   expect(screen.queryByRole("group", { name: "Active filters" })).toBeNull();
 
-  // The default: the last hour, nothing filtered.
+  // The default: the last hour (and a day ahead), nothing filtered.
   const { start, end, ...rest } = lastQuery();
-  expect(Date.parse(end) - Date.parse(start)).toBe(3_600_000);
+  expect(Date.parse(end) - Date.parse(start)).toBe(25 * 3_600_000);
   expect(rest).toEqual({
     q: "",
     host: "",
@@ -117,6 +117,108 @@ test("lists lines newest first, a raw one without a level", async () => {
     fields: [],
   });
   expect(facets).toHaveBeenCalledWith(start, end);
+});
+
+test("the range ends a day ahead, for a browser clock behind the hosts'", async () => {
+  vi.useFakeTimers({
+    toFake: ["Date"],
+    now: Date.parse("2026-12-26T12:00:00Z"),
+  });
+  try {
+    logs.mockResolvedValueOnce(page([line("one")], { next: "n1" }));
+    open("/?range=15m");
+    const older = await screen.findByRole("button", { name: "Load older" });
+    const query = {
+      start: "2026-12-26T11:45:00.000Z",
+      end: "2026-12-27T12:00:00.000Z",
+    };
+    expect(lastQuery()).toMatchObject(query);
+    // Later pages read the same range.
+    vi.setSystemTime(Date.parse("2026-12-26T12:05:00Z"));
+    fireEvent.click(older);
+    expect(logs).toHaveBeenCalledTimes(2);
+    expect(lastQuery()).toMatchObject(query);
+    await waitFor(() => expect(button("Refresh")).toBeEnabled());
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test("no + on a value too long to filter by, and none from the URL", async () => {
+  logs.mockResolvedValue(
+    page([
+      line("one", {
+        fields: {
+          long: "x".repeat(2048),
+          // 1024 bytes with the name, and two more.
+          fits: "é".repeat(510),
+          over: "é".repeat(511),
+        },
+      }),
+    ]),
+  );
+  open(`/?field=long%3D${"x".repeat(2048)}&field=short%3Dx`);
+  await screen.findByText("1 line");
+  expect(lastQuery().fields).toEqual(["short=x"]);
+  fireEvent.click(rows()[0]);
+  expect(button("Filter by fits")).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Filter by over" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Filter by long" })).toBeNull();
+});
+
+test("no + on a name with =, which the hub would split there", async () => {
+  logs.mockResolvedValue(
+    page([line("one", { fields: { "labels.a=b": "x", "labels.a": "x" } })]),
+  );
+  open();
+  await screen.findByText("1 line");
+  fireEvent.click(rows()[0]);
+  expect(screen.getByText("labels.a=b")).toBeInTheDocument();
+  expect(button("Filter by labels.a")).toBeInTheDocument();
+  expect(
+    screen.queryByRole("button", { name: "Filter by labels.a=b" }),
+  ).toBeNull();
+});
+
+test("a running search does not pass off the previous answer as its own", async () => {
+  const second = deferred<LogPage>();
+  const third = deferred<LogPage>();
+  const older = deferred<LogPage>();
+  logs
+    .mockResolvedValueOnce(page([]))
+    .mockReturnValueOnce(second.promise)
+    .mockReturnValueOnce(third.promise)
+    .mockReturnValueOnce(older.promise);
+  open();
+  await screen.findByText("No lines match");
+
+  choose("Level", "warn");
+  expect(screen.queryByText("No lines match")).toBeNull();
+  expect(screen.getByText("Loading…")).toBeInTheDocument();
+  await act(async () => second.resolve(page([line("one")])));
+  expect(screen.getByText("1 line")).toBeInTheDocument();
+  expect(screen.queryByText("Loading…")).toBeNull();
+  expect(screen.getByRole("list")).toHaveAttribute("aria-busy", "false");
+
+  choose("Level", "error");
+  expect(screen.getByText("one")).toBeInTheDocument();
+  expect(screen.getByRole("list")).toHaveAttribute("aria-busy", "true");
+  expect(screen.getByRole("list")).toHaveClass("stale");
+  expect(screen.getByRole("status")).toHaveTextContent(/^Loading…$/);
+  expect(screen.queryByText("1 line")).toBeNull();
+  await act(async () =>
+    third.resolve(page([line("two"), line("three")], { next: "n1" })),
+  );
+  expect(screen.getByText("2 lines")).toBeInTheDocument();
+  expect(screen.getByRole("list")).toHaveAttribute("aria-busy", "false");
+
+  // Older lines belong to the list that is there.
+  fireEvent.click(button("Load older"));
+  expect(button("Load older")).toBeDisabled();
+  expect(screen.getByRole("list")).toHaveAttribute("aria-busy", "false");
+  expect(screen.getByText("2 lines")).toBeInTheDocument();
+  await act(async () => older.resolve(page([line("four")])));
+  expect(screen.getByText("3 lines")).toBeInTheDocument();
 });
 
 test("a span over midnight says the day on every line", async () => {
@@ -160,7 +262,7 @@ test("the URL's filters are searched for and shown; invalid ones are not", async
   );
   expect(await screen.findByText("No lines match")).toBeInTheDocument();
   const { start, end, ...rest } = lastQuery();
-  expect(Date.parse(end) - Date.parse(start)).toBe(24 * 3_600_000);
+  expect(Date.parse(end) - Date.parse(start)).toBe(48 * 3_600_000);
   expect(rest).toEqual({
     q: "timeout dial",
     host: "web1",
@@ -422,7 +524,8 @@ test("a late Load older appends nothing to the next search", async () => {
   fireEvent.click(await screen.findByRole("button", { name: "Load older" }));
   choose("Level", "warn");
   await act(async () => older.resolve(page([line("late")], { next: "n2" })));
-  expect(screen.getByText("1 line")).toBeInTheDocument();
+  expect(screen.getByText("one")).toBeInTheDocument();
+  expect(screen.queryByText("late")).toBeNull();
   await act(async () => second.resolve(page([line("two")], { next: "n3" })));
   expect(screen.getByText("two")).toBeInTheDocument();
   expect(screen.queryByText("one")).toBeNull();

@@ -50,11 +50,22 @@ const noFilters: Omit<Filters, "range"> = {
   fields: [],
 };
 
-// filterable: the hub refuses these names, see logdb.Filterable.
-function filterable(name: string): boolean {
+// The hub takes an app's timestamp up to 24 h ahead, and this browser's clock
+// may be behind the hosts': a search ending now would miss the newest lines.
+const endAhead = 24 * 60 * minute;
+
+// The longest name plus value to filter by, in UTF-8 bytes. The hub refuses
+// host, container and all fields above 3072 bytes together (maxExactBytes).
+const maxFilterBytes = 1024;
+
+// filterable: the hub refuses these names, see logdb.Filterable, and would
+// split one with a "=" in the wrong place.
+function filterable(name: string, value: string): boolean {
   return (
     !["", "_time", "_stream", "_stream_id"].includes(name) &&
-    !name.endsWith("*")
+    !name.endsWith("*") &&
+    !name.includes("=") &&
+    new TextEncoder().encode(name + value).length <= maxFilterBytes
   );
 }
 
@@ -76,7 +87,7 @@ function parseFilters(params: URLSearchParams): Filters {
     level: levels.find((l) => l.value === get("level"))?.value ?? "",
     stream: streams.includes(stream) ? stream : "",
     fields: [...new Set(params.getAll("field"))].filter((f) =>
-      filterable(cutField(f)[0]),
+      filterable(...cutField(f)),
     ),
   };
 }
@@ -96,7 +107,7 @@ function toQuery({ range, ...filters }: Filters): LogQuery {
   return {
     ...filters,
     start: new Date(now - ms).toISOString(),
-    end: new Date(now).toISOString(),
+    end: new Date(now + endAhead).toISOString(),
   };
 }
 
@@ -497,7 +508,7 @@ function Row({
                   <dt>{name}</dt>
                   <dd>
                     <span>{fields[name]}</span>
-                    {filterable(name) && (
+                    {filterable(name, fields[name]) && (
                       <button
                         type="button"
                         className="fadd"
@@ -521,12 +532,15 @@ function Row({
 function LineList({
   result,
   dated,
+  stale,
   busy,
   onFilter,
   onOlder,
 }: {
   result: Result;
   dated: boolean;
+  // The next search is running, this is still the previous one's list.
+  stale: boolean;
   busy: boolean;
   onFilter: AddFilter;
   onOlder: () => void;
@@ -536,7 +550,11 @@ function LineList({
     <div className={dated ? "panel lines dated" : "panel lines"}>
       <ListHead />
       {/* A new search starts with every row closed. */}
-      <ul key={result.run}>
+      <ul
+        key={result.run}
+        className={stale ? "stale" : undefined}
+        aria-busy={stale}
+      >
         {result.lines.map((line, i) => (
           <Fragment key={i}>
             <Row line={line} terms={terms} dated={dated} onFilter={onFilter} />
@@ -576,7 +594,8 @@ function ListHead() {
   );
 }
 
-function FirstLoad() {
+// ListLoading stands in while there is no list to keep on screen.
+function ListLoading() {
   return (
     <>
       <p className="result">Loading…</p>
@@ -631,28 +650,35 @@ export function LogsPage() {
           <ErrorNote error={error} onRetry={search.retry} stale={!!span} />
         </div>
       )}
-      {!result && loading && <FirstLoad />}
+      {!span && loading && <ListLoading />}
       {result && span && (
         <>
           <p className="result">
             <span role="status">
-              <b>
-                {lines.length} {lines.length === 1 ? "line" : "lines"}
-              </b>
-              &ensp;·&ensp;newest first
+              {loading ? (
+                "Loading…"
+              ) : (
+                <>
+                  <b>
+                    {lines.length} {lines.length === 1 ? "line" : "lines"}
+                  </b>
+                  &ensp;·&ensp;newest first
+                </>
+              )}
             </span>
-            <span>{span.text}</span>
+            {!loading && <span>{span.text}</span>}
           </p>
           <LineList
             result={result}
             dated={!span.oneDay}
+            stale={loading}
             busy={!search.fresh || loadingOlder}
             onFilter={addFilter}
             onOlder={search.loadOlder}
           />
         </>
       )}
-      {result && !span && (search.fresh || loading) && (
+      {!span && search.fresh && (
         <div className="panel mt-4">
           <Empty>
             <b>No lines match</b>
