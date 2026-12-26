@@ -23,15 +23,17 @@ const (
 	// maxBatches is how many batches are in work on the whole hub: each may hold agentwire.MaxLogsRaw in memory
 	// several times over.
 	maxBatches = 8
-	// slotWait is how long a batch waits for one of these places, well under the agent's request timeout of 60 s.
-	// Waiting costs no memory, the body is not read yet. It also bounds how long an agent gone meanwhile blocks its
-	// host: net/http watches an HTTP/1 connection only once the body is read.
+	// slotWait is how long a batch waits for one of these places. Waiting costs no memory, the body is not read yet. It
+	// also bounds how long an agent gone meanwhile blocks its host: net/http watches an HTTP/1 connection only once the
+	// body is read.
 	slotWait = 10 * time.Second
 	// retryAfter is when an agent should send a batch again that the hub could not take now.
 	retryAfter = 5 * time.Second
-	// bodyTimeout and insertTimeout bound what a batch waits for while it holds its places: the server has no read
-	// timeout, and a peer that vanished without closing would keep them for ever.
-	bodyTimeout   = 30 * time.Second
+	// bodyTimeout bounds the wait for a place and reading the body together, insertTimeout the insert: the server has no
+	// read timeout, and a peer that vanished without closing would keep its places for ever. Their sum, 55 s, stays
+	// under the 60 s the agent waits for its answer: an agent that gives up during the insert ends it with the lines
+	// perhaps stored but the cursors not moved, and its retry stores them twice.
+	bodyTimeout   = 25 * time.Second
 	insertTimeout = 30 * time.Second
 )
 
@@ -65,18 +67,39 @@ func (s *batchSlots) freeHost(hostID int64) {
 	delete(s.hosts, hostID)
 }
 
-// takeHub waits up to slotWait for one of the hub's places, for a holder of a host's; false when none got free or ctx
-// ended. freeHub gives it back.
-func (s *batchSlots) takeHub(ctx context.Context) bool {
+// takeHub takes one of the hub's places, for a holder of a host's; freeHub gives it back. On a full hub it waits up to
+// slotWait; false when none got free, ctx ended or stopping closed.
+func (s *batchSlots) takeHub(ctx context.Context, stopping <-chan struct{}) bool {
+	select {
+	case s.hub <- struct{}{}:
+		return true
+	default:
+	}
 	timeout := time.NewTimer(slotWait)
 	defer timeout.Stop()
 	select {
 	case s.hub <- struct{}{}:
+		// select picks at random when a place gets free as the hub stops.
+		if closed(stopping) {
+			s.freeHub()
+			return false
+		}
 		return true
 	case <-timeout.C:
 	case <-ctx.Done():
+	case <-stopping:
 	}
 	return false
+}
+
+// closed reports whether ch, on which nothing is sent, is closed; a nil one never is.
+func closed(ch <-chan struct{}) bool {
+	select {
+	case <-ch:
+		return true
+	default:
+		return false
+	}
 }
 
 func (s *batchSlots) freeHub() { <-s.hub }
@@ -145,6 +168,7 @@ func (a *api) postLogs(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	bodyDeadline := time.Now().Add(bodyTimeout) // the wait for a place counts
 	if a.d.InsertLogs == nil || a.d.Patterns == nil {
 		retryLater(w, "no log store")
 		return
@@ -154,12 +178,16 @@ func (a *api) postLogs(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer a.slots.freeHost(h.ID)
-	if !a.slots.takeHub(r.Context()) {
-		retryLater(w, "busy")
+	if !a.slots.takeHub(r.Context(), a.d.Stopping) {
+		msg := "busy"
+		if closed(a.d.Stopping) {
+			msg = "shutting down"
+		}
+		retryLater(w, msg)
 		return
 	}
 	defer a.slots.freeHub()
-	batch, ok := readBatch(w, r)
+	batch, ok := readBatch(w, r, bodyDeadline)
 	if !ok {
 		return
 	}
@@ -221,15 +249,15 @@ func (a *api) insert(ctx context.Context, res ingest.Result) error {
 	return a.d.InsertLogs(ctx, ingest.StreamFields, res.Records)
 }
 
-// readBatch reads and checks the request's batch; when it cannot, it answers and returns false. New's chain limits
-// the body to agentwire.MaxLogsBody.
-func readBatch(w http.ResponseWriter, r *http.Request) (agentwire.Batch, bool) {
+// readBatch reads the request's batch until deadline and checks it; when it cannot, it answers and returns false. New's
+// chain limits the body to agentwire.MaxLogsBody.
+func readBatch(w http.ResponseWriter, r *http.Request, deadline time.Time) (agentwire.Batch, bool) {
 	if !strings.EqualFold(r.Header.Get("Content-Encoding"), "gzip") {
 		httpx.WriteError(w, http.StatusBadRequest, "Content-Encoding: gzip required")
 		return agentwire.Batch{}, false
 	}
 	rc := http.NewResponseController(w)
-	_ = rc.SetReadDeadline(time.Now().Add(bodyTimeout)) // not supported by a test's recorder
+	_ = rc.SetReadDeadline(deadline) // not supported by a test's recorder
 	b, err := agentwire.DecodeBatch(r.Body)
 	// Off again: net/http watches the connection while the handler runs and would take the deadline for a gone client.
 	_ = rc.SetReadDeadline(time.Time{})

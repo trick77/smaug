@@ -304,17 +304,17 @@ type busyHub struct {
 }
 
 // newBusyHub has the hosts 1 to maxBatches+1, a batch of each but the last in work; first are their answers.
-func newBusyHub(t *testing.T) (hub *busyHub, first []<-chan *httptest.ResponseRecorder) {
+func newBusyHub(t *testing.T, change ...func(*Deps)) (hub *busyHub, first []<-chan *httptest.ResponseRecorder) {
 	t.Helper()
 	hub = &busyHub{release: make(chan struct{}), inserted: map[string]int{}}
-	hub.fixture = newFixture(t, withInsert(func(_ context.Context, _ []string, rs []logdb.Record) error {
+	hub.fixture = newFixture(t, append(change, withInsert(func(_ context.Context, _ []string, rs []logdb.Record) error {
 		hub.mu.Lock()
 		hub.inserts++
 		hub.inserted[rs[0].Fields["host"]] += len(rs)
 		hub.mu.Unlock()
 		<-hub.release
 		return nil
-	}))
+	}))...)
 	t.Cleanup(func() { // a failed test's requests must end, or the bubble hangs
 		select {
 		case <-hub.release:
@@ -463,6 +463,73 @@ func TestLogs_waitIsBounded(t *testing.T) {
 		hub.wantInserts(t, maxBatches+1)
 		close(hub.release)
 		wantResult(t, waittest.Recv(t, "the same host again", again), agentwire.BatchResult{Stored: 1})
+	})
+}
+
+// A hub that shuts down lets no batch wait, but serves one that finds a place.
+func TestLogs_stopping(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		stopping := make(chan struct{})
+		hub, first := newBusyHub(t, func(d *Deps) { d.Stopping = stopping })
+		const last = maxBatches + 1
+		waiter := hub.start(t, last, 0)
+		wantWaiting(t, "a batch over the hub's limit", waiter)
+		close(stopping)
+		wantRetry(t, "the waiting batch", wantAnswered(t, "the waiting batch", waiter))
+		again := wantAnswered(t, "a new batch on a full hub", hub.start(t, last, 0))
+		wantRetry(t, "a new batch on a full hub", again)
+		if !strings.Contains(again.Body.String(), "shutting down") { // "busy": the host's place was not given back
+			t.Errorf("a new batch on a full hub: %s, want shutting down", again.Body)
+		}
+		hub.wantInserts(t, maxBatches)
+
+		for range maxBatches {
+			hub.release <- struct{}{}
+		}
+		for _, answer := range first {
+			wantResult(t, waittest.Recv(t, "a batch in work", answer), agentwire.BatchResult{Stored: 1})
+		}
+		// All of the hub's places are free again, the waiting host's too, and no more than before.
+		for i := 2; i <= last; i++ {
+			hub.start(t, i, 1)
+		}
+		hub.wantInserts(t, 2*maxBatches)
+		wantRetry(t, "full again", wantAnswered(t, "full again", hub.start(t, 1, 1)))
+	})
+}
+
+// A batch must be answered before the agent gives up: 60 s is client.logsTimeout, which the hub must not import.
+func TestLogs_answeredWithinTheAgentsTimeout(t *testing.T) {
+	const agentTimeout = 60 * time.Second
+	if sum := bodyTimeout + insertTimeout; sum >= agentTimeout {
+		t.Errorf("a batch may take %s, want less than the agent's %s", sum, agentTimeout)
+	}
+	if slotWait >= bodyTimeout {
+		t.Errorf("slotWait %s leaves no time for the body, bodyTimeout is %s", slotWait, bodyTimeout)
+	}
+}
+
+// The wait for a place is taken off the time for the body.
+func TestLogs_bodyDeadlineCountsTheWait(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		hub, _ := newBusyHub(t)
+		req := logsRequest(t.Context(), fmt.Sprintf("agt_web%d", maxBatches+1), bytes.NewReader(encode(t, batch())))
+		rec := &deadlineRecorder{ResponseRecorder: httptest.NewRecorder()}
+		answer := make(chan *httptest.ResponseRecorder, 1)
+		start := time.Now()
+		hub.requests.Go(func() {
+			hub.h.ServeHTTP(rec, req)
+			answer <- rec.ResponseRecorder
+		})
+		wantWaiting(t, "a batch over the hub's limit", answer)
+		time.Sleep(slotWait / 2)
+		hub.release <- struct{}{}
+		hub.wantInserts(t, maxBatches+1)
+		close(hub.release)
+		wantResult(t, waittest.Recv(t, "the waiting batch", answer), agentwire.BatchResult{Stored: 3})
+		if want := start.Add(bodyTimeout); len(rec.set) != 2 || !rec.set[0].Equal(want) {
+			t.Errorf("read deadlines = %v, want %s first", rec.set, want)
+		}
 	})
 }
 

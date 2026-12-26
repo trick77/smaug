@@ -33,6 +33,9 @@ type Deps struct {
 	// InsertLogs writes records to the log store, nil only once they are stored. Without it the agents' logs route
 	// answers 503.
 	InsertLogs func(ctx context.Context, streamFields []string, recs []logdb.Record) error
+	// Stopping is closed when the hub begins to shut down; nil is never. From then on no log batch waits for a place:
+	// its insert would outlast the drain.
+	Stopping <-chan struct{}
 	// QueryLogs, LogStreamValues and LogFieldValues read the log store. Without them their routes answer 503.
 	QueryLogs       func(ctx context.Context, f logdb.Filter) ([]logdb.Record, error)
 	LogStreamValues func(ctx context.Context, field string, start, end time.Time) ([]string, error)
