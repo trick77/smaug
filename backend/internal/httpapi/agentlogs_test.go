@@ -14,9 +14,12 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"testing/iotest"
+	"testing/synctest"
 	"time"
 
 	"github.com/trick77/ship/kit/waittest"
@@ -287,51 +290,240 @@ func TestBodyLimits(t *testing.T) {
 	}
 }
 
-func TestLogs_concurrency(t *testing.T) {
-	entered, release := make(chan string), make(chan struct{})
-	fx := newFixture(t, withInsert(func(_ context.Context, _ []string, rs []logdb.Record) error {
-		select {
-		case <-release:
-		case entered <- rs[0].Fields["host"]:
-			<-release
-		}
+// busyHub is a hub whose log store holds every insert until release. It lives in a synctest bubble: once synctest.Wait
+// returns, a request without an answer is known to wait, in an insert or for a place. Only batches saving their
+// cursors at once are different: SQLite sleeps while another one writes, so their answers need the clock to move.
+type busyHub struct {
+	*fixture
+	release  chan struct{} // lets one insert end per element, all once closed
+	requests sync.WaitGroup
+
+	mu       sync.Mutex
+	inserted map[string]int // records by host, counted when the insert starts
+	inserts  int
+}
+
+// newBusyHub has the hosts 1 to maxBatches+1, a batch of each but the last in work; first are their answers.
+func newBusyHub(t *testing.T) (hub *busyHub, first []<-chan *httptest.ResponseRecorder) {
+	t.Helper()
+	hub = &busyHub{release: make(chan struct{}), inserted: map[string]int{}}
+	hub.fixture = newFixture(t, withInsert(func(_ context.Context, _ []string, rs []logdb.Record) error {
+		hub.mu.Lock()
+		hub.inserts++
+		hub.inserted[rs[0].Fields["host"]] += len(rs)
+		hub.mu.Unlock()
+		<-hub.release
 		return nil
 	}))
-	token := func(i int) string { return fmt.Sprintf("agt_web%d", i) }
+	t.Cleanup(func() { // a failed test's requests must end, or the bubble hangs
+		select {
+		case <-hub.release:
+		default:
+			close(hub.release)
+		}
+		hub.requests.Wait()
+	})
 	for i := 2; i <= maxBatches+1; i++ {
-		fx.addHost(t, fmt.Sprintf("web%d", i), token(i))
+		hub.addHost(t, fmt.Sprintf("web%d", i), fmt.Sprintf("agt_web%d", i))
 	}
-	body := encode(t, batch())
-	// In a goroutine: a batch that wrongly gets through hangs in the insert.
-	atOnce := func(i int) *httptest.ResponseRecorder {
-		t.Helper()
-		answer := make(chan *httptest.ResponseRecorder, 1)
-		go func() { answer <- fx.post(token(i), body) }()
-		return waittest.Recv(t, "an answer while the others are blocked", answer)
-	}
-	codes := make(chan int, maxBatches)
 	for i := 1; i <= maxBatches; i++ {
-		go func() { codes <- fx.post(token(i), body).Code }()
-		waittest.Recv(t, "a batch in the insert", entered)
-		if i == 1 {
-			wantRetry(t, "second batch of a host", atOnce(1))
-		}
+		first = append(first, hub.start(t, i, 0))
 	}
-	wantRetry(t, "a batch over the hub's limit", atOnce(maxBatches+1))
-	close(release)
-	for range maxBatches {
-		if code := waittest.Recv(t, "a released batch", codes); code != http.StatusOK {
-			t.Errorf("released batch = %d, want 200", code)
-		}
+	hub.wantInserts(t, maxBatches)
+	return hub, first
+}
+
+// start posts host i's line n; the answer comes on the channel.
+func (hub *busyHub) start(t *testing.T, i, n int) <-chan *httptest.ResponseRecorder {
+	t.Helper()
+	return hub.startContext(t.Context(), t, i, n)
+}
+
+func (hub *busyHub) startContext(ctx context.Context, t *testing.T, i, n int) <-chan *httptest.ResponseRecorder {
+	t.Helper()
+	req := logsRequest(ctx, fmt.Sprintf("agt_web%d", i), bytes.NewReader(encode(t, batch(line(n, "stdout", "x")))))
+	answer := make(chan *httptest.ResponseRecorder, 1)
+	hub.requests.Go(func() {
+		rec := httptest.NewRecorder()
+		hub.h.ServeHTTP(rec, req)
+		answer <- rec
+	})
+	return answer
+}
+
+// wantInserts waits until want inserts were started and checks that there are no more.
+func (hub *busyHub) wantInserts(t *testing.T, want int) {
+	t.Helper()
+	started := func() int {
+		synctest.Wait()
+		hub.mu.Lock()
+		defer hub.mu.Unlock()
+		return hub.inserts
 	}
-	for i := 1; i <= maxBatches+1; i++ {
-		if rec := fx.post(token(i), body); rec.Code != http.StatusOK {
-			t.Errorf("host %d after the release = %d, want 200", i, rec.Code)
-		}
+	waittest.For(t, fmt.Sprintf("%d inserts", want), func() bool { return started() >= want })
+	if n := started(); n != want {
+		t.Fatalf("%d inserts started, want %d", n, want)
 	}
 }
 
-// Wherever an agent goes away, its slot is free afterwards.
+// answered is the answer that is there without the clock moving, nil while the request waits.
+func answered(answer <-chan *httptest.ResponseRecorder) *httptest.ResponseRecorder {
+	synctest.Wait()
+	select {
+	case rec := <-answer:
+		return rec
+	default:
+		return nil
+	}
+}
+
+func wantWaiting(t *testing.T, what string, answer <-chan *httptest.ResponseRecorder) {
+	t.Helper()
+	if rec := answered(answer); rec != nil {
+		t.Fatalf("%s: answered %d %s, want it to wait", what, rec.Code, rec.Body)
+	}
+}
+
+func wantAnswered(t *testing.T, what string, answer <-chan *httptest.ResponseRecorder) *httptest.ResponseRecorder {
+	t.Helper()
+	rec := answered(answer)
+	if rec == nil {
+		t.Fatalf("%s: waits, want an answer", what)
+	}
+	return rec
+}
+
+func TestLogs_fullHubQueues(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		hub, first := newBusyHub(t)
+		const last = maxBatches + 1
+		wantRetry(t, "second batch of a host in work", wantAnswered(t, "same host", hub.start(t, 1, 1)))
+		waiter := hub.start(t, last, 0)
+		wantWaiting(t, "a batch over the hub's limit", waiter)
+		hub.wantInserts(t, maxBatches)
+		wantRetry(t, "second batch of a waiting host", wantAnswered(t, "same host", hub.start(t, last, 1)))
+		wantWaiting(t, "the first batch of that host", waiter)
+
+		hub.release <- struct{}{}
+		hub.wantInserts(t, maxBatches+1)
+		close(hub.release)
+		wantResult(t, waittest.Recv(t, "the waiting batch", waiter), agentwire.BatchResult{Stored: 1})
+		for _, answer := range first {
+			wantResult(t, waittest.Recv(t, "a released batch", answer), agentwire.BatchResult{Stored: 1})
+		}
+		if n := hub.inserted[fmt.Sprintf("web%d", last)]; n != 1 {
+			t.Errorf("%d records of the waiting host inserted, want 1", n)
+		}
+	})
+}
+
+func TestLogs_agentGoneWhileWaiting(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		hub, first := newBusyHub(t)
+		const last = maxBatches + 1
+		for range 2 { // the second shows the host's place free again
+			ctx, cancel := context.WithCancel(t.Context())
+			gone := hub.startContext(ctx, t, last, 0)
+			wantWaiting(t, "a batch over the hub's limit", gone)
+			cancel()
+			wantAnswered(t, "a batch whose agent is gone", gone)
+		}
+		for range maxBatches {
+			hub.release <- struct{}{}
+		}
+		for _, answer := range first {
+			wantResult(t, waittest.Recv(t, "a released batch", answer), agentwire.BatchResult{Stored: 1})
+		}
+		hub.wantInserts(t, maxBatches)
+
+		// Every place of the hub is free again, and no more than before.
+		for i := 1; i <= maxBatches; i++ {
+			hub.start(t, i, 1)
+		}
+		hub.wantInserts(t, 2*maxBatches)
+		wantWaiting(t, "a batch over the hub's limit", hub.start(t, last, 0))
+		hub.wantInserts(t, 2*maxBatches)
+	})
+}
+
+func TestLogs_waitIsBounded(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		hub, _ := newBusyHub(t)
+		const last = maxBatches + 1
+		waiter := hub.start(t, last, 0)
+		wantWaiting(t, "a batch over the hub's limit", waiter)
+		time.Sleep(slotWait - 1)
+		wantWaiting(t, "just before slotWait", waiter)
+		time.Sleep(time.Nanosecond)
+		wantRetry(t, "after slotWait", wantAnswered(t, "after slotWait", waiter))
+
+		again := hub.start(t, last, 0)
+		wantWaiting(t, "the same host again", again)
+		hub.release <- struct{}{}
+		hub.wantInserts(t, maxBatches+1)
+		close(hub.release)
+		wantResult(t, waittest.Recv(t, "the same host again", again), agentwire.BatchResult{Stored: 1})
+	})
+}
+
+// However a batch ends, its places are free afterwards: one left taken would show at the latest after maxBatches.
+func TestLogs_placesFreed(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		var fault func() error
+		fx := newFixture(t, withInsert(func(context.Context, []string, []logdb.Record) error { return fault() }))
+		good := encode(t, batch())
+		for _, tc := range []struct {
+			name  string
+			body  []byte
+			fault func() error
+			code  int
+		}{
+			{"bad body", []byte("garbage"), nil, http.StatusBadRequest},
+			{"log store down", good, func() error { return errors.New("down") }, http.StatusServiceUnavailable},
+			{"panic", good, func() error { panic("insert") }, http.StatusInternalServerError},
+			{"stored", good, func() error { return nil }, http.StatusOK},
+		} {
+			fault = tc.fault
+			start := time.Now()
+			for range maxBatches + 1 {
+				if rec := fx.post(hostToken, tc.body); rec.Code != tc.code {
+					t.Fatalf("%s = %d %s, want %d", tc.name, rec.Code, rec.Body, tc.code)
+				}
+			}
+			if waited := time.Since(start); waited != 0 {
+				t.Fatalf("%s: a batch waited %s for a place", tc.name, waited)
+			}
+		}
+	})
+}
+
+// The cursors of the batch's containers count among those of many others.
+func TestLogs_hostWithManyContainers(t *testing.T) {
+	var recs []logdb.Record
+	fx := newFixture(t, keep(&recs))
+	cursors := []store.LogCursor{{ContainerID: "c1", Stream: "stdout", TS: lineTS, N: 1}}
+	for i := range 1000 {
+		cursors = append(cursors, store.LogCursor{ContainerID: fmt.Sprintf("old%d", i), Stream: "stdout",
+			TS: lineTS.Add(time.Hour)})
+	}
+	if err := fx.store.PutCursors(t.Context(), 1, cursors, fx.now); err != nil {
+		t.Fatal(err)
+	}
+	b := batch(line(0, "stdout", "a"), line(1, "stdout", "b"), line(2, "stdout", "c"), line(0, "stderr", "d"))
+	b.Containers = append(b.Containers, agentwire.ContainerLines{ID: "c2", Name: "netra", Image: "netra:1",
+		Runtime: "docker", Lines: []agentwire.Line{line(0, "stdout", "e")}})
+	wantResult(t, fx.post(hostToken, encode(t, b)), agentwire.BatchResult{Stored: 3, Duplicate: 2})
+	var texts []string
+	for _, r := range recs {
+		texts = append(texts, r.Msg)
+	}
+	slices.Sort(texts)
+	if want := []string{"c", "d", "e"}; !slices.Equal(texts, want) {
+		t.Errorf("the log store got %q, want %q", texts, want)
+	}
+}
+
+// Wherever an agent goes away, its places are free afterwards.
 func TestLogs_agentGone(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	defer cancel()
@@ -465,6 +657,25 @@ func TestLogs_cursorsNotSaved(t *testing.T) {
 		t.Errorf("%d cursors saved, %d records, want 2 and still 4", n, len(recs))
 	}
 	fx.wantCursors(t, hostToken, want)
+}
+
+// A batch of other containers in between does not lose the unsaved cursors.
+func TestLogs_unsavedCursorsOfOtherContainers(t *testing.T) {
+	var recs []logdb.Record
+	fx, writable := readOnlyFixture(t, keep(&recs))
+	other := batch(line(0, "stdout", "x"))
+	other.Containers[0].ID = "c2"
+	for _, b := range []agentwire.Batch{batch(), other} {
+		if rec := fx.post(hostToken, encode(t, b)); rec.Code != http.StatusInternalServerError {
+			t.Fatalf("cursors not saved = %d, want 500", rec.Code)
+		}
+	}
+	writable()
+	wantResult(t, fx.post(hostToken, encode(t, batch())), agentwire.BatchResult{Duplicate: 3})
+	wantResult(t, fx.post(hostToken, encode(t, other)), agentwire.BatchResult{Duplicate: 1})
+	if len(recs) != 4 {
+		t.Errorf("%d records, want 4", len(recs))
+	}
 }
 
 // A new host may get a removed one's id, but not its unsaved cursors.

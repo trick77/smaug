@@ -20,47 +20,70 @@ import (
 )
 
 const (
-	// maxBatches is how many batches are in work on the whole hub, at most one of them per host: each may hold
-	// agentwire.MaxLogsRaw in memory several times over.
+	// maxBatches is how many batches are in work on the whole hub: each may hold agentwire.MaxLogsRaw in memory
+	// several times over.
 	maxBatches = 8
+	// slotWait is how long a batch waits for one of these places, well under the agent's request timeout of 60 s.
+	// Waiting costs no memory, the body is not read yet. It also bounds how long an agent gone meanwhile blocks its
+	// host: net/http watches an HTTP/1 connection only once the body is read.
+	slotWait = 10 * time.Second
 	// retryAfter is when an agent should send a batch again that the hub could not take now.
 	retryAfter = 5 * time.Second
-	// bodyTimeout and insertTimeout bound what a batch waits for while it holds its slot: the server has no read
-	// timeout, and a peer that vanished without closing would keep the slot for ever.
+	// bodyTimeout and insertTimeout bound what a batch waits for while it holds its places: the server has no read
+	// timeout, and a peer that vanished without closing would keep them for ever.
 	bodyTimeout   = 30 * time.Second
 	insertTimeout = 30 * time.Second
 )
 
-// batchSlots is the hosts with a batch in work, and what earlier batches left to do. The zero value is ready.
+// batchSlots is the places batches take, and what earlier batches left to do. A batch takes its host's place first,
+// never waiting: an agent that retries while its request still waits must not get a second batch in. Then it waits for
+// one of the hub's. The zero value is ready.
 type batchSlots struct {
 	mu      sync.Mutex
-	busy    map[int64]struct{}
+	hosts   map[int64]struct{} // with a batch in work or waiting
+	hub     chan struct{}      // holds an element per batch in work; made by the first takeHost
 	unsaved unsavedCursors
 }
 
-// take reserves the host's slot; false when it has a batch in work or the hub has maxBatches. free gives it back.
-func (s *batchSlots) take(hostID int64) bool {
+// takeHost reserves the host's place; false when it has a batch in the hub. freeHost gives it back.
+func (s *batchSlots) takeHost(hostID int64) bool {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if _, taken := s.busy[hostID]; taken || len(s.busy) >= maxBatches {
+	if s.hosts == nil {
+		s.hosts, s.hub = map[int64]struct{}{}, make(chan struct{}, maxBatches)
+	}
+	if _, taken := s.hosts[hostID]; taken {
 		return false
 	}
-	if s.busy == nil {
-		s.busy = map[int64]struct{}{}
-	}
-	s.busy[hostID] = struct{}{}
+	s.hosts[hostID] = struct{}{}
 	return true
 }
 
-func (s *batchSlots) free(hostID int64) {
+func (s *batchSlots) freeHost(hostID int64) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	delete(s.busy, hostID)
+	delete(s.hosts, hostID)
 }
+
+// takeHub waits up to slotWait for one of the hub's places, for a holder of a host's; false when none got free or ctx
+// ended. freeHub gives it back.
+func (s *batchSlots) takeHub(ctx context.Context) bool {
+	timeout := time.NewTimer(slotWait)
+	defer timeout.Stop()
+	select {
+	case s.hub <- struct{}{}:
+		return true
+	case <-timeout.C:
+	case <-ctx.Done():
+	}
+	return false
+}
+
+func (s *batchSlots) freeHub() { <-s.hub }
 
 // unsavedCursors is, per host, the cursors of lines the log store has while the database could not take them: without
 // them each retry of the batch would be stored again. A restart loses them, at the price of that one batch twice. The
-// zero value is ready; who changes a host's cursors holds its batch slot.
+// zero value is ready; who changes a host's cursors holds its place in batchSlots.
 type unsavedCursors struct {
 	mu    sync.Mutex
 	hosts map[int64]hostCursors
@@ -126,16 +149,28 @@ func (a *api) postLogs(w http.ResponseWriter, r *http.Request) {
 		retryLater(w, "no log store")
 		return
 	}
-	if !a.slots.take(h.ID) {
+	if !a.slots.takeHost(h.ID) {
 		retryLater(w, "busy")
 		return
 	}
-	defer a.slots.free(h.ID)
+	defer a.slots.freeHost(h.ID)
+	if !a.slots.takeHub(r.Context()) {
+		retryLater(w, "busy")
+		return
+	}
+	defer a.slots.freeHub()
 	batch, ok := readBatch(w, r)
 	if !ok {
 		return
 	}
-	cursors, err := a.streamCursors(r.Context(), h)
+	// Only the batch's containers: a host may have cursors of many removed ones.
+	cursors, err := a.streamCursors(r.Context(), h, func(ctx context.Context, hostID int64) ([]store.LogCursor, error) {
+		ids := make([]string, len(batch.Containers))
+		for i, c := range batch.Containers {
+			ids[i] = c.ID
+		}
+		return a.d.Store.CursorsOf(ctx, hostID, ids)
+	})
 	if err != nil {
 		failed(w, r, err)
 		return
@@ -223,7 +258,7 @@ func (a *api) getCursors(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	cursors, err := a.streamCursors(r.Context(), h)
+	cursors, err := a.streamCursors(r.Context(), h, a.d.Store.Cursors)
 	if err != nil {
 		failed(w, r, err)
 		return
@@ -231,11 +266,14 @@ func (a *api) getCursors(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteJSON(w, http.StatusOK, agentwire.Cursors{Containers: cursors})
 }
 
-// streamCursors is how far the host's containers are stored, by container id, never nil.
-func (a *api) streamCursors(ctx context.Context, h store.Host) (map[string]agentwire.StreamCursors, error) {
+// streamCursors is how far the host's containers are stored, by container id, never nil: those read takes from the
+// database, and every unsaved one.
+func (a *api) streamCursors(ctx context.Context, h store.Host,
+	read func(ctx context.Context, hostID int64) ([]store.LogCursor, error),
+) (map[string]agentwire.StreamCursors, error) {
 	// Before the database is read: a batch may move them there meanwhile.
 	unsaved := a.slots.unsaved.of(h)
-	rows, err := a.d.Store.Cursors(ctx, h.ID)
+	rows, err := read(ctx, h.ID)
 	if err != nil {
 		return nil, err
 	}

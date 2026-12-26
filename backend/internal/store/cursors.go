@@ -3,15 +3,46 @@ package store
 import (
 	"context"
 	"errors"
+	"slices"
+	"strings"
 	"time"
 
 	"github.com/ncruces/go-sqlite3"
 )
 
+// cursorChunk is how many container ids go into one query, far below SQLite's 32766 variables. A log batch fits in one.
+const cursorChunk = 500
+
 // Cursors lists a host's log cursors by container id, then stream.
 func (s *Store) Cursors(ctx context.Context, hostID int64) ([]LogCursor, error) {
-	rows, err := s.db.QueryContext(ctx, `SELECT host_id, container_id, stream, ts, n, updated_at FROM log_cursor
+	return s.cursors(ctx, `SELECT host_id, container_id, stream, ts, n, updated_at FROM log_cursor
 		WHERE host_id = ? ORDER BY container_id, stream`, hostID)
+}
+
+// CursorsOf is Cursors for these containers only.
+func (s *Store) CursorsOf(ctx context.Context, hostID int64, containerIDs []string) ([]LogCursor, error) {
+	// Sorted, so the chunks follow each other in Cursors' order.
+	ids := slices.Compact(slices.Sorted(slices.Values(containerIDs)))
+	var out []LogCursor
+	for chunk := range slices.Chunk(ids, cursorChunk) {
+		args := []any{hostID}
+		for _, id := range chunk {
+			args = append(args, id)
+		}
+		cs, err := s.cursors(ctx, `SELECT host_id, container_id, stream, ts, n, updated_at FROM log_cursor
+			WHERE host_id = ? AND container_id IN (?`+strings.Repeat(", ?", len(chunk)-1)+`)
+			ORDER BY container_id, stream`, args...)
+		if err != nil {
+			return nil, err
+		}
+		out = append(out, cs...)
+	}
+	return out, nil
+}
+
+// cursors runs a query for whole log_cursor rows.
+func (s *Store) cursors(ctx context.Context, query string, args ...any) ([]LogCursor, error) {
+	rows, err := s.db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -44,13 +75,17 @@ func (s *Store) PutCursors(ctx context.Context, hostID int64, cs []LogCursor, no
 	defer func() { _ = tx.Rollback() }()
 	// No SELECT for the host first: a deferred transaction that starts by reading can fail its first write with
 	// SQLITE_BUSY, past the busy timeout. The foreign key answers instead.
+	stmt, err := tx.PrepareContext(ctx, `INSERT INTO log_cursor (host_id, container_id, stream, ts, n, updated_at)
+		VALUES (?, ?, ?, ?, ?, ?)
+		ON CONFLICT (host_id, container_id, stream) DO UPDATE
+		SET ts = excluded.ts, n = excluded.n, updated_at = excluded.updated_at
+		WHERE (excluded.ts, excluded.n) > (log_cursor.ts, log_cursor.n)`)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = stmt.Close() }()
 	for _, c := range cs {
-		_, err := tx.ExecContext(ctx, `INSERT INTO log_cursor (host_id, container_id, stream, ts, n, updated_at)
-			VALUES (?, ?, ?, ?, ?, ?)
-			ON CONFLICT (host_id, container_id, stream) DO UPDATE
-			SET ts = excluded.ts, n = excluded.n, updated_at = excluded.updated_at
-			WHERE (excluded.ts, excluded.n) > (log_cursor.ts, log_cursor.n)`,
-			hostID, c.ContainerID, c.Stream, c.TS.UnixNano(), c.N, now.Unix())
+		_, err := stmt.ExecContext(ctx, hostID, c.ContainerID, c.Stream, c.TS.UnixNano(), c.N, now.Unix())
 		if errors.Is(err, sqlite3.CONSTRAINT_FOREIGNKEY) {
 			return ErrNoHost
 		}
