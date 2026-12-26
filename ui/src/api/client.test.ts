@@ -1,5 +1,8 @@
 import {
   ApiError,
+  createApiToken,
+  deleteApiToken,
+  getApiTokens,
   getHosts,
   getLogFacets,
   getLogs,
@@ -51,6 +54,7 @@ test("a log search sends its filters, a repeated field and the page", async () =
     start: "2026-12-26T12:00:00.000Z",
     end: "2026-12-26T13:00:00.000Z",
     q: "i/o timeout",
+    app: "",
     host: "web1",
     container: "",
     stream: "",
@@ -70,6 +74,7 @@ test("a log search sends its filters, a repeated field and the page", async () =
     ["q", "i/o timeout"],
     ["host", "web1"],
     ["level", "warn"],
+    ["limit", "200"],
     ["field", "labels.a=1&2"],
     ["field", "url=/x?y=z"],
   ];
@@ -77,8 +82,49 @@ test("a log search sends its filters, a repeated field and the page", async () =
   expect([...urls[1].searchParams]).toEqual([...first, ["before", next]]);
 });
 
+// The hub's own default is warn and above: "All levels" has to say so.
+test("a search without a level asks for all of them", async () => {
+  const fetched = stubFetch(200, '{"lines":[],"next":null,"truncated":false}');
+  await getLogs({
+    start: "a",
+    end: "b",
+    q: "",
+    app: "flow",
+    host: "",
+    container: "",
+    stream: "",
+    level: "",
+    fields: [],
+  });
+  expect(fetched).toHaveBeenCalledWith(
+    "/api/v1/logs?start=a&end=b&app=flow&level=all&limit=200",
+    expect.anything(),
+  );
+});
+
+test("tokens are created and revoked", async () => {
+  const created = { token: { id: 7 }, secret: "api_x" };
+  const fetched = stubFetch(201, JSON.stringify(created));
+  expect(await createApiToken("mac", 90)).toEqual(created);
+  expect(fetched).toHaveBeenCalledWith("/api/v1/tokens", {
+    method: "POST",
+    headers: { Accept: "application/json", "Content-Type": "application/json" },
+    body: '{"name":"mac","expiresInDays":90}',
+  });
+  const listed = stubFetch(200, '{"tokens":[]}');
+  expect(await getApiTokens()).toEqual([]);
+  expect(listed).toHaveBeenCalledWith("/api/v1/tokens", expect.anything());
+  const gone = vi.fn(async () => new Response(null, { status: 204 }));
+  vi.stubGlobal("fetch", gone);
+  await deleteApiToken(7);
+  expect(gone).toHaveBeenCalledWith(
+    "/api/v1/tokens/7",
+    expect.objectContaining({ method: "DELETE" }),
+  );
+});
+
 test("the facets are asked for a range", async () => {
-  const facets = { hosts: ["web1"], containers: ["flow"] };
+  const facets = { apps: ["flow"], hosts: ["web1"], containers: ["flow"] };
   const fetched = stubFetch(200, JSON.stringify(facets));
   expect(await getLogFacets("2026-12-26T12:00:00Z", "b")).toEqual(facets);
   expect(fetched).toHaveBeenCalledWith(

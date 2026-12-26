@@ -50,13 +50,21 @@ export type LogPage = {
 };
 
 // LogFacets is who logged in a time range.
-export type LogFacets = { hosts: string[]; containers: string[] };
+// apps are the names apps give themselves, raw lines have only a container.
+export type LogFacets = {
+  // null: finding them took too long.
+  apps: string[] | null;
+  hosts: string[];
+  containers: string[];
+};
 
 // LogQuery is one search; "" leaves a filter out.
 export type LogQuery = {
   start: string;
   end: string;
   q: string;
+  // An app's own name, or a container's.
+  app: string;
   host: string;
   container: string;
   stream: string;
@@ -78,9 +86,10 @@ export class ApiError extends Error {
   }
 }
 
-async function get<T>(path: string): Promise<T> {
+async function send(path: string, init: RequestInit = {}): Promise<Response> {
   const res = await fetch(base + path, {
-    headers: { Accept: "application/json" },
+    ...init,
+    headers: { Accept: "application/json", ...init.headers },
   });
   if (!res.ok) {
     // The session ended. A reload rather than a jump to /login: it passes the
@@ -88,7 +97,11 @@ async function get<T>(path: string): Promise<T> {
     if (res.status === 401) window.location.reload();
     throw new ApiError(res.status, await errorMessage(res));
   }
-  return (await res.json()) as T;
+  return res;
+}
+
+async function get<T>(path: string): Promise<T> {
+  return (await (await send(path)).json()) as T;
 }
 
 async function errorMessage(res: Response): Promise<string> {
@@ -109,6 +122,8 @@ export async function getHosts(): Promise<Host[]> {
   return (await get<{ hosts: Host[] }>("/hosts")).hosts;
 }
 
+const pageSize = 200;
+
 // getLogs reads a search's newest lines, or with before (the previous page's
 // next) the ones older than that.
 export function getLogs(query: LogQuery, before?: string): Promise<LogPage> {
@@ -117,9 +132,48 @@ export function getLogs(query: LogQuery, before?: string): Promise<LogPage> {
   for (const [name, value] of Object.entries(single)) {
     if (value) params.set(name, value);
   }
+  // Without them the hub answers warn and above, and a shorter page.
+  if (!query.level) params.set("level", "all");
+  params.set("limit", String(pageSize));
   for (const f of fields) params.append("field", f);
   if (before) params.set("before", before);
   return get<LogPage>(`/logs?${params}`);
+}
+
+// ApiToken is a read-only API token; its secret is only in CreatedToken.
+export type ApiToken = {
+  id: number;
+  name: string;
+  // The secret's first characters.
+  prefix: string;
+  createdAt: string;
+  // null never expires.
+  expiresAt: string | null;
+  lastUsedAt: string | null;
+};
+
+export type CreatedToken = { token: ApiToken; secret: string };
+
+export async function getApiTokens(): Promise<ApiToken[]> {
+  return (await get<{ tokens: ApiToken[] }>("/tokens")).tokens;
+}
+
+// createApiToken makes a token that expires after 30 or 90 days, or with 0
+// never.
+export async function createApiToken(
+  name: string,
+  expiresInDays: number,
+): Promise<CreatedToken> {
+  const res = await send("/tokens", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ name, expiresInDays }),
+  });
+  return (await res.json()) as CreatedToken;
+}
+
+export async function deleteApiToken(id: number): Promise<void> {
+  await send(`/tokens/${id}`, { method: "DELETE" });
 }
 
 export function getLogFacets(start: string, end: string): Promise<LogFacets> {

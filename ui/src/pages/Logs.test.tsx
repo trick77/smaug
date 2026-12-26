@@ -23,9 +23,11 @@ const facets = vi.mocked(getLogFacets);
 
 beforeEach(() => {
   logs.mockReset().mockResolvedValue(page([]));
-  facets
-    .mockReset()
-    .mockResolvedValue({ hosts: ["nas", "web1"], containers: ["netra"] });
+  facets.mockReset().mockResolvedValue({
+    apps: ["flow", "trakk"],
+    hosts: ["nas", "web1"],
+    containers: ["netra"],
+  });
 });
 
 afterEach(() => {
@@ -110,6 +112,7 @@ test("lists lines newest first, a raw one without a level", async () => {
   expect(Date.parse(end) - Date.parse(start)).toBe(25 * 3_600_000);
   expect(rest).toEqual({
     q: "",
+    app: "",
     host: "",
     container: "",
     level: "",
@@ -257,7 +260,7 @@ test("highlights every search term where the hub finds it", async () => {
 
 test("the URL's filters are searched for and shown; invalid ones are not", async () => {
   open(
-    "/?q=timeout+dial&range=24h&host=web1&container=flow&level=warn&stream=stderr" +
+    "/?q=timeout+dial&range=24h&app=flow&host=web1&container=flow&level=warn&stream=stderr" +
       "&field=labels.a%3Dx%3Dy&field=labels.a%3Dx%3Dy&field=nope&field=_time%3D1&field=a*%3D1",
   );
   expect(await screen.findByText("No lines match")).toBeInTheDocument();
@@ -265,6 +268,7 @@ test("the URL's filters are searched for and shown; invalid ones are not", async
   expect(Date.parse(end) - Date.parse(start)).toBe(48 * 3_600_000);
   expect(rest).toEqual({
     q: "timeout dial",
+    app: "flow",
     host: "web1",
     container: "flow",
     level: "warn",
@@ -283,6 +287,7 @@ test("the URL's filters are searched for and shown; invalid ones are not", async
       .map((b) => b.getAttribute("aria-label")),
   ).toEqual([
     "Remove filter contains timeout dial",
+    "Remove filter app flow",
     "Remove filter host web1",
     "Remove filter container flow",
     "Remove filter level warn and above",
@@ -315,11 +320,13 @@ test("selects apply at once, the search on submit; back returns", async () => {
   choose("Stream", "stderr");
   await screen.findByRole("option", { name: "netra" });
   choose("Container", "netra");
+  choose("App", "trakk");
   choose("Host", "nas");
   expect(lastQuery()).toMatchObject({
     level: "error",
     stream: "stderr",
     container: "netra",
+    app: "trakk",
     host: "nas",
   });
 
@@ -503,6 +510,7 @@ test("the facets fill the selects; a selected value stays", async () => {
   expect(options("Host")).toEqual(["All hosts", "gone", "nas", "web1"]);
   expect(select("Host")).toHaveValue("gone");
   expect(options("Container")).toEqual(["All containers", "netra"]);
+  expect(options("App")).toEqual(["All apps", "flow", "trakk"]);
 
   // Failed facets leave the options and the list alone.
   facets.mockRejectedValue(new Error("log store unavailable"));
@@ -511,6 +519,38 @@ test("the facets fill the selects; a selected value stays", async () => {
   expect(await screen.findByText("1 line")).toBeInTheDocument();
   expect(screen.queryByRole("alert")).toBeNull();
   expect(options("Host")).toEqual(["All hosts", "gone", "nas", "web1"]);
+});
+
+test("the facets are asked for again with the range or Refresh only", async () => {
+  const late = deferred<LogFacets>();
+  facets.mockReturnValueOnce(late.promise);
+  open();
+  await screen.findByText("No lines match");
+  choose("Level", "warn");
+  expect(facets).toHaveBeenCalledTimes(1);
+
+  choose("Time range", "24h");
+  expect(facets).toHaveBeenCalledTimes(2);
+  await screen.findByRole("option", { name: "nas" });
+  await act(async () =>
+    late.resolve({ apps: [], hosts: ["old"], containers: [] }),
+  );
+  expect(screen.queryByRole("option", { name: "old" })).toBeNull();
+
+  // The app names took too long: the known ones stay.
+  facets.mockResolvedValueOnce({ apps: null, hosts: ["new"], containers: [] });
+  fireEvent.click(button("Refresh"));
+  await screen.findByRole("option", { name: "new" });
+  expect(screen.getByRole("option", { name: "trakk" })).toBeInTheDocument();
+
+  // A failed request is made up for by the next search.
+  await waitFor(() => expect(button("Refresh")).toBeEnabled());
+  facets.mockRejectedValueOnce(new Error("log store unavailable"));
+  fireEvent.click(button("Refresh"));
+  expect(facets).toHaveBeenCalledTimes(4);
+  await waitFor(() => expect(button("Refresh")).toBeEnabled());
+  choose("Level", "error");
+  expect(facets).toHaveBeenCalledTimes(5);
 });
 
 test("a late Load older appends nothing to the next search", async () => {
@@ -536,12 +576,10 @@ test("a late Load older appends nothing to the next search", async () => {
 test("late answers of an earlier search are dropped", async () => {
   const first = deferred<LogPage>();
   const failing = deferred<LogPage>();
-  const firstFacets = deferred<LogFacets>();
   logs
     .mockReturnValueOnce(first.promise)
     .mockReturnValueOnce(failing.promise)
     .mockResolvedValueOnce(page([line("current")]));
-  facets.mockReturnValueOnce(firstFacets.promise);
   open();
   choose("Level", "warn");
   choose("Level", "error");
@@ -550,11 +588,9 @@ test("late answers of an earlier search are dropped", async () => {
   await act(async () => {
     first.resolve(page([line("late"), line("later")], { next: "n1" }));
     failing.reject(new Error("too late"));
-    firstFacets.resolve({ hosts: ["old"], containers: [] });
   });
   expect(screen.getByText("1 line")).toBeInTheDocument();
   expect(screen.getByText("current")).toBeInTheDocument();
   expect(screen.queryByRole("alert")).toBeNull();
-  expect(screen.queryByRole("option", { name: "old" })).toBeNull();
   expect(screen.queryByRole("button", { name: "Load older" })).toBeNull();
 });

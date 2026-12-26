@@ -5,6 +5,7 @@ import { Link, type Route } from "../router";
 const nav = [
   { to: "/", label: "Logs", route: "logs" },
   { to: "/hosts", label: "Hosts", route: "hosts" },
+  { to: "/tokens", label: "API tokens", route: "tokens" },
 ] as const;
 
 export function Header({

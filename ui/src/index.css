@@ -353,7 +353,7 @@ body {
   }
   .field {
     display: flex;
-    flex: 0 1 168px;
+    flex: 0 1 148px;
     flex-direction: column;
     gap: 5px;
     min-width: 140px;
@@ -404,6 +404,47 @@ body {
   }
   .filters .btn {
     margin-left: auto;
+  }
+
+  .form-error {
+    padding: 0 18px 14px;
+    color: var(--color-warn);
+    overflow-wrap: anywhere;
+  }
+
+  /* A new API token, readable this once. */
+  .secret {
+    margin-top: 16px;
+    padding: 14px 18px;
+  }
+  .secret b {
+    color: var(--color-ink);
+    font-weight: 500;
+  }
+  .secret-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 12px;
+    align-items: center;
+    margin: 10px 0;
+  }
+  .secret-row code {
+    flex: 1 1 280px;
+    color: var(--color-ink);
+    font: 14px var(--font-mono);
+    overflow-wrap: anywhere;
+  }
+  /* A row's quiet action. */
+  .act {
+    min-height: 24px;
+    margin-right: 14px;
+    text-decoration: underline 1px var(--color-line);
+    text-underline-offset: 3px;
+    white-space: nowrap;
+    cursor: pointer;
+  }
+  .act:hover {
+    text-decoration-color: currentColor;
   }
 
   /* The filters in force, one chip each. */
