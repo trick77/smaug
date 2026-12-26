@@ -37,7 +37,7 @@ test("the logs page says there is nothing yet and leads to the hosts", async () 
   render(<App />);
   expect(screen.getByText("No log viewer yet")).toBeInTheDocument();
   expect(await screen.findByText("jan")).toBeInTheDocument();
-  const form = screen.getByRole("button", { name: "Sign out" }).closest("form");
+  const form = screen.getByRole("button", { name: "Log out" }).closest("form");
   expect(form).toHaveAttribute("method", "post");
   expect(form).toHaveAttribute("action", "/logout");
 
@@ -93,11 +93,11 @@ test("a failed load offers a retry", async () => {
   expect(screen.queryByRole("alert")).toBeNull();
 });
 
-test("without sign-in there is no sign-out", async () => {
+test("without log-in there is no log-out", async () => {
   me.mockResolvedValue({ name: "", authDisabled: true });
   render(<App />);
-  expect(await screen.findByText("Sign-in is off")).toBeInTheDocument();
-  expect(screen.queryByRole("button", { name: "Sign out" })).toBeNull();
+  expect(await screen.findByText("Log-in is off")).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Log out" })).toBeNull();
 });
 
 test("an unknown path says so", () => {

@@ -83,7 +83,7 @@ export function HostsPage() {
   const { data: hosts, error, reload } = useApi(getHosts);
   return (
     <>
-      <h1 className="title">Hosts</h1>
+      <h1 className="sr-only">Hosts</h1>
       {error && <ErrorNote error={error} onRetry={reload} stale={!!hosts} />}
       <div className="panel">
         {hosts?.length === 0 ? (

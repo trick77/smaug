@@ -26,9 +26,10 @@
   font-display: swap;
 }
 
-/* Warm charcoal, dark only. Red and ochre are the only loud colours; green is
-   a small confirmation, everything else a warm grey. The sign-in page copies
-   this palette (backend/internal/httpapi/templates/layout.gohtml). */
+/* Warm charcoal, dark only. Red and ochre are the only loud colours; orange
+   marks the active page, green is a small confirmation, everything else a warm
+   grey. The sign-in page copies this palette
+   (backend/internal/httpapi/templates/layout.gohtml). */
 @theme {
   --color-bg: #1f1f1e;
   --color-panel: #1b1b1a;
@@ -41,6 +42,7 @@
   --color-faint: #8f8b82;
   --color-bad: #d9534f;
   --color-warn: #e0b46a;
+  --color-accent: #e8823a;
   --color-ok: #5fa97a;
   --color-off: #55534d;
   --font-sans:
@@ -86,8 +88,7 @@ body {
 }
 
 @layer components {
-  /* The page frame: the bar's line runs the full width, its content sits on
-     the page's edges. */
+  /* The page frame: the bar's content sits on the page's edges. */
   .top {
     --edge: 24px;
     display: flex;
@@ -95,13 +96,12 @@ body {
     align-items: center;
     gap: 4px;
     padding: 8px max(var(--edge), calc((100% - 1440px) / 2 + var(--edge)));
-    border-bottom: 1px solid var(--color-raised);
     font-size: 14px;
   }
   .wordmark {
     margin-right: 16px;
     color: var(--color-ink);
-    font: 500 25px/44px var(--font-serif);
+    font: 400 22px/32px var(--font-serif);
   }
   .wordmark:hover {
     text-decoration: none;
@@ -111,18 +111,17 @@ body {
     gap: 4px;
   }
   .nav a {
-    padding: 0 12px;
-    border-radius: 8px;
+    padding: 0 10px;
     color: var(--color-muted);
-    line-height: 44px;
+    line-height: 32px;
   }
   .nav a:hover {
     color: var(--color-ink);
     text-decoration: none;
   }
   .nav a.on {
-    background: var(--color-raised);
-    color: var(--color-ink);
+    box-shadow: inset 0 -1px 0 var(--color-accent);
+    color: var(--color-accent);
   }
   .user {
     display: flex;
@@ -141,21 +140,30 @@ body {
     white-space: nowrap;
   }
   .signout {
-    min-height: 44px;
-    padding: 0 12px;
-    border: 1px solid var(--color-border);
-    border-radius: 8px;
+    min-height: 32px;
     white-space: nowrap;
     cursor: pointer;
   }
   .signout:hover {
-    border-color: var(--color-line);
     color: var(--color-ink);
   }
   .page {
     max-width: 1440px;
     margin: 0 auto;
-    padding: 22px 24px 64px;
+    padding: 12px 24px 64px;
+  }
+  /* The page's heading, for screen readers only: the nav already names the
+     page. */
+  .sr-only {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    margin: -1px;
+    padding: 0;
+    overflow: hidden;
+    clip-path: inset(50%);
+    border: 0;
+    white-space: nowrap;
   }
   .title {
     margin: 0 0 18px;
@@ -356,7 +364,7 @@ body {
     display: none;
   }
   .page {
-    padding: 16px 16px 48px;
+    padding: 8px 16px 48px;
   }
   .title {
     font-size: 26px;

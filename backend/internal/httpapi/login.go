@@ -96,7 +96,7 @@ func (h *loginHandler) oidcCallback(w http.ResponseWriter, r *http.Request) {
 	}
 	if err != nil {
 		slog.WarnContext(r.Context(), "OIDC sign-in failed", "area", "login", logging.Err(err))
-		h.fail(w, r, http.StatusUnauthorized, "Sign-in did not complete.", false)
+		h.fail(w, r, http.StatusUnauthorized, "Log-in did not complete.", false)
 		return
 	}
 	slog.InfoContext(r.Context(), "OIDC sign-in", "area", "login", "user", claims.Username(), "subject", claims.Subject)
@@ -109,7 +109,7 @@ func (h *loginHandler) form(w http.ResponseWriter, r *http.Request) {
 		http.Redirect(w, r, takeNext(w, r), http.StatusSeeOther) //nolint:gosec // G710: takeNext returns only safeNext-checked local paths
 		return
 	}
-	h.render(w, r, http.StatusOK, map[string]any{"Title": "Sign in", "OIDC": h.provider() != nil})
+	h.render(w, r, http.StatusOK, map[string]any{"Title": "Log in", "OIDC": h.provider() != nil})
 }
 
 // submit is the form post. The submitted value is never echoed back or logged: a wrong token is often a right token
@@ -133,7 +133,7 @@ func (h *loginHandler) submit(w http.ResponseWriter, r *http.Request) {
 	}
 	// Minted by the token, not by a person.
 	if err := h.sessions.Issue(w, kitauth.Claims{Subject: adminTokenSubject}); err != nil {
-		httpx.ServerError(w, r, fmt.Errorf("login: issue session: %w", err), "could not sign in")
+		httpx.ServerError(w, r, fmt.Errorf("login: issue session: %w", err), "could not log in")
 		return
 	}
 	slog.InfoContext(r.Context(), "admin token sign-in", "area", "login", "ip", ip)
@@ -148,7 +148,7 @@ func (h *loginHandler) logout(w http.ResponseWriter, r *http.Request) {
 // fail renders the sign-in page again with msg. tokenError marks a failed token submit: the token form is then
 // rendered open, where the user was typing, instead of folded behind the provider button.
 func (h *loginHandler) fail(w http.ResponseWriter, r *http.Request, status int, msg string, tokenError bool) {
-	h.render(w, r, status, map[string]any{"Title": "Sign in", "Error": msg, "OIDC": h.provider() != nil,
+	h.render(w, r, status, map[string]any{"Title": "Log in", "Error": msg, "OIDC": h.provider() != nil,
 		"TokenError": tokenError})
 }
 
