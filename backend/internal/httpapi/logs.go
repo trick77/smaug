@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"strconv"
 	"strings"
 	"time"
 
@@ -17,18 +18,29 @@ import (
 )
 
 const (
-	// logPageSize is how many lines a page has, more only when its oldest timestamp has more.
-	logPageSize = 200
+	// defaultLimit and maxLimit are how many lines a page has without a limit asked for and at most, more only when
+	// its oldest timestamp has more.
+	defaultLimit = 100
+	maxLimit     = 500
+	// defaultSince is how far back a search without a start goes.
+	defaultSince = time.Hour
+	// endAhead is how far after now a search without an end goes: ingest takes an app's timestamp up to a day ahead.
+	endAhead = 24 * time.Hour
+	// levelAll asks for lines of any level and without one.
+	levelAll = "all"
 	// maxSameTime is how many lines of one timestamp a page takes.
 	maxSameTime = 1000
 	// These bound the query a request makes the log store run. It refuses one above 16 KiB, and an escaped byte takes
-	// up to 4: maxExactBytes is for host, container and the field filters' names and values together.
+	// up to 4: maxExactBytes is for app (it goes in twice), host, container and the field filters' names and values
+	// together.
 	maxSearchBytes  = 512
 	maxSearchTerms  = 16
 	maxFieldFilters = 16
 	maxExactBytes   = 3 << 10
 	// defaultLogQueryTimeout is Deps.LogQueryTimeout when unset.
 	defaultLogQueryTimeout = 30 * time.Second
+	// appsTimeout bounds the search for app names, which the answer can do without.
+	appsTimeout = 5 * time.Second
 )
 
 // logLine is one line of a logPage.
@@ -46,10 +58,18 @@ type logPage struct {
 	Next *string `json:"next"`
 	// Truncated says that lines are missing: more than maxSameTime share the page's oldest timestamp.
 	Truncated bool `json:"truncated"`
+	// What was applied, defaults filled in. The next page needs the same Start and End.
+	Start string `json:"start"`
+	End   string `json:"end"`
+	Level string `json:"level"`
+	Limit int    `json:"limit"`
 }
 
 // logFacets is GET /api/v1/logs/facets' answer: who logged in the range.
 type logFacets struct {
+	// Apps is the names apps give themselves; raw lines have only their container's. Null when finding them took too
+	// long.
+	Apps       []string `json:"apps"`
 	Hosts      []string `json:"hosts"`
 	Containers []string `json:"containers"`
 }
@@ -59,7 +79,7 @@ func (a *api) getLogs(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, http.StatusServiceUnavailable, "no log store")
 		return
 	}
-	f, err := logFilter(r)
+	f, end, err := logFilter(r, a.d.Now())
 	if err != nil {
 		httpx.WriteError(w, http.StatusBadRequest, err.Error())
 		return
@@ -69,7 +89,11 @@ func (a *api) getLogs(w http.ResponseWriter, r *http.Request) {
 		a.logStoreDown(w, r, err)
 		return
 	}
-	page := logPage{Lines: make([]logLine, 0, len(recs)), Truncated: truncated}
+	page := logPage{Lines: make([]logLine, 0, len(recs)), Truncated: truncated, Start: logTime(f.Start),
+		End: logTime(end), Level: levelAll, Limit: f.Limit}
+	if f.MinLevel > logdb.LevelNone {
+		page.Level = f.MinLevel.String()
+	}
 	for _, rec := range recs {
 		page.Lines = append(page.Lines, logLine{Time: logTime(rec.Time), Msg: rec.Msg,
 			Level: logdb.LevelOf(rec.Fields["log.level"]).String(), Fields: rec.Fields})
@@ -83,9 +107,8 @@ func (a *api) getLogs(w http.ResponseWriter, r *http.Request) {
 // logPage reads f's newest lines. more reports that older ones may follow, before the last one's time. For that a page
 // never ends inside a timestamp: the next one, asking for strictly older lines, would skip the rest of it.
 func (a *api) logPage(ctx context.Context, f logdb.Filter) (recs []logdb.Record, more, truncated bool, err error) {
-	f.Limit = logPageSize
 	recs, err = a.queryLogs(ctx, f)
-	if err != nil || len(recs) < logPageSize {
+	if err != nil || len(recs) < f.Limit {
 		return recs, false, false, err
 	}
 	oldest := recs[len(recs)-1].Time
@@ -114,7 +137,7 @@ func (a *api) queryLogs(ctx context.Context, f logdb.Filter) ([]logdb.Record, er
 }
 
 func (a *api) getLogFacets(w http.ResponseWriter, r *http.Request) {
-	if a.d.LogStreamValues == nil {
+	if a.d.LogStreamValues == nil || a.d.LogFieldValues == nil {
 		httpx.WriteError(w, http.StatusServiceUnavailable, "no log store")
 		return
 	}
@@ -123,24 +146,33 @@ func (a *api) getLogFacets(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, http.StatusBadRequest, "malformed query string")
 		return
 	}
-	start, end, err := logRange(q)
+	start, end, err := logRange(q, a.d.Now())
 	if err != nil {
 		httpx.WriteError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	values := func(field string) ([]string, error) {
-		ctx, cancel := context.WithTimeout(r.Context(), a.d.LogQueryTimeout)
+	type reader = func(ctx context.Context, field string, start, end time.Time) ([]string, error)
+	values := func(read reader, field string, timeout time.Duration) ([]string, error) {
+		ctx, cancel := context.WithTimeout(r.Context(), timeout)
 		defer cancel()
-		v, err := a.d.LogStreamValues(ctx, field, start, end)
-		return append([]string{}, v...), err // never null in the answer
+		v, err := read(ctx, field, start, end)
+		if err != nil {
+			return nil, err
+		}
+		return append([]string{}, v...), nil // not null in the answer
 	}
 	var facets logFacets
-	if facets.Hosts, err = values("host"); err == nil {
-		facets.Containers, err = values("container")
+	if facets.Hosts, err = values(a.d.LogStreamValues, "host", a.d.LogQueryTimeout); err == nil {
+		facets.Containers, err = values(a.d.LogStreamValues, "container", a.d.LogQueryTimeout)
 	}
 	if err != nil {
 		a.logStoreDown(w, r, err)
 		return
+	}
+	// A scan of the range, unlike the two from the index: too slow a one must not cost their answer.
+	facets.Apps, err = values(a.d.LogFieldValues, logdb.AppField, min(a.d.LogQueryTimeout, appsTimeout))
+	if err != nil {
+		a.d.Log.WarnContext(r.Context(), "app names not read", logging.Err(err))
 	}
 	httpx.WriteJSON(w, http.StatusOK, facets)
 }
@@ -153,55 +185,83 @@ func (a *api) logStoreDown(w http.ResponseWriter, r *http.Request, err error) {
 
 func logTime(t time.Time) string { return t.UTC().Format(time.RFC3339Nano) }
 
-// logFilter reads GET /api/v1/logs' parameters. Its errors are for the caller.
-func logFilter(r *http.Request) (logdb.Filter, error) {
+// logFilter reads GET /api/v1/logs' parameters. end is the range's, f.End the page's. Its errors are for the caller.
+func logFilter(r *http.Request, now time.Time) (f logdb.Filter, end time.Time, err error) {
 	// Not URL.Query, which drops a malformed pair: a filter lost that way shows lines nobody asked for.
 	q, err := url.ParseQuery(r.URL.RawQuery)
 	if err != nil {
-		return logdb.Filter{}, errors.New("malformed query string")
+		return f, end, errors.New("malformed query string")
 	}
-	f := logdb.Filter{Host: q.Get("host"), Container: q.Get("container"), Stream: q.Get("stream")}
-	if f.Start, f.End, err = logRange(q); err != nil {
-		return f, err
+	f = logdb.Filter{App: q.Get("app"), Host: q.Get("host"), Container: q.Get("container"), Stream: q.Get("stream")}
+	if f.Start, end, err = logRange(q, now); err != nil {
+		return f, end, err
 	}
+	f.End = end
 	if q.Get("before") != "" {
 		before, err := timeParam(q, "before")
 		if err != nil {
-			return f, err
+			return f, end, err
 		}
-		if before.Before(f.Start) || before.After(f.End) {
-			return f, errors.New("before is outside start and end")
+		if before.Before(f.Start) || before.After(end) {
+			return f, end, errors.New("before is outside start and end")
 		}
 		f.End = before
 	}
 	if len(q.Get("q")) > maxSearchBytes {
-		return f, fmt.Errorf("q is longer than %d bytes", maxSearchBytes)
+		return f, end, fmt.Errorf("q is longer than %d bytes", maxSearchBytes)
 	}
 	if f.Terms = strings.Fields(q.Get("q")); len(f.Terms) > maxSearchTerms {
-		return f, fmt.Errorf("q has more than %d words", maxSearchTerms)
+		return f, end, fmt.Errorf("q has more than %d words", maxSearchTerms)
 	}
 	switch f.Stream {
 	case "", agentwire.StreamStdout, agentwire.StreamStderr:
 	default:
-		return f, errors.New("stream must be stdout or stderr")
+		return f, end, errors.New("stream must be stdout or stderr")
 	}
-	if name := q.Get("level"); name != "" {
-		var ok bool
-		if f.MinLevel, ok = logdb.ParseLevel(name); !ok {
-			return f, errors.New("level must be debug, info, warn or error")
-		}
+	if f.MinLevel, err = levelParam(q.Get("level")); err != nil {
+		return f, end, err
+	}
+	if f.Limit, err = limitParam(q.Get("limit")); err != nil {
+		return f, end, err
 	}
 	if f.Fields, err = fieldFilters(q["field"]); err != nil {
-		return f, err
+		return f, end, err
 	}
-	size := len(f.Host) + len(f.Container)
+	size := 2*len(f.App) + len(f.Host) + len(f.Container)
 	for _, ff := range f.Fields {
 		size += len(ff.Name) + len(ff.Value)
 	}
 	if size > maxExactBytes {
-		return f, fmt.Errorf("host, container and field are longer than %d bytes together", maxExactBytes)
+		return f, end, fmt.Errorf("app (counted twice), host, container and field are longer than %d bytes together",
+			maxExactBytes)
 	}
-	return f, nil
+	return f, end, nil
+}
+
+// levelParam is the lowest level asked for: warn when none is named, LevelNone (any line) for "all".
+func levelParam(name string) (logdb.Level, error) {
+	switch name {
+	case "":
+		return logdb.LevelWarn, nil
+	case levelAll:
+		return logdb.LevelNone, nil
+	}
+	l, ok := logdb.ParseLevel(name)
+	if !ok {
+		return l, errors.New("level must be debug, info, warn, error or all")
+	}
+	return l, nil
+}
+
+func limitParam(s string) (int, error) {
+	if s == "" {
+		return defaultLimit, nil
+	}
+	n, err := strconv.Atoi(s)
+	if err != nil || n < 1 || n > maxLimit {
+		return 0, fmt.Errorf("limit must be 1 to %d", maxLimit)
+	}
+	return n, nil
 }
 
 // fieldFilters reads the "field" parameters, each name=value.
@@ -223,13 +283,31 @@ func fieldFilters(params []string) ([]logdb.FieldFilter, error) {
 	return out, nil
 }
 
-// logRange reads the required parameters start and end.
-func logRange(q url.Values) (start, end time.Time, err error) {
-	if start, err = timeParam(q, "start"); err != nil {
-		return start, end, err
+// logRange reads the range: since, or start and end. Without a start it begins defaultSince before the end asked for,
+// else before now; without an end it goes on to endAhead after now.
+func logRange(q url.Values, now time.Time) (start, end time.Time, err error) {
+	hasStart, hasEnd := q.Get("start") != "", q.Get("end") != ""
+	start, end = now.Add(-defaultSince), now.Add(endAhead)
+	if s := q.Get("since"); s != "" {
+		if hasStart || hasEnd {
+			return start, end, errors.New("since excludes start and end")
+		}
+		d, err := time.ParseDuration(s)
+		if err != nil || d <= 0 {
+			return start, end, errors.New("since must be a duration such as 15m or 24h")
+		}
+		return now.Add(-d), end, nil
 	}
-	if end, err = timeParam(q, "end"); err != nil {
-		return start, end, err
+	if hasEnd {
+		if end, err = timeParam(q, "end"); err != nil {
+			return start, end, err
+		}
+		start = end.Add(-defaultSince)
+	}
+	if hasStart {
+		if start, err = timeParam(q, "start"); err != nil {
+			return start, end, err
+		}
 	}
 	if !start.Before(end) {
 		return start, end, errors.New("start must be before end")

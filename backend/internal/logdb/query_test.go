@@ -76,6 +76,9 @@ func TestQuery_logsQL(t *testing.T) {
 		"host":      {Filter{Host: "h"}, `"host":="h"`},
 		"container": {Filter{Container: "c"}, `"container":="c"`},
 		"stream":    {Filter{Stream: "stderr"}, `"stream":="stderr"`},
+		"app":       {Filter{App: "a"}, `("service.name":="a" or "container":="a")`},
+		"app and host": {Filter{App: `a") or *`, Host: "h"},
+			`"host":="h" ("service.name":="a\") or *" or "container":="a\") or *")`},
 		"debug": {Filter{MinLevel: LevelDebug},
 			`"log.level":~"(?i)^(debug|info|warn|warning|error|err|fatal|critical|panic)$"`},
 		"warn":  {Filter{MinLevel: LevelWarn}, `"log.level":~"(?i)^(warn|warning|error|err|fatal|critical|panic)$"`},
@@ -181,6 +184,18 @@ func TestStreamValues(t *testing.T) {
 		"end": {"2026-12-24T11:00:00.000000001Z"}}
 	if !reflect.DeepEqual(*got, want) {
 		t.Errorf("arguments =\n%v, want\n%v", *got, want)
+	}
+}
+
+func TestFieldValues(t *testing.T) {
+	c, got := answering(t, "/select/logsql/field_values",
+		`{"values":[{"value":"","hits":9},{"value":"trakk","hits":3},{"value":"flow","hits":1}]}`)
+	values, err := c.FieldValues(t.Context(), AppField, from, to)
+	if err != nil || !reflect.DeepEqual(values, []string{"flow", "trakk"}) {
+		t.Errorf("FieldValues = %v, %v", values, err)
+	}
+	if f := got.Get("field"); f != "service.name" {
+		t.Errorf("field = %q", f)
 	}
 }
 

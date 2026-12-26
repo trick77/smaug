@@ -54,6 +54,7 @@ func logFixture(t *testing.T, change ...func(*Deps)) (*fixture, *fakeLogs) {
 	wire := func(d *Deps) {
 		d.QueryLogs = logs.query
 		d.LogStreamValues = func(context.Context, string, time.Time, time.Time) ([]string, error) { return nil, logs.err }
+		d.LogFieldValues = d.LogStreamValues
 	}
 	return newFixture(t, append([]func(*Deps){wire}, change...)...), logs
 }
@@ -86,11 +87,11 @@ func TestLogs_signedOut(t *testing.T) {
 func TestLogs_params(t *testing.T) {
 	fx, logs := logFixture(t)
 	const at = "2026-12-24T09:30:00.000000001Z"
-	fx.admin(t, logsPath("q", "  Two \t words ", "host", "h", "container", "c", "stream", "stderr", "level", "warn",
+	fx.admin(t, logsPath("q", "  Two \t words ", "app", "a", "limit", "7", "host", "h", "container", "c", "stream", "stderr", "level", "warn",
 		"field", "labels.a=b=c", "field", "x=", "before", at), &logPage{})
 	want := logdb.Filter{Start: logStart, End: logStart.Add(30*time.Minute + 1), Terms: []string{"Two", "words"},
-		Host: "h", Container: "c", Stream: "stderr", MinLevel: logdb.LevelWarn,
-		Fields: []logdb.FieldFilter{{Name: "labels.a", Value: "b=c"}, {Name: "x"}}, Limit: logPageSize}
+		App: "a", Host: "h", Container: "c", Stream: "stderr", MinLevel: logdb.LevelWarn,
+		Fields: []logdb.FieldFilter{{Name: "labels.a", Value: "b=c"}, {Name: "x"}}, Limit: 7}
 	if len(logs.got) != 1 || !reflect.DeepEqual(logs.got[0], want) {
 		t.Errorf("filter = %+v, want %+v", logs.got, want)
 	}
@@ -100,13 +101,53 @@ func TestLogs_params(t *testing.T) {
 	}
 }
 
+// The answer says what was applied: a caller that named nothing must see that quieter lines were left out.
+func TestLogs_defaults(t *testing.T) {
+	fx, logs := logFixture(t) // it is 10:00
+	const hourAgo, tomorrow = "2026-12-24T09:00:00Z", "2026-12-25T10:00:00Z"
+	for query, want := range map[string]logPage{
+		"":                 {Start: hourAgo, End: tomorrow, Level: "warn", Limit: 100},
+		"level=&limit=":    {Start: hourAgo, End: tomorrow, Level: "warn", Limit: 100},
+		"level=all":        {Start: hourAgo, End: tomorrow, Level: "all", Limit: 100},
+		"level=debug":      {Start: hourAgo, End: tomorrow, Level: "debug", Limit: 100},
+		"limit=500":        {Start: hourAgo, End: tomorrow, Level: "warn", Limit: 500},
+		"since=90m":        {Start: "2026-12-24T08:30:00Z", End: tomorrow, Level: "warn", Limit: 100},
+		"start=" + hourAgo: {Start: hourAgo, End: tomorrow, Level: "warn", Limit: 100},
+		"end=" + hourAgo:   {Start: "2026-12-24T08:00:00Z", End: hourAgo, Level: "warn", Limit: 100},
+		// The range stays the whole one on a later page.
+		"before=2026-12-24T09:30:00Z": {Start: hourAgo, End: tomorrow, Level: "warn", Limit: 100},
+	} {
+		logs.got = nil
+		var got logPage
+		fx.admin(t, "/api/v1/logs?"+query, &got)
+		want.Lines = []logLine{}
+		if !reflect.DeepEqual(got, want) {
+			t.Errorf("%q: answer = %+v, want %+v", query, got, want)
+		}
+		f := logs.got[0]
+		level := "all"
+		if f.MinLevel > logdb.LevelNone {
+			level = f.MinLevel.String()
+		}
+		if logTime(f.Start) != want.Start || level != want.Level || f.Limit != want.Limit {
+			t.Errorf("%q: the store was asked for %+v", query, f)
+		}
+	}
+}
+
 func TestLogs_badParams(t *testing.T) {
 	fx, logs := logFixture(t)
 	const start, end = "start=2026-12-24T09:00:00Z", "end=2026-12-24T10:00:00Z"
 	many := func(n int, name, value string) []string { return slices.Repeat([]string{name, value}, n) }
 	for name, path := range map[string]string{
-		"no start":         "/api/v1/logs?" + end,
-		"no end":           "/api/v1/logs?" + start,
+		"since and start":  "/api/v1/logs?since=1h&" + start,
+		"since and end":    "/api/v1/logs?since=1h&" + end,
+		"since in days":    "/api/v1/logs?since=7d",
+		"since negative":   "/api/v1/logs?since=-1h",
+		"limit 0":          logsPath("limit", "0"),
+		"limit too high":   logsPath("limit", "501"),
+		"limit no number":  logsPath("limit", "x"),
+		"app too long":     logsPath("app", strings.Repeat("x", maxExactBytes/2+1)),
 		"start no time":    "/api/v1/logs?start=yesterday&" + end,
 		"end no time":      "/api/v1/logs?end=1766566800&" + start,
 		"empty range":      "/api/v1/logs?" + start + "&end=2026-12-24T09:00:00Z",
@@ -125,7 +166,6 @@ func TestLogs_badParams(t *testing.T) {
 		"field wildcard":   logsPath("field", "lab*=x"),
 		"too many fields":  logsPath(many(maxFieldFilters+1, "field", "a=b")...),
 		"filters too long": logsPath("host", strings.Repeat("x", maxExactBytes), "field", "a="),
-		"facets no start":  "/api/v1/logs/facets?" + end,
 		"facets reversed":  "/api/v1/logs/facets?" + start + "&end=2026-12-24T08:00:00Z",
 		"facets malformed": "/api/v1/logs/facets?" + start + "&" + end + "&x=%zz",
 	} {
@@ -166,7 +206,7 @@ func TestLogs_unavailable(t *testing.T) {
 // The second read of a page, for the rest of its oldest timestamp, fails like the first.
 func TestLogs_secondReadFails(t *testing.T) {
 	logs := &fakeLogs{}
-	for i := range logPageSize {
+	for i := range defaultLimit {
 		logs.add(logStart.Add(time.Duration(i)), "m")
 	}
 	fx := newFixture(t, func(d *Deps) {
@@ -194,6 +234,7 @@ func TestLogs_timeout(t *testing.T) {
 		d.LogStreamValues = func(ctx context.Context, _ string, _, _ time.Time) ([]string, error) {
 			return nil, block(ctx)
 		}
+		d.LogFieldValues = d.LogStreamValues
 	})
 	for _, path := range []string{logsPath(), "/api/v1/logs/facets?start=2026-12-24T09:00:00Z&end=2026-12-24T10:00:00Z"} {
 		answer := make(chan int, 1)
@@ -208,8 +249,9 @@ func TestLogs_timeout(t *testing.T) {
 }
 
 func TestLogs_answer(t *testing.T) {
+	const applied = `"start":"2026-12-24T09:00:00Z","end":"2026-12-24T10:00:00Z","level":"warn","limit":100}` + "\n"
 	fx, logs := logFixture(t)
-	if rec := fx.adminGet(logsPath()); rec.Body.String() != `{"lines":[],"next":null,"truncated":false}`+"\n" {
+	if rec := fx.adminGet(logsPath()); rec.Body.String() != `{"lines":[],"next":null,"truncated":false,`+applied {
 		t.Errorf("no lines: %s", rec.Body)
 	}
 	cet := time.FixedZone("CET", 3600)
@@ -220,7 +262,7 @@ func TestLogs_answer(t *testing.T) {
 	want := `{"lines":[` +
 		`{"time":"2026-12-24T09:00:02.000000001Z","msg":"b","level":"warn","fields":{"log.level":"WARNING"}},` +
 		`{"time":"2026-12-24T09:00:00Z","msg":"a","level":"","fields":{"format":"raw"}}],` +
-		`"next":null,"truncated":false}` + "\n"
+		`"next":null,"truncated":false,` + applied
 	if rec := fx.adminGet(logsPath()); rec.Body.String() != want {
 		t.Errorf("answer =\n%swant\n%s", rec.Body, want)
 	}
@@ -229,7 +271,7 @@ func TestLogs_answer(t *testing.T) {
 func TestLogFacets(t *testing.T) {
 	const path = "/api/v1/logs/facets?start=2026-12-24T09:00:00Z&end=2026-12-24T10:00:00Z"
 	fx, _ := logFixture(t)
-	if rec := fx.adminGet(path); rec.Body.String() != `{"hosts":[],"containers":[]}`+"\n" {
+	if rec := fx.adminGet(path); rec.Body.String() != `{"apps":[],"hosts":[],"containers":[]}`+"\n" {
 		t.Errorf("no values: %s", rec.Body)
 	}
 	fx, _ = logFixture(t, func(d *Deps) {
@@ -239,17 +281,41 @@ func TestLogFacets(t *testing.T) {
 			}
 			return []string{field + "1", field + "2"}, nil
 		}
+		d.LogFieldValues = func(_ context.Context, field string, _, _ time.Time) ([]string, error) {
+			if field != "service.name" {
+				t.Errorf("field = %q", field)
+			}
+			return []string{"flow"}, nil
+		}
 	})
-	want := `{"hosts":["host1","host2"],"containers":["container1","container2"]}` + "\n"
+	want := `{"apps":["flow"],"hosts":["host1","host2"],"containers":["container1","container2"]}` + "\n"
 	if rec := fx.adminGet(path); rec.Body.String() != want {
 		t.Errorf("facets = %s, want %s", rec.Body, want)
 	}
 }
 
+// The app names need a scan: when that fails, hosts and containers are answered all the same.
+func TestLogFacets_withoutApps(t *testing.T) {
+	var hubLog bytes.Buffer
+	fx, _ := logFixture(t, func(d *Deps) {
+		d.Log = slog.New(slog.NewTextHandler(&hubLog, nil))
+		d.LogFieldValues = func(context.Context, string, time.Time, time.Time) ([]string, error) {
+			return nil, errors.New("too slow")
+		}
+	})
+	rec := fx.adminGet("/api/v1/logs/facets")
+	if rec.Code != http.StatusOK || rec.Body.String() != `{"apps":null,"hosts":[],"containers":[]}`+"\n" {
+		t.Errorf("facets = %d %s", rec.Code, rec.Body)
+	}
+	if !strings.Contains(hubLog.String(), "too slow") {
+		t.Errorf("the failure is not in the hub's log: %s", hubLog.String())
+	}
+}
+
 // walk reads all pages, newest first, and runs between after each that has a next one.
-func (fx *fixture) walk(t *testing.T, between func()) (pages []logPage, msgs []string) {
+func (fx *fixture) walk(t *testing.T, limit string, between func()) (pages []logPage, msgs []string) {
 	t.Helper()
-	path := logsPath()
+	path := logsPath("limit", limit)
 	for len(pages) < 10 {
 		var p logPage
 		fx.admin(t, path, &p)
@@ -261,7 +327,7 @@ func (fx *fixture) walk(t *testing.T, between func()) (pages []logPage, msgs []s
 			return pages, msgs
 		}
 		between()
-		path = logsPath("before", *p.Next)
+		path = logsPath("limit", limit, "before", *p.Next)
 	}
 	t.Fatal("the pages do not end")
 	return nil, nil
@@ -284,7 +350,7 @@ func TestLogs_paging(t *testing.T) {
 		logs.add(at, msg)
 		want = append(want, msg)
 	}
-	pages, got := fx.walk(t, func() {
+	pages, got := fx.walk(t, "200", func() {
 		// Lines that arrive while someone reads on, newer than the page just read.
 		logs.add(logStart.Add(59*time.Minute), "late")
 		logs.add(same.Add(time.Nanosecond), "late")
@@ -305,11 +371,11 @@ func TestLogs_paging(t *testing.T) {
 // Exactly one full page: the store cannot say that it was all, so an empty page follows.
 func TestLogs_fullPage(t *testing.T) {
 	fx, logs := logFixture(t)
-	for i := range logPageSize {
+	for i := range defaultLimit {
 		logs.add(logStart.Add(time.Duration(i)), "m")
 	}
-	if pages, got := fx.walk(t, func() {}); len(got) != logPageSize || len(pages) != 2 {
-		t.Errorf("%d lines on %d pages, want %d on 2", len(got), len(pages), logPageSize)
+	if pages, got := fx.walk(t, "", func() {}); len(got) != defaultLimit || len(pages) != 2 {
+		t.Errorf("%d lines on %d pages, want %d on 2", len(got), len(pages), defaultLimit)
 	}
 }
 
@@ -337,7 +403,7 @@ func TestLogs_truncated(t *testing.T) {
 // Retention may drop a page's oldest lines between its two reads: they stay on the page, which has read them.
 func TestLogs_droppedBetweenReads(t *testing.T) {
 	logs := &fakeLogs{}
-	for i := range logPageSize {
+	for i := range defaultLimit {
 		logs.add(logStart.Add(time.Duration(i)), "m")
 	}
 	fx := newFixture(t, func(d *Deps) {
@@ -348,7 +414,7 @@ func TestLogs_droppedBetweenReads(t *testing.T) {
 		}
 	})
 	var p logPage
-	if fx.admin(t, logsPath(), &p); len(p.Lines) != logPageSize || p.Next == nil {
-		t.Errorf("%d lines, next %v, want %d and one", len(p.Lines), p.Next, logPageSize)
+	if fx.admin(t, logsPath(), &p); len(p.Lines) != defaultLimit || p.Next == nil {
+		t.Errorf("%d lines, next %v, want %d and one", len(p.Lines), p.Next, defaultLimit)
 	}
 }
