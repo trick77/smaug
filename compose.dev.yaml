@@ -51,6 +51,7 @@ services:
     command:
       - -storageDataPath=/data
       - -retentionPeriod=30d
+      - -search.maxQueryDuration=2m
     volumes:
       - ./data/compose-dev/victorialogs:/data
     healthcheck:

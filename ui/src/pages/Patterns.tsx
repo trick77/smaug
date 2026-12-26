@@ -329,20 +329,29 @@ function Row({
 }) {
   const [open, setOpen] = useState(false);
   const [sending, setSending] = useState(false);
-  const [error, setError] = useState<Error>();
+  // The action that failed: a retry must not turn into the other one when the
+  // hub did it and only its answer was lost.
+  const [failure, setFailure] = useState<{ mute: boolean; error: Error }>();
+  // A new list says what holds now, an error from before it does not.
+  const [seen, setSeen] = useState(result);
+  if (seen !== result) {
+    setSeen(result);
+    setFailure(undefined);
+  }
 
-  const toggleMute = async () => {
+  const setMuted = async (mute: boolean) => {
     setSending(true);
-    setError(undefined);
+    setFailure(undefined);
     try {
-      await (p.muted ? unmutePattern(p.id) : mutePattern(p.id));
+      await (mute ? mutePattern(p.id) : unmutePattern(p.id));
       onMuted();
     } catch (err) {
-      setError(toError(err));
+      setFailure({ mute, error: toError(err) });
     } finally {
       setSending(false);
     }
   };
+  const toggleMute = () => void setMuted(!p.muted);
   const action = p.muted ? "Unmute" : "Mute";
   // Also until the list says what the click has changed.
   const busy = sending || stale;
@@ -395,16 +404,20 @@ function Row({
               className="act"
               aria-label={`Unmute ${p.template}`}
               disabled={busy}
-              onClick={() => void toggleMute()}
+              onClick={toggleMute}
             >
               Unmute
             </button>
           </div>
         )}
       </div>
-      {error && (
+      {failure && (
         <div className="perror">
-          <ErrorNote error={error} onRetry={() => void toggleMute()} />
+          <ErrorNote
+            label={failure.mute ? "Could not mute" : "Could not unmute"}
+            error={failure.error}
+            onRetry={() => void setMuted(failure.mute)}
+          />
         </div>
       )}
       {open && (
@@ -421,7 +434,7 @@ function Row({
               type="button"
               className="btn"
               disabled={busy}
-              onClick={() => void toggleMute()}
+              onClick={toggleMute}
             >
               {action}
             </button>

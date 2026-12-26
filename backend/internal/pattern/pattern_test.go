@@ -107,6 +107,38 @@ func TestMask(t *testing.T) {
 	}
 }
 
+func TestMask_control(t *testing.T) {
+	for in, want := range map[string]string{
+		"\x1b[2m2026-12-24T09:30:00.123Z\x1b[0m \x1b[32m INFO\x1b[0m started": "<*> INFO started",
+		"\x1b[32m17\x1b[0m items":     "<*> items",
+		"\x1b[1;38;5;196mred\x1b[m x": "red x",
+		"\x1b[2K\x1b[?25lup":          "up", // no colours, but the same form
+		"up\x1b":                      "up",
+		"up\x1b[":                     "up",
+		"up \x1b[32":                  "up",
+		"\x1b[3\x1b[0m up":            "[<*> up", // malformed: only its ESC goes
+		"\x1b[é up":                   "[é up",
+		"a\x00b\x07\x7f c\u009b":      "ab c",
+		"a\tb\r\nc\u0085d":            "a b c d",
+		"\xff\x1b[0m\x80":             "\xff\x80",
+		"\x1b[0m":                     "",
+	} {
+		if got := Mask(in); got != want {
+			t.Errorf("Mask(%q)\n got %q\nwant %q", in, got, want)
+		}
+	}
+}
+
+func TestPrintable_clean(t *testing.T) {
+	const s = "2026-12-24 [32m é\tup\n"
+	if got := printable(s); got != s {
+		t.Errorf("printable(%q) = %q", s, got)
+	}
+	if n := testing.AllocsPerRun(100, func() { printable(s) }); n != 0 {
+		t.Errorf("%v allocations for a message without escapes", n)
+	}
+}
+
 func TestMask_cut(t *testing.T) {
 	x := func(n int) string { return strings.Repeat("x", n) }
 	tests := []struct{ name, in, want string }{
@@ -132,7 +164,8 @@ func TestMask_cut(t *testing.T) {
 }
 
 func FuzzMask(f *testing.F) {
-	for _, s := range []string{"", "a 1", `"`, "'a", "\xff\x80", "::", "1.", "a://", "Dec 24 09:30:00", "\\", "0x", "-1"} {
+	for _, s := range []string{"", "a 1", `"`, "'a", "\xff\x80", "::", "1.", "a://", "Dec 24 09:30:00", "\\", "0x", "-1",
+		"\x1b[32m17\x1b[0m", "\x1b["} {
 		f.Add(s)
 	}
 	f.Fuzz(func(t *testing.T, s string) {
@@ -155,6 +188,7 @@ func BenchmarkMask(b *testing.B) {
 		"spaces": strings.Repeat(" ", 256<<10),
 		"units":  strings.Repeat("1k-", 87<<10),
 		"dotted": strings.Repeat("1.", 128<<10),
+		"escape": strings.Repeat("\x1b[1", 87<<10),
 	} {
 		b.Run(name, func(b *testing.B) {
 			b.SetBytes(int64(len(s)))

@@ -23,9 +23,12 @@ const me = vi.mocked(getMe);
 
 beforeEach(() => {
   hosts.mockReset();
-  vi.mocked(getLogs)
-    .mockReset()
-    .mockResolvedValue({ lines: [], next: null, truncated: false });
+  vi.mocked(getLogs).mockReset().mockResolvedValue({
+    lines: [],
+    patterns: {},
+    next: null,
+    truncated: false,
+  });
   vi.mocked(getLogFacets)
     .mockReset()
     .mockResolvedValue({ apps: [], hosts: [], containers: [] });

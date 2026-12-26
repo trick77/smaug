@@ -32,20 +32,26 @@ type Record struct {
 
 // Client is one VictoriaLogs server. Safe for concurrent use.
 type Client struct {
-	base string
-	hc   *http.Client
+	base    string
+	hc      *http.Client
+	statsHC *http.Client // for stats queries only
 }
 
 // New builds a Client for base, scheme and host without a trailing slash. No client timeout: a caller's context bounds
 // each request, and a live tail has no end. Redirects are not followed: a 302 turns a POST into a GET without the body,
 // whose 200 would pass for stored records.
 func New(base string) *Client {
-	return &Client{base: base, hc: &http.Client{
-		Transport: &http.Transport{
-			MaxIdleConnsPerHost: 8, IdleConnTimeout: 90 * time.Second, ResponseHeaderTimeout: 30 * time.Second,
-		},
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-	}}
+	client := func(headerTimeout time.Duration) *http.Client {
+		return &http.Client{
+			Transport: &http.Transport{
+				MaxIdleConnsPerHost: 8, IdleConnTimeout: 90 * time.Second, ResponseHeaderTimeout: headerTimeout,
+			},
+			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+		}
+	}
+	// The store sends nothing of a stats answer, its header included, before the scan has ended: a header timeout would
+	// cut a long one whatever its caller allows. Only the context bounds it.
+	return &Client{base: base, hc: client(30 * time.Second), statsHC: client(0)}
 }
 
 // Insert writes recs, in order. streamFields name the fields that identify a log stream. It returns nil only after

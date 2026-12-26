@@ -1,6 +1,7 @@
 package logdb
 
 import (
+	"context"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -55,9 +56,11 @@ func TestPatternHits(t *testing.T) {
 		want string
 	}{
 		"one": {Filter{}, []string{"a"}, time.Minute,
-			`* "pattern":in("a") | stats by ("pattern", _time:60000000000ns) count() as hits`},
+			`* "pattern":in("a") | stats by ("pattern", _time:60000000000ns offset 0ns) count() as hits`},
+		"start within the store's step": {Filter{}, []string{"a"}, 7 * time.Minute,
+			`* "pattern":in("a") | stats by ("pattern", _time:420000000000ns offset 120000000000ns) count() as hits`},
 		"several, odd step": {Filter{Host: "h", Limit: 5}, []string{"a", "", `b")`}, 37500 * time.Millisecond,
-			`"host":="h" "pattern":in("a","b\")") | stats by ("pattern", _time:37500000000ns) count() as hits`},
+			`"host":="h" "pattern":in("a","b\")") | stats by ("pattern", _time:37500000000ns offset 0ns) count() as hits`},
 	} {
 		t.Run(name, func(t *testing.T) {
 			c, got := answering(t, "/select/logsql/query",
@@ -78,6 +81,72 @@ func TestPatternHits(t *testing.T) {
 				t.Errorf("arguments =\n%v, want\n%v", *got, args)
 			}
 		})
+	}
+}
+
+// The store's steps begin at n*step - offset.
+func TestStepOffset(t *testing.T) {
+	for _, tc := range []struct {
+		start string
+		step  time.Duration
+		want  time.Duration
+	}{
+		{"2026-12-24T12:00:00Z", time.Hour, 0},
+		{"2026-12-24T12:37:00Z", time.Hour, 23 * time.Minute},
+		{"2026-12-24T09:37:00Z", 37500 * time.Millisecond, 30 * time.Second},
+		{"2026-12-24T12:59:59.999999999Z", time.Hour, 1},
+		{"1969-12-31T23:37:00Z", time.Hour, 23 * time.Minute},
+	} {
+		start, err := time.Parse(time.RFC3339, tc.start)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if got := stepOffset(start, tc.step); got != int64(tc.want) {
+			t.Errorf("offset of %s by %s = %s, want %s", tc.start, tc.step, time.Duration(got), tc.want)
+		}
+	}
+	if got := stepOffset(time.Time{}, time.Hour); got != stepOffset(minTime, time.Hour) {
+		t.Errorf("offset of the zero time = %s, not that of the first one the store knows", time.Duration(got))
+	}
+}
+
+func TestStats_timeout(t *testing.T) {
+	c, got := answering(t, "/select/logsql/query", "")
+	ctx, cancel := context.WithTimeout(t.Context(), time.Hour)
+	defer cancel()
+	for name, ask := range map[string]func() error{
+		"PatternCounts": func() error { _, err := c.PatternCounts(ctx, Filter{}); return err },
+		"PatternHits":   func() error { _, err := c.PatternHits(ctx, Filter{}, []string{"a"}, time.Second); return err },
+	} {
+		if err := ask(); err != nil {
+			t.Fatalf("%s: %v", name, err)
+		}
+		if d, err := time.ParseDuration(got.Get("timeout")); err != nil || d <= 0 || d > time.Hour {
+			t.Errorf("%s: timeout = %q, want what the hour has left", name, got.Get("timeout"))
+		}
+	}
+	over, cancelOver := context.WithDeadline(t.Context(), time.Unix(0, 0))
+	defer cancelOver()
+	if arg := timeoutArg(over); arg != "1ms" { // 0 is the store's default
+		t.Errorf("timeout past the deadline = %q, want 1ms", arg)
+	}
+}
+
+// The store sends no header before a scan has ended.
+func TestStats_noHeaderTimeout(t *testing.T) {
+	c, _ := answering(t, "/select/logsql/query", "")
+	if d := c.statsHC.Transport.(*http.Transport).ResponseHeaderTimeout; d != 0 {
+		t.Errorf("stats queries wait %s for the header, want no limit", d)
+	}
+	if d := c.hc.Transport.(*http.Transport).ResponseHeaderTimeout; d == 0 {
+		t.Error("other requests have no header timeout")
+	}
+	c.hc = nil // would panic if used
+	if _, err := c.PatternCounts(t.Context(), Filter{}); err != nil {
+		t.Errorf("PatternCounts: %v", err)
+	}
+	if _, err := c.PatternHits(t.Context(), Filter{}, []string{"a"}, time.Second); err != nil {
+		t.Errorf("PatternHits: %v", err)
 	}
 }
 

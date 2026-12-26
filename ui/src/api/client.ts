@@ -45,7 +45,7 @@ export type LogPage = {
   lines: LogLine[];
   // The templates of the pattern ids in the lines' field "pattern" and in the
   // search's field filters. An id the hub does not know is left out.
-  patterns?: Record<string, string>;
+  patterns: Record<string, string>;
   // The next page's before, null on the last one. That page may be empty.
   next: string | null;
   // Lines are missing: too many share the page's oldest timestamp.
@@ -76,14 +76,14 @@ export type LogQuery = {
   // Exact field filters, each name=value.
   fields: string[];
   // Leave out the lines of muted patterns.
-  muted?: boolean;
+  muted: boolean;
 };
 
 // Pattern is the log lines of one kind: an app, a level and a message with its
 // variables masked as <*>.
 export type Pattern = {
   id: string;
-  // The container's name when raw.
+  // The container's name when raw, without a one-off run's suffix.
   app: string;
   // Not in the common log format.
   raw: boolean;
