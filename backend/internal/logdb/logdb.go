@@ -5,13 +5,15 @@ package logdb
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"fmt"
 	"io"
 	"net/http"
 	"net/url"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"time"
+	"unicode/utf8"
 )
 
 // What VictoriaLogs takes per record (its defaults, measured on v1.56). It answers 200 past them too: a record with
@@ -61,30 +63,22 @@ func (c *Client) Insert(ctx context.Context, streamFields []string, recs []Recor
 	if len(recs) == 0 {
 		return nil
 	}
-	var body bytes.Buffer
-	enc := json.NewEncoder(&body) // ends each object with the newline the format wants
-	enc.SetEscapeHTML(false)
-	line := map[string]string{}
+	body := newInsertBody()
+	defer body.release()
 	for _, r := range recs {
-		clear(line)
-		for k, v := range r.Fields {
-			line[k] = v
-		}
-		line["_time"] = r.Time.UTC().Format(time.RFC3339Nano)
-		line["_msg"] = r.Msg
-		if err := enc.Encode(line); err != nil {
-			return fmt.Errorf("log store: encode record: %w", err)
-		}
+		body.buf = appendRecord(body.buf, r)
 	}
 	q := url.Values{
 		"_stream_fields": {strings.Join(streamFields, ",")},
 		"_time_field":    {"_time"},
 		"_msg_field":     {"_msg"},
 	}
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.base+"/insert/jsonline?"+q.Encode(), &body)
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.base+"/insert/jsonline?"+q.Encode(), nil)
 	if err != nil {
 		return err
 	}
+	req.Body, req.ContentLength = body.reader(), int64(len(body.buf))
+	req.GetBody = func() (io.ReadCloser, error) { return body.reader(), nil } // for a retry on a new connection
 	req.Header.Set("Content-Type", "application/x-ndjson")
 	resp, err := c.hc.Do(req)
 	if err != nil {
@@ -97,6 +91,116 @@ func (c *Client) Insert(ctx context.Context, streamFields []string, recs []Recor
 		return fmt.Errorf("log store: insert answered status %d: %s", resp.StatusCode, bytes.TrimSpace(start))
 	}
 	return nil
+}
+
+// maxPooledBody is the largest buffer kept for the next insert: a rare huge batch must not hold its memory for good.
+const maxPooledBody = 8 << 20
+
+var bodies = sync.Pool{New: func() any { return new(insertBody) }}
+
+// insertBody is the body of one insert, its buffer used again by later ones. The transport may still read a body after
+// Do has returned (an early answer, a cancelled context) and is done with it only at Close, so the buffer goes back
+// when Insert and all readers have let go of it.
+type insertBody struct {
+	buf   []byte
+	users atomic.Int32
+}
+
+func newInsertBody() *insertBody {
+	b, _ := bodies.Get().(*insertBody)
+	b.buf = b.buf[:0]
+	b.users.Store(1)
+	return b
+}
+
+func (b *insertBody) release() {
+	if b.users.Add(-1) == 0 && cap(b.buf) <= maxPooledBody {
+		bodies.Put(b)
+	}
+}
+
+// reader returns a reader of the whole body, for as long as the caller has not released it.
+func (b *insertBody) reader() io.ReadCloser {
+	b.users.Add(1)
+	return &bodyReader{Reader: bytes.NewReader(b.buf), release: sync.OnceFunc(b.release)}
+}
+
+type bodyReader struct {
+	*bytes.Reader
+	release func()
+}
+
+// Close may be called more than once.
+func (r *bodyReader) Close() error {
+	r.release()
+	return nil
+}
+
+// appendRecord appends r as a line of JSON. The fields come in any order, the store knows none.
+func appendRecord(dst []byte, r Record) []byte {
+	dst = append(dst, `{"_time":"`...)
+	dst = r.Time.UTC().AppendFormat(dst, time.RFC3339Nano)
+	dst = append(dst, `","_msg":`...)
+	dst = appendQuote(dst, r.Msg)
+	for k, v := range r.Fields {
+		dst = append(dst, ',')
+		dst = appendQuote(dst, k)
+		dst = append(dst, ':')
+		dst = appendQuote(dst, v)
+	}
+	return append(dst, "}\n"...)
+}
+
+// appendQuote appends s as a JSON string, byte for byte what a json.Encoder without HTML escaping writes. Not
+// jsontext.AppendQuote: it leaves U+2028 and U+2029 as they are.
+func appendQuote(dst []byte, s string) []byte {
+	const hex = "0123456789abcdef"
+	dst = append(dst, '"')
+	start := 0 // of what is not yet appended
+	for i := 0; i < len(s); {
+		c := s[i]
+		if c >= ' ' && c != '"' && c != '\\' && c < utf8.RuneSelf {
+			i++
+			continue
+		}
+		if c >= utf8.RuneSelf {
+			r, size := utf8.DecodeRuneInString(s[i:])
+			switch {
+			case r == utf8.RuneError && size == 1:
+				dst = append(dst, s[start:i]...)
+				dst = append(dst, "\ufffd"...)
+				start = i + size
+			case r == '\u2028' || r == '\u2029':
+				dst = append(dst, s[start:i]...)
+				dst = append(dst, `\u202`...)
+				dst = append(dst, hex[r&0xf])
+				start = i + size
+			}
+			i += size
+			continue
+		}
+		dst = append(dst, s[start:i]...)
+		switch c {
+		case '"', '\\':
+			dst = append(dst, '\\', c)
+		case '\b':
+			dst = append(dst, '\\', 'b')
+		case '\f':
+			dst = append(dst, '\\', 'f')
+		case '\n':
+			dst = append(dst, '\\', 'n')
+		case '\r':
+			dst = append(dst, '\\', 'r')
+		case '\t':
+			dst = append(dst, '\\', 't')
+		default:
+			dst = append(dst, '\\', 'u', '0', '0', hex[c>>4], hex[c&0xf])
+		}
+		i++
+		start = i
+	}
+	dst = append(dst, s[start:]...)
+	return append(dst, '"')
 }
 
 // Ping reports whether the server answers its health check.

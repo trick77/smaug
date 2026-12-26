@@ -1,6 +1,7 @@
 package ingest
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"maps"
@@ -218,6 +219,217 @@ func TestConvert_oneOffApp(t *testing.T) {
 			t.Errorf("container = %q, want %q", got, name)
 		}
 	}
+}
+
+// cornerTexts are lines the golden does not hold. fields nil = raw.
+func cornerTexts() []struct {
+	name, text string
+	fields     map[string]string
+} {
+	type fields = map[string]string
+	filler := `,"fill":"` + strings.Repeat("x", 12<<10) + `"`
+	deep := func(last string) string { // 63 parents of 2 bytes each
+		return ecs(`,` + strings.Repeat(`"a":{`, 63) + last + strings.Repeat("}", 63))
+	}
+	return []struct {
+		name, text string
+		fields     map[string]string
+	}{
+		{"white space in arrays", ecs(",\"a\": \t[ ] ,\"b\":[\r\n1 , [ {\"c\" : 2 } ]\t]\n,\"c\":\t[1]"),
+			fields{"a": "[ ]", "b": "[\r\n1 , [ {\"c\" : 2 } ]\t]", "c": "[1]"}},
+		{"white space around scalars", ecs(",\"a\" \n:\r\n1.50\t,\"b\": true ,\"c\":\"x\" , \"d\" : null "),
+			fields{"a": "1.50", "b": "true", "c": "x"}},
+		{"quotes and brackets in an array", ecs(`,"a":["]","\"","\\",{"}":"{"}],"b":1`),
+			fields{"a": `["]","\"","\\",{"}":"{"}]`, "b": "1"}},
+		{"white space behind the object", ecs(`,"a":1`) + "\r\n\t  \n", fields{"a": "1"}},
+		{"invalid UTF-8 before escapes in a key", ecs(",\"\xff\\n\":\"1\",\"o\":{\"\\u0061\xe2\":{\"\xf0\x9f\":2}}"),
+			fields{"\ufffd\n": "1", "o.a\ufffd.\ufffd\ufffd": "2"}},
+		{"names that are the same once replaced", ecs(",\"\xff\":\"1\",\"\xfe\":\"2\""), fields{"\ufffd": "2"}},
+		{"names grown past the limit by U+FFFD", ecs(`,"` + strings.Repeat("\xff", 43) + `":1`), nil},
+		{"deep at the name limit", deep(`"ab":"1"`), fields{strings.Repeat("a.", 63) + "ab": "1"}},
+		{"deep over the name limit", deep(`"abc":"1"`), nil},
+		{"deep, then back up", ecs(`,"a":{"b":{"c":1},"d":2},"e":3`), fields{"a.b.c": "1", "a.d": "2", "e": "3"}},
+
+		{"late unclosed string", ecs(filler + `,"z":"x`), nil},
+		{"late bad number", ecs(filler + `,"z":1.`), nil},
+		{"late bad escape", ecs(filler + `,"z":"\u12g4"`), nil},
+		{"late bad literal", ecs(filler + `,"z":[1,tru]`), nil},
+		{"error in a dropped member", ecs(`,"_time":{"a":01}`), nil},
+		{"error in a nameless member", ecs(`,"":"\q"`), nil},
+		{"late wrong bracket", ecs(filler + `,"z":{"a":1]`), nil},
+		{"comma behind the object", ecs("") + ",", nil},
+		{"brace behind the object", ecs("") + " }", nil},
+		{"null behind the object", ecs("") + "\nnull", nil},
+		{"form feed behind the object", ecs("") + "\f", nil},
+		{"zero byte behind the object", ecs("") + "\x00", nil},
+		{"invalid UTF-8 behind the object", ecs("") + "\xff", nil},
+	}
+}
+
+func TestConvert_corners(t *testing.T) {
+	for _, tt := range cornerTexts() {
+		t.Run(tt.name, func(t *testing.T) {
+			if len(tt.text) > agentwire.MaxLineBytes {
+				t.Fatalf("test line of %d bytes is over the limit itself", len(tt.text))
+			}
+			rec := newParser().parse(line(t0, 0, tt.text))
+			want := logdb.Record{Msg: tt.text, Fields: map[string]string{"format": "raw"}}
+			if tt.fields != nil {
+				want = logdb.Record{Msg: "m", Fields: maps.Clone(tt.fields)}
+				want.Fields["format"] = "ecs"
+			}
+			if rec.Msg != want.Msg || !maps.Equal(rec.Fields, want.Fields) {
+				t.Errorf("got  %q %q\nwant %q %q", rec.Msg, rec.Fields, want.Msg, want.Fields)
+			}
+		})
+	}
+}
+
+// refFlattener and refParse are the reference: ECS lines read with encoding/json, several times over and slow, but
+// plain. The parser must give the same record for every text.
+type refFlattener struct {
+	message   string
+	timestamp string
+	fields    map[string]string
+	size      int
+}
+
+func refParse(l agentwire.Line) (logdb.Record, bool) {
+	text := []byte(l.Text)
+	start := bytes.TrimLeft(text, " \t\r\n")
+	if len(text) > agentwire.MaxLineBytes || len(start) == 0 || start[0] != '{' || !json.Valid(text) {
+		return logdb.Record{}, false
+	}
+	f := refFlattener{fields: map[string]string{}}
+	if !f.object("", text) || f.message == "" {
+		return logdb.Record{}, false
+	}
+	ts, err := time.Parse(time.RFC3339, f.timestamp)
+	if err != nil {
+		return logdb.Record{}, false
+	}
+	if ts.Sub(l.TS).Abs() > maxSkew {
+		ts = l.TS
+	}
+	return logdb.Record{Time: ts, Msg: f.message, Fields: f.fields}, true
+}
+
+func (f *refFlattener) object(prefix string, raw []byte) bool {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	if _, err := dec.Token(); err != nil {
+		return false
+	}
+	for dec.More() {
+		tok, err := dec.Token()
+		if err != nil {
+			return false
+		}
+		key, _ := tok.(string)
+		var val json.RawMessage
+		if err := dec.Decode(&val); err != nil {
+			return false
+		}
+		if !f.member(prefix, key, val) {
+			return false
+		}
+	}
+	return true
+}
+
+func (f *refFlattener) member(prefix, key string, val json.RawMessage) bool {
+	if key == "" {
+		return true
+	}
+	if prefix == "" {
+		switch key {
+		case "_time", "_msg", "_stream", "_stream_id":
+			return true
+		case "message":
+			return f.text(&f.message, val)
+		case "@timestamp":
+			return f.text(&f.timestamp, val)
+		}
+	}
+	name := prefix + key
+	if len(name) > logdb.MaxFieldName {
+		return false
+	}
+	value := string(val)
+	switch val[0] {
+	case 'n':
+		return true
+	case '{':
+		return f.object(name+".", val)
+	case '"':
+		if json.Unmarshal(val, &value) != nil {
+			return false
+		}
+	}
+	f.fields[name] = value
+	f.size += len(name) + len(value)
+	return f.size <= maxECSBytes && len(f.fields)+hubFields <= logdb.MaxFields
+}
+
+func (f *refFlattener) text(dst *string, val json.RawMessage) bool {
+	if val[0] != '"' || json.Unmarshal(val, dst) != nil {
+		return false
+	}
+	f.size += len(*dst)
+	return f.size <= maxECSBytes
+}
+
+// sameAsReference compares p with the reference. p may have read other lines before.
+func sameAsReference(t *testing.T, p *parser, text string) {
+	t.Helper()
+	l := line(t0, 0, text)
+	want, wantOK := refParse(l)
+	got, ok := p.parseECS(l)
+	if ok != wantOK || !got.Time.Equal(want.Time) || got.Msg != want.Msg || !maps.Equal(got.Fields, want.Fields) {
+		t.Errorf("%.2000q\ngot  %t %v %.500q %.2000q\nwant %t %v %.500q %.2000q", text,
+			ok, got.Time, got.Msg, got.Fields, wantOK, want.Time, want.Msg, want.Fields)
+	}
+}
+
+func corpus() []string {
+	var texts []string
+	for _, tt := range goldenTexts() {
+		texts = append(texts, tt.text)
+	}
+	for _, tt := range cornerTexts() {
+		texts = append(texts, tt.text)
+	}
+	return texts
+}
+
+func TestParseECS_reference(t *testing.T) {
+	inserts := []string{" ", "\n", `"`, `\`, ",", ":", "{", "}", "[", "]", "0", "\xff", "\x00", "\u2028", `\ud83d`, "null", "e"}
+	p := newParser()
+	for n, text := range corpus() {
+		sameAsReference(t, p, text)
+		if len(text) > 300 {
+			continue
+		}
+		for i := range len(text) + 1 {
+			head, tail := text[:i], text[i:]
+			sameAsReference(t, p, head)      // cut off
+			s := inserts[(n+i)%len(inserts)] // not all everywhere: slow under -race, and FuzzParseECS goes further
+			sameAsReference(t, p, head+s+tail)
+			if tail != "" {
+				sameAsReference(t, p, head+s+tail[1:])
+			}
+		}
+	}
+}
+
+func FuzzParseECS(f *testing.F) {
+	for _, text := range corpus() {
+		f.Add(text)
+	}
+	p := newParser()
+	f.Fuzz(func(t *testing.T, text string) {
+		sameAsReference(t, p, text)
+		sameAsReference(t, p, ecs(","+text)) // most mutations would lose the message or the timestamp
+	})
 }
 
 func TestConvert_stream(t *testing.T) {
