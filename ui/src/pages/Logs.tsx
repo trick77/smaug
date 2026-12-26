@@ -12,14 +12,24 @@ import {
 
 import {
   getLogFacets,
+  getLogHistogram,
   getLogs,
   type Level,
   type LogFacets,
+  type LogHistogram,
   type LogLine,
   type LogQuery,
 } from "../api/client";
 import { Empty } from "../components/Empty";
 import { ErrorNote } from "../components/ErrorNote";
+import {
+  clockOf,
+  dateOf,
+  dayOf,
+  Histogram,
+  pad,
+  rangeText,
+} from "../components/Histogram";
 import { setQuery, usePageTitle, useQuery } from "../router";
 
 const minute = 60_000;
@@ -38,14 +48,14 @@ export const levels: { value: Level; label: string }[] = [
 ];
 const streams = ["stdout", "stderr"];
 
-// Filters is what the URL says: a search without its point in time.
-type Filters = Omit<LogQuery, "start" | "end" | "muted"> & {
-  range: string;
-  // Hide muted patterns.
-  muted: boolean;
-};
+// Filters is what the URL says. start and end are a fixed range, both "" when
+// range counts back from now instead.
+type Filters = LogQuery & { range: string };
+
+const noFixedRange = { start: "", end: "" };
 
 export const noFilters: Omit<Filters, "range"> = {
+  ...noFixedRange,
   q: "",
   app: "",
   host: "",
@@ -81,6 +91,15 @@ function cutField(field: string): [name: string, value: string] {
   return at < 0 ? ["", field] : [field.slice(0, at), field.slice(at + 1)];
 }
 
+// fixedRange is the time from start to end, none unless both are valid times
+// in this order.
+function fixedRange(start: string, end: string) {
+  const [from, to] = [new Date(start), new Date(end)];
+  return from < to
+    ? { start: from.toISOString(), end: to.toISOString() }
+    : noFixedRange;
+}
+
 // parseFilters reads the URL's query and ignores what it does not know.
 function parseFilters(params: URLSearchParams): Filters {
   const get = (name: string) => params.get(name) ?? "";
@@ -88,6 +107,7 @@ function parseFilters(params: URLSearchParams): Filters {
   return {
     q: get("q").trim(),
     range: ranges.find((r) => r.value === get("range"))?.value ?? defaultRange,
+    ...fixedRange(get("start"), get("end")),
     app: get("app"),
     host: get("host"),
     container: get("container"),
@@ -110,14 +130,17 @@ function showFilters({ fields, range, muted, ...single }: Filters) {
   window.scrollTo(0, 0);
 }
 
-function toQuery({ range, ...filters }: Filters): LogQuery {
+// toQueries is the search for the list and the one for the histogram, which
+// ends now: a day ahead would leave its larger part empty.
+function toQueries({ range, ...filters }: Filters): [LogQuery, LogQuery] {
+  if (filters.start) return [filters, filters];
   const now = Date.now();
   const ms = ranges.find((r) => r.value === range)!.ms;
-  return {
-    ...filters,
-    start: new Date(now - ms).toISOString(),
-    end: new Date(now + endAhead).toISOString(),
-  };
+  const start = new Date(now - ms).toISOString();
+  return [
+    { ...filters, start, end: new Date(now + endAhead).toISOString() },
+    { ...filters, start, end: new Date(now).toISOString() },
+  ];
 }
 
 // The field that holds the id of a line's pattern.
@@ -165,6 +188,9 @@ type Result = {
   gaps: number[];
 };
 
+// Volume is the histogram on screen, without data when it could not be loaded.
+type Volume = { request: Request; data?: LogHistogram };
+
 type Failure = { request: Request; error: Error; older: boolean };
 
 export const toError = (err: unknown) =>
@@ -178,6 +204,7 @@ function useSearch(filters: Filters) {
   const [result, setResult] = useState<Result>();
   const [failure, setFailure] = useState<Failure>();
   const [older, setOlder] = useState<Request>();
+  const [volume, setVolume] = useState<Volume>();
   const [facets, setFacets] = useState<LogFacets>({
     apps: [],
     hosts: [],
@@ -191,7 +218,17 @@ function useSearch(filters: Filters) {
   useEffect(() => {
     const run = ++current.current;
     const live = () => current.current === run;
-    const query = toQuery(request.filters);
+    const [query, volumeQuery] = toQueries(request.filters);
+    const loadVolume = async () => {
+      let data: LogHistogram | undefined;
+      try {
+        data = await getLogHistogram(volumeQuery);
+      } catch {
+        // The list is worth showing without it.
+      }
+      if (live()) setVolume({ request, data });
+    };
+    void loadVolume();
     getLogs(query).then(
       ({ lines, patterns: templates, next, truncated }) => {
         if (!live()) return;
@@ -205,7 +242,8 @@ function useSearch(filters: Filters) {
     );
     // Finding the apps scans the whole range, and no other filter changes the
     // answer: ask only for another range or on reload.
-    const range = `${request.filters.range} ${request.tick}`;
+    const { start, end } = request.filters;
+    const range = `${start ? `${start} ${end}` : request.filters.range} ${request.tick}`;
     if (facetsOf.current === range) return;
     facetsOf.current = range;
     getLogFacets(query.start, query.end).then(
@@ -253,6 +291,8 @@ function useSearch(filters: Filters) {
   return {
     result,
     facets,
+    volume,
+    volumeStale: volume?.request !== request,
     // Whether result answers the current filters.
     fresh,
     loading: !fresh && !failed,
@@ -352,9 +392,12 @@ function FilterBar({
         </label>
         <Select
           label="Time range"
-          value={filters.range}
+          // Not the preset under a fixed range: a select reports no choice of
+          // what it shows already.
+          value={filters.start ? "" : filters.range}
+          all={filters.start && "Fixed range"}
           options={ranges}
-          onChange={(range) => set({ range })}
+          onChange={(range) => set({ range, ...noFixedRange })}
         />
         <Select
           label="App"
@@ -419,7 +462,8 @@ function Chips({
   templates: Templates;
   set: (change: Partial<Filters>) => void;
 }) {
-  const { q, app, host, container, level, stream, fields } = filters;
+  const { start, end, q, app, host, container, level, stream, fields } =
+    filters;
   const all: {
     name: string;
     value: string;
@@ -427,6 +471,11 @@ function Chips({
     // Tells apart what reads the same: two patterns may share a template.
     key?: string;
   }[] = [
+    {
+      name: "time",
+      value: start && rangeText(new Date(start), new Date(end)),
+      without: noFixedRange,
+    },
     { name: "contains", value: q, without: { q: "" } },
     { name: "app", value: app, without: { app: "" } },
     { name: "host", value: host, without: { host: "" } },
@@ -519,14 +568,8 @@ function Highlight({ text, terms }: { text: string; terms: string[] }) {
   );
 }
 
-const pad = (n: number, width = 2) => String(n).padStart(width, "0");
-const months = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split(" ");
-
-// Local times. The browser's Date keeps milliseconds of the line's time.
-export const dayOf = (d: Date) => `${d.getDate()} ${months[d.getMonth()]}`;
-const dateOf = (d: Date) => `${dayOf(d)} ${d.getFullYear()}`;
-const clockOf = (d: Date) =>
-  `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+export { dayOf };
+// The browser's Date keeps milliseconds of the line's time.
 export const exactClockOf = (d: Date) =>
   `${clockOf(d)}.${pad(d.getMilliseconds(), 3)}`;
 
@@ -711,6 +754,39 @@ function ListLoading() {
   );
 }
 
+// VolumePanel is how the search's lines spread over its range. The previous
+// histogram stays until the next one is there, the panel's height from the
+// start.
+function VolumePanel({
+  volume,
+  stale,
+  onSelect,
+}: {
+  volume?: Volume;
+  stale: boolean;
+  onSelect: (start: string, end: string) => void;
+}) {
+  if (volume && !volume.data)
+    return (
+      <p className="panel mt-4 empty">The histogram could not be loaded.</p>
+    );
+  return (
+    <section
+      className={volume && stale ? "panel hist mt-4 stale" : "panel hist mt-4"}
+      aria-label="Volume"
+      aria-busy={stale}
+    >
+      {volume?.data && (
+        <Histogram
+          buckets={volume.data.buckets}
+          stepSeconds={volume.data.stepSeconds}
+          onSelect={onSelect}
+        />
+      )}
+    </section>
+  );
+}
+
 export function LogsPage() {
   usePageTitle("Logs");
   const params = useQuery();
@@ -743,6 +819,11 @@ export function LogsPage() {
         templates={result?.templates ?? {}}
         busy={loading || loadingOlder}
         onReload={search.reload}
+      />
+      <VolumePanel
+        volume={search.volume}
+        stale={search.volumeStale}
+        onSelect={(start, end) => showFilters({ ...filters, start, end })}
       />
       {error && (
         <div className="mt-4">

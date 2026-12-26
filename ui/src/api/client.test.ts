@@ -3,10 +3,13 @@ import {
   createApiToken,
   deleteApiToken,
   getApiTokens,
+  getAppStats,
   getHosts,
   getLogFacets,
+  getLogHistogram,
   getLogs,
   getMe,
+  getMessageStats,
   type Host,
   type LogPage,
   type LogQuery,
@@ -105,6 +108,49 @@ test("a search without a level asks for all of them", async () => {
   });
   expect(fetched).toHaveBeenCalledWith(
     "/api/v1/logs?start=a&end=b&app=flow&level=all&limit=200",
+    expect.anything(),
+  );
+});
+
+test("the histogram takes a search's filters, without a page", async () => {
+  const answer = { start: "a", end: "b", stepSeconds: 60, buckets: [] };
+  const fetched = stubFetch(200, JSON.stringify(answer));
+  const query: LogQuery = {
+    start: "a",
+    end: "b",
+    q: "timeout",
+    app: "",
+    host: "",
+    container: "",
+    stream: "",
+    level: "",
+    fields: ["x=1", "y=2"],
+    muted: true,
+  };
+  expect(await getLogHistogram(query)).toEqual(answer);
+  expect(fetched).toHaveBeenLastCalledWith(
+    "/api/v1/logs/histogram?start=a&end=b&q=timeout&level=all&field=x%3D1&field=y%3D2&muted=hide",
+    expect.anything(),
+  );
+});
+
+test("the statistics are asked for since a duration ago", async () => {
+  const fetched = stubFetch(200, '{"apps":[]}');
+  expect(await getAppStats("24h")).toEqual({ apps: [] });
+  expect(fetched).toHaveBeenLastCalledWith(
+    "/api/v1/stats/apps?since=24h",
+    expect.anything(),
+  );
+  const messages = stubFetch(200, '{"messages":[]}');
+  expect(await getMessageStats("7d")).toEqual({ messages: [] });
+  expect(messages).toHaveBeenLastCalledWith(
+    "/api/v1/stats/messages?since=7d",
+    expect.anything(),
+  );
+  messages.mockResolvedValueOnce(new Response("{}"));
+  await getMessageStats("24h", { app: "a b", limit: 50 });
+  expect(messages).toHaveBeenLastCalledWith(
+    "/api/v1/stats/messages?since=24h&app=a+b&limit=50",
     expect.anything(),
   );
 });
