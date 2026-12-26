@@ -35,6 +35,8 @@ Collects the app logs of self-hosted services (netra, ipverse-core, trakk, flow,
 - VictoriaLogs answers 200 yet drops records older than the retention, >2 days ahead, with >1000 fields or a line >256 KiB; a field name >128 bytes garbles one. So `ingest`/`logdb` cap the last three: such an ECS line is stored raw.
 - A log page never ends inside a timestamp, the next is strictly older: equal ones are common (pieces of a >16 KiB line), an offset would shift as lines arrive. Lines delivered late with older timestamps may show only after a refresh.
 - VictoriaLogs v1.56: `limit=N` gives the N newest by `_time` even if inserted out of order (measured, 60,000 lines), in no promised order: the hub sorts.
+- Stats queries have no response header timeout: the store sends nothing before the scan ends. It cuts them itself at `-search.maxQueryDuration` (default 30 s, the `timeout` argument only lowers it): the prune's 2 minutes need `-search.maxQueryDuration=2m` on VictoriaLogs, or on a big store no pattern is ever deleted.
+- `stats by (_time:<step> offset <d>)` begins its buckets at n·step − d: a positive offset moves them back (measured, v1.56).
 - Search `*:i("word")` = whole words (owner's choice; substrings need a regexp, no word index), every field but `_stream`/`_time`. `i()` also hits a word inside a longer value, so level is an anchored regexp. A field name ending in `*` is a prefix wildcard even quoted: refused as filter.
 - Docker is the agent's disk buffer, no spool or state volume: buffer full → readers stop, later resume at the hub's cursor. Price: a container removed while the hub is away and the buffer full loses its unread rest.
 - Cursor in the hub (SQLite `log_cursor`), agent stateless; the hub drops what is not above it. Insert first, cursor second: a crash between stores a batch twice, never loses it.
@@ -49,6 +51,8 @@ Collects the app logs of self-hosted services (netra, ipverse-core, trakk, flow,
 - API without `level` = `warn`, without `limit` = 100 (owner's choice): lines without a level are left out, so the answer names what was applied and the UI sends `level=all`.
 - Pattern = masked variables + hash, owner's choice over Drain: stateless, stable ids. Price: a variable that is a word splits patterns, raw JSON lines of non-ECS apps collapse into few.
 - A changed masking rule changes the ids: mutes on old ones are lost. Lines stored before patterns existed have none.
+- ANSI codes are dropped before masking: a colour code's `m` glued to the timestamp made a new pattern every hour.
+- A one-off container's `-run-<hex>` suffix is cut from the pattern's app (new on every `compose run`, no mute would last), not from the line's `container`. So `/patterns?app=` compares the pattern's row, never the lines.
 - Mute only hides, lines stay stored and searchable (owner).
 - 2000 patterns per app, the rest share one catch-all (memory, list length). 300 muted: all their ids go into one query, the store refuses above 16 KiB (~860 ids measured).
 - Pattern row before its line. Prune spares what was assigned in the last hour: such a line may not be visible in the store yet.

@@ -58,7 +58,8 @@ New ones first, then the most frequent.
 
 | Parameter | Meaning |
 | --- | --- |
-| `app`, `level` | as above. A pattern without a level shows at every `level`, unlike a line in `/logs` |
+| `app` | exact, the app a pattern belongs to: an app's own name, or for lines without one the container's name without a one-off run's suffix (`-run-<12 hex>`) |
+| `level` | as above. A pattern without a level shows at every `level`, unlike a line in `/logs` |
 | `since`, `start`, `end` | as above, but the range ends now, not a day ahead |
 | `show` | `all`; `new`: first seen in the range and not muted; `muted`: every muted one, whatever its level, also without lines in the range. **Default `all`** |
 
@@ -66,7 +67,7 @@ The answer:
 
 - `patterns`, at most 300:
   - `id`, `app`, `level` (`""` without one), `template`, `raw` (not in the common log format), `muted`.
-  - `count`: its lines in the range. `hits`: the same in 24 steps, oldest first.
+  - `count`: its lines in the range. `hits`: the same in 24 equal steps from `start`, oldest first.
   - `firstSeen`: when its first line reached the hub; `new`: that was in the range.
   - `lastSeen`: the time of its newest line in the range, null without one.
 - `truncated`: more than 300 matched.

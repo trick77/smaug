@@ -161,6 +161,11 @@ func TestPatterns_filters(t *testing.T) {
 		"show=muted":             {"muted", "muted-debug", "muted-pg", "muted-silent"},
 		"show=muted&level=error": {"muted", "muted-debug", "muted-pg", "muted-silent"},
 		"show=muted&app=flow":    {"muted", "muted-debug", "muted-silent"},
+		"app=flow":               {"at-end", "error", "muted", "warn"},
+		"app=pg":                 {"none"},
+		"app=p":                  {},
+		"show=new&app=pg":        {"none"},
+		"show=new&app=flow":      {"error"},
 	} {
 		if _, ids := fx.patterns(t, query); !slices.Equal(slices.Sorted(slices.Values(ids)), want) {
 			t.Errorf("%q: %v, want %v", query, ids, want)
@@ -173,10 +178,11 @@ func TestPatterns_filters(t *testing.T) {
 		}
 	}
 
+	// The lines of a one-off container do not hold their pattern's app.
 	stats.filters = nil
 	fx.patterns(t, "app=flow")
 	for _, f := range stats.filters {
-		if f.App != "flow" {
+		if f.App != "" {
 			t.Errorf("app=flow asked the store for %+v", f)
 		}
 	}
@@ -230,36 +236,36 @@ func TestPatterns_truncated(t *testing.T) {
 	}
 }
 
-// The store's steps are aligned to the epoch: a range that is not touches 25 of them.
+// The store's steps begin at the range's start, also of one that is no whole hour.
 func TestPatterns_hits(t *testing.T) {
 	fx, stats := patternFixture(t)
 	fx.addPattern(t, store.Pattern{ID: "p1"})
 	fx.addPattern(t, store.Pattern{ID: "p2"})
-	stats.seen("p1", 325)
+	stats.seen("p1", 300)
 	stats.seen("p2", 7)
 	start := time.Date(2026, 12, 23, 9, 30, 0, 0, time.UTC)
-	for i := range hitSlots + 1 {
+	for i := range hitSlots {
 		stats.buckets = append(stats.buckets, logdb.PatternBucket{ID: "p1", Count: int64(i + 1),
-			Time: start.Add(time.Duration(i)*time.Hour - 30*time.Minute)})
+			Time: start.Add(time.Duration(i) * time.Hour)})
 	}
 	stats.buckets = append(stats.buckets, logdb.PatternBucket{ID: "p2", Time: start.Add(23 * time.Hour), Count: 7},
 		logdb.PatternBucket{ID: "other", Time: start, Count: 1})
 	page, _ := fx.patterns(t, "start=2026-12-23T09:30:00Z&end=2026-12-24T09:30:00Z")
 	var p1, p2 [hitSlots]int64
 	for i := range p1 {
-		p1[i] = int64(i + 2) // bucket i+1 begins within slot i
+		p1[i] = int64(i + 1)
 	}
-	p1[0]++ // the one before start
 	p2[23] = 7
 	if len(page.Patterns) != 2 || page.Patterns[0].Hits != p1 || page.Patterns[1].Hits != p2 {
 		t.Errorf("hits = %+v, want %v and %v", page.Patterns, p1, p2)
 	}
 
-	// A bucket past the last slot counts in it.
-	stats.buckets = []logdb.PatternBucket{{ID: "p1", Time: start.Add(24 * time.Hour), Count: 2}}
+	// A bucket outside the slots counts in the nearest.
+	stats.buckets = []logdb.PatternBucket{{ID: "p1", Time: start.Add(24 * time.Hour), Count: 2},
+		{ID: "p1", Time: start.Add(-2 * time.Hour), Count: 3}}
 	page, _ = fx.patterns(t, "start=2026-12-23T09:30:00Z&end=2026-12-24T09:30:00Z")
-	if got := page.Patterns[0].Hits; got[hitSlots-1] != 2 {
-		t.Errorf("hits = %v, want 2 in the last slot", got)
+	if got := page.Patterns[0].Hits; got[0] != 3 || got[hitSlots-1] != 2 {
+		t.Errorf("hits = %v, want 3 in the first and 2 in the last slot", got)
 	}
 }
 

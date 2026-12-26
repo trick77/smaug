@@ -369,7 +369,9 @@ test("a refused mute says why at its row", async () => {
   fireEvent.click(rows()[1]);
   fireEvent.click(button("Mute"));
   const alert = await screen.findByRole("alert");
-  expect(alert).toHaveTextContent("at most 300 patterns can be muted");
+  expect(alert).toHaveTextContent(
+    /^Could not mute: at most 300 patterns can be muted/,
+  );
   expect(alert.closest("li")).toBe(rows()[1].closest("li"));
   expect(rows()).toHaveLength(2);
   expect(list).toHaveBeenCalledTimes(1);
@@ -379,6 +381,68 @@ test("a refused mute says why at its row", async () => {
   await waitFor(() => expect(list).toHaveBeenCalledTimes(2));
   expect(screen.queryByRole("alert")).toBeNull();
   await settled();
+});
+
+// The hub muted it, only the answer was lost: its Retry must not unmute.
+test("a failed mute is retried as a mute until a new list is there", async () => {
+  mute.mockRejectedValue(new Error("connection lost"));
+  const reloaded = deferred<PatternList>();
+  list
+    .mockResolvedValueOnce(answer([pattern()]))
+    .mockReturnValueOnce(reloaded.promise);
+  open();
+  await screen.findByText("1 pattern");
+  fireEvent.click(rows()[0]);
+  fireEvent.click(button("Mute"));
+  await screen.findByRole("alert");
+  fireEvent.click(button("Refresh"));
+  fireEvent.click(button("Retry"));
+  expect(mute).toHaveBeenCalledTimes(2);
+  expect(await screen.findByRole("alert")).toHaveTextContent("Could not mute");
+
+  await act(async () => reloaded.resolve(answer([pattern({ muted: true })])));
+  expect(button("Unmute")).toBeEnabled();
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(unmute).not.toHaveBeenCalled();
+});
+
+// The answer comes after the list that already says muted.
+test("a mute that fails after a reload is still retried as a mute", async () => {
+  const sent = deferred<void>();
+  mute.mockReturnValueOnce(sent.promise);
+  list
+    .mockResolvedValueOnce(answer([pattern()]))
+    .mockResolvedValue(answer([pattern({ muted: true })]));
+  open();
+  await screen.findByText("1 pattern");
+  fireEvent.click(rows()[0]);
+  fireEvent.click(button("Mute"));
+  fireEvent.click(button("Refresh"));
+  await screen.findByRole("button", { name: "Unmute" });
+  await act(async () => sent.reject(new Error("connection lost")));
+  expect(screen.getByRole("alert")).toHaveTextContent("Could not mute");
+  fireEvent.click(button("Retry"));
+  expect(mute).toHaveBeenCalledTimes(2);
+  expect(unmute).not.toHaveBeenCalled();
+  await waitFor(() => expect(list).toHaveBeenCalledTimes(3));
+  await settled();
+});
+
+test("a failed unmute says so and is retried as one", async () => {
+  unmute.mockRejectedValueOnce(new Error("connection lost"));
+  list.mockResolvedValue(answer([pattern({ muted: true })]));
+  open();
+  fireEvent.click(
+    await screen.findByRole("button", { name: "Unmute dial <*> failed" }),
+  );
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    /^Could not unmute: connection lost/,
+  );
+  fireEvent.click(button("Retry"));
+  expect(unmute).toHaveBeenCalledTimes(2);
+  await waitFor(() => expect(list).toHaveBeenCalledTimes(2));
+  await settled();
+  expect(mute).not.toHaveBeenCalled();
 });
 
 test("a failed search keeps the last list and can be retried", async () => {

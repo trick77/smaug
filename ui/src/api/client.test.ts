@@ -48,7 +48,12 @@ test("reads the hosts out of their envelope", async () => {
 });
 
 test("a log search sends its filters, a repeated field and the page", async () => {
-  const page: LogPage = { lines: [], next: null, truncated: false };
+  const page: LogPage = {
+    lines: [],
+    patterns: {},
+    next: null,
+    truncated: false,
+  };
   const fetched = stubFetch(200, JSON.stringify(page));
   const query: LogQuery = {
     start: "2026-12-26T12:00:00.000Z",
@@ -60,6 +65,7 @@ test("a log search sends its filters, a repeated field and the page", async () =
     stream: "",
     level: "warn",
     fields: ["labels.a=1&2", "url=/x?y=z"],
+    muted: false,
   };
   expect(await getLogs(query)).toEqual(page);
   const next = "2026-12-26T12:30:00.123456789Z";
@@ -95,6 +101,7 @@ test("a search without a level asks for all of them", async () => {
     stream: "",
     level: "",
     fields: [],
+    muted: false,
   });
   expect(fetched).toHaveBeenCalledWith(
     "/api/v1/logs?start=a&end=b&app=flow&level=all&limit=200",

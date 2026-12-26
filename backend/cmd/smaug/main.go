@@ -179,7 +179,8 @@ const (
 	// patternPruneDelay is when patterns are pruned first: to the registry every one counts as just used at start, an
 	// earlier run would delete nothing.
 	patternPruneDelay = 2 * time.Hour
-	// patternPruneTimeout bounds the scan of the whole log store a run needs.
+	// patternPruneTimeout bounds the scan of the whole log store a run needs. The store ends it earlier unless its
+	// -search.maxQueryDuration (default 30 s) allows as much.
 	patternPruneTimeout = 2 * time.Minute
 )
 

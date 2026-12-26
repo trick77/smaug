@@ -102,7 +102,8 @@ func (a *api) getPatterns(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	f := logdb.Filter{Start: pq.start, End: pq.end, App: pq.app}
+	// Without the app: a pattern's is not always what its lines hold, see ingest's one-off containers.
+	f := logdb.Filter{Start: pq.start, End: pq.end}
 	counts, err := a.patternCounts(r.Context(), f)
 	if err != nil {
 		a.logStoreDown(w, r, err)
@@ -167,7 +168,7 @@ func (a *api) patternRows(ctx context.Context, pq patternQuery, counts map[strin
 			last := logTime(count.Last)
 			row.LastSeen = &last
 		}
-		if pq.wants(row, found) {
+		if pq.wants(row) {
 			rows = append(rows, row)
 		}
 	}
@@ -183,11 +184,13 @@ func (a *api) patternRows(ctx context.Context, pq patternQuery, counts map[strin
 	return rows, nil
 }
 
-// wants reports whether the pattern belongs in the answer. found = it has lines in the range that match pq.app, which
-// may also be the container's name of an app that names itself otherwise.
-func (pq patternQuery) wants(p patternRow, found bool) bool {
+// wants reports whether the pattern belongs in the answer.
+func (pq patternQuery) wants(p patternRow) bool {
+	if pq.app != "" && p.App != pq.app {
+		return false
+	}
 	if pq.show == showMuted { // whatever its level: this is the list to unmute from
-		return found || pq.app == "" || p.App == pq.app
+		return true
 	}
 	if pq.show == showNew && (!p.New || p.Muted) {
 		return false
@@ -217,7 +220,7 @@ func (a *api) addHits(ctx context.Context, f logdb.Filter, rows []patternRow, st
 		if !ok {
 			continue
 		}
-		// The store aligns its steps to the epoch: the first begins before the range, and there may be one too many.
+		// Buckets begin at f.Start. A step is rounded down to the nanosecond: the range's rest is one bucket more.
 		slot := min(max(b.Time.Sub(f.Start)/step, 0), hitSlots-1)
 		rows[i].Hits[slot] += b.Count
 	}

@@ -53,6 +53,7 @@ const (
 // Mask replaces the variables of a message by Placeholder. It reads msg once, left to right, and stops as soon as the
 // template is full.
 func Mask(msg string) string {
+	msg = printable(msg)
 	m := masker{s: msg}
 	out := make([]byte, 0, min(len(msg), MaxTemplate)+maxToken)
 	space := false
@@ -81,6 +82,46 @@ func Mask(msg string) string {
 		i = end
 	}
 	return strings.TrimRightFunc(cut(string(out)), unicode.IsSpace)
+}
+
+// printable drops a terminal's control sequences (colours) and the other control characters except whitespace. Left in,
+// the m of a colour code is a letter glued to the timestamp behind it, which is then no longer found.
+func printable(s string) string {
+	i := strings.IndexFunc(s, isDropped)
+	if i < 0 {
+		return s
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	for i >= 0 {
+		b.WriteString(s[:i])
+		s = s[controlEnd(s, i):]
+		i = strings.IndexFunc(s, isDropped)
+	}
+	b.WriteString(s)
+	return b.String()
+}
+
+func isDropped(r rune) bool { return unicode.IsControl(r) && !unicode.IsSpace(r) }
+
+// controlEnd returns the end of the control sequence (ESC [ … final byte) or the single control character at i. A
+// sequence the message ends in goes as a whole, of a malformed one only the ESC.
+func controlEnd(s string, i int) int {
+	_, size := utf8.DecodeRuneInString(s[i:])
+	if !strings.HasPrefix(s[i:], "\x1b[") {
+		return i + size
+	}
+	end := i + len("\x1b[")
+	for end < len(s) && s[end] >= 0x20 && s[end] <= 0x3f { // parameters and intermediates
+		end++
+	}
+	switch {
+	case end == len(s):
+		return end
+	case s[end] >= 0x40 && s[end] <= 0x7e:
+		return end + 1
+	}
+	return i + size
 }
 
 // cut shortens s to MaxTemplate bytes, not inside a rune.

@@ -193,7 +193,7 @@ function useSearch(filters: Filters) {
     const live = () => current.current === run;
     const query = toQuery(request.filters);
     getLogs(query).then(
-      ({ lines, patterns: templates = {}, next, truncated }) => {
+      ({ lines, patterns: templates, next, truncated }) => {
         if (!live()) return;
         const gaps = truncated ? [lines.length] : [];
         setResult({ request, run, query, lines, templates, next, gaps });

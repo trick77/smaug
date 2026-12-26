@@ -68,6 +68,8 @@ services:
       # Whichever comes first. Without the flag VictoriaLogs keeps 7 days.
       - -retentionPeriod=${LOGS_RETENTION:-90d}
       - -retention.maxDiskSpaceUsageBytes=${LOGS_MAX_DISK:-20GiB}
+      # The default 30s cuts the hub's daily count of every pattern's lines; a request cannot ask for more.
+      - -search.maxQueryDuration=2m
     volumes:
       - ./data/victorialogs:/data
     healthcheck:

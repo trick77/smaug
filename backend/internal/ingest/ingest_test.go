@@ -191,6 +191,35 @@ func TestConvert_patterns(t *testing.T) {
 	}
 }
 
+// A one-off container has another name on every run, its patterns must not.
+func TestConvert_oneOffApp(t *testing.T) {
+	for name, want := range map[string]string{
+		"ipverse-core-run-0a1b2c3d4e5f":   "ipverse-core",
+		"ipverse_core_run_0a1b2c3d4e5f":   "ipverse_core",
+		"ipverse-core-1":                  "ipverse-core-1",
+		"runner":                          "runner",
+		"app-run-1":                       "app-run-1",
+		"app-run-0a1b2c3d4e5":             "app-run-0a1b2c3d4e5",
+		"app-run-0a1b2c3d4e5f6":           "app-run-0a1b2c3d4e5f6",
+		"app-run-0A1B2C3D4E5F":            "app-run-0A1B2C3D4E5F",
+		"app-run-0a1b2c3d4e5f-1":          "app-run-0a1b2c3d4e5f-1",
+		"dry-run-0a1b2c3d4e5f-x-run-runs": "dry-run-0a1b2c3d4e5f-x-run-runs",
+	} {
+		c := container("c", line(t0, 0, "x"), line(t0, 1, ecs(`,"service.name":"app-run-0a1b2c3d4e5f"`)))
+		c.Name = name
+		res := Convert("h", batch(c), nil)
+		if got := res.Patterns[0].App; got != want {
+			t.Errorf("app of container %q = %q, want %q", name, got, want)
+		}
+		if got := res.Patterns[1].App; got != "app-run-0a1b2c3d4e5f" { // its own name stays
+			t.Errorf("app that names itself = %q", got)
+		}
+		if got := res.Records[0].Fields["container"]; got != name {
+			t.Errorf("container = %q, want %q", got, name)
+		}
+	}
+}
+
 func TestConvert_stream(t *testing.T) {
 	for in, want := range map[string]string{"stdout": "stdout", "stderr": "stderr", "": "stdout", "x": "stdout"} {
 		l := line(t0, 0, "x")
