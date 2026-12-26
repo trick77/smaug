@@ -11,7 +11,7 @@ Collects the app logs of self-hosted services (netra, ipverse-core, trakk, flow,
 
 ## State
 
-- Agents follow every container live and ship lines in batches, the hub stores them in VictoriaLogs. No log viewer yet: Hosts shows per container when a line was last stored.
+- Agents follow every container live and ship lines in batches, the hub stores them in VictoriaLogs. The Logs page searches a time range by host, container, level, stream, exact fields and whole words; no live tail, refresh by hand.
 - Common log format: ECS Logging as `kit/logging`'s `ECS` writes it (kit's `ecs.go` holds the field names), app fields under `labels`; other containers' lines stay raw.
 - ipverse-core runs as `docker compose run --rm`: such a container's logs are gone when it ends, so the agent must follow containers live, never collect afterwards; hence also one read on `die`. Under ~20 ms of life it is lost: Docker answers 409 while removing it.
 
@@ -31,6 +31,9 @@ Collects the app logs of self-hosted services (netra, ipverse-core, trakk, flow,
 - VictoriaLogs over ClickHouse (docs want 32 GB RAM, under 16 GB needs tuning), Loki (no full-text index, AGPL) and SQLite FTS (painful at volume): one container, every field indexed, plain HTTP. Price: LogsQL instead of SQL, no joins, append-only. So only `internal/logdb` speaks to it, and anything mutable (hosts, later patterns, findings, mutes) goes to SQLite.
 - VictoriaLogs has no authentication: internal network only, never `ports:` beyond loopback. Its default retention is 7 days, so compose always sets it.
 - VictoriaLogs answers 200 yet drops records older than the retention, >2 days ahead, with >1000 fields or a line >256 KiB; a field name >128 bytes garbles one. So `ingest`/`logdb` cap the last three: such an ECS line is stored raw.
+- A log page never ends inside a timestamp, the next is strictly older: equal ones are common (pieces of a >16 KiB line), an offset would shift as lines arrive. Lines delivered late with older timestamps may show only after a refresh.
+- VictoriaLogs v1.56: `limit=N` gives the N newest by `_time` even if inserted out of order (measured, 60,000 lines), in no promised order: the hub sorts.
+- Search `*:i("word")` = whole words (owner's choice; substrings need a regexp, no word index), every field but `_stream`/`_time`. `i()` also hits a word inside a longer value, so level is an anchored regexp. A field name ending in `*` is a prefix wildcard even quoted: refused as filter.
 - Docker is the agent's disk buffer, no spool or state volume: buffer full → readers stop, later resume at the hub's cursor. Price: a container removed while the hub is away and the buffer full loses its unread rest.
 - Cursor in the hub (SQLite `log_cursor`), agent stateless; the hub drops what is not above it. Insert first, cursor second: a crash between stores a batch twice, never loses it.
 - Position = `(timestamp, n)` per container AND stream, n counts equal timestamps. Docker 29 delivers stdout/stderr out of order to each other (up to 28 ms; seconds for a slowly written >16 KiB line, all pieces carry the first's timestamp), never within a stream. A per-container cursor dropped those as duplicates.
