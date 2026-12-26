@@ -3,6 +3,7 @@ import type { Me } from "../api/client";
 import { Link, type Route } from "../router";
 
 const nav = [
+  { to: "/overview", label: "Overview", route: "overview" },
   { to: "/", label: "Logs", route: "logs" },
   { to: "/patterns", label: "Patterns", route: "patterns" },
   { to: "/hosts", label: "Hosts", route: "hosts" },

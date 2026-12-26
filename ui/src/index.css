@@ -1333,6 +1333,290 @@ body {
   .spark .base {
     fill: var(--color-border);
   }
+
+  /* Overview: the range switch, a row per app with its details, a row per
+     message. */
+  .seg-ctl {
+    display: inline-flex;
+    align-self: flex-start;
+    min-height: 44px;
+    border: 1px solid var(--color-border);
+    border-radius: 8px;
+    background: var(--color-bg);
+  }
+  .field:has(> .seg-ctl) {
+    flex: none;
+  }
+  .seg-ctl button {
+    padding: 0 18px;
+    color: var(--color-muted);
+    font: 15px var(--font-sans);
+    white-space: nowrap;
+    cursor: pointer;
+  }
+  .seg-ctl button:first-child {
+    border-radius: 7px 0 0 7px;
+  }
+  .seg-ctl button:last-child {
+    border-radius: 0 7px 7px 0;
+  }
+  .seg-ctl button + button {
+    border-left: 1px solid var(--color-border);
+  }
+  .seg-ctl button:hover {
+    color: var(--color-ink);
+  }
+  .seg-ctl button.on {
+    background: var(--color-raised);
+    color: var(--color-ink);
+  }
+  /* The previous answer's rows, while the next one loads. */
+  .panel > .stale,
+  .odetail .stale {
+    opacity: 0.5;
+  }
+  .oskeleton {
+    padding: 14px 18px;
+  }
+  .num {
+    text-align: right;
+    font-variant-numeric: tabular-nums;
+    white-space: nowrap;
+  }
+  .ohead,
+  .oline {
+    position: relative;
+    display: grid;
+    grid-template-columns:
+      14px minmax(96px, 1.2fr) minmax(72px, 1fr) 76px 68px 78px
+      168px 150px 96px;
+    column-gap: 14px;
+    align-items: center;
+    padding: 9px 18px;
+    font-size: 14px;
+  }
+  .mhead,
+  .mline {
+    display: grid;
+    grid-template-columns: 52px 44px 112px minmax(0, 1fr) 120px 96px 96px;
+    column-gap: 14px;
+    align-items: baseline;
+    padding: 7px 18px;
+  }
+  .ohead,
+  .mhead {
+    padding-top: 10px;
+    padding-bottom: 10px;
+    border-bottom: 1px solid var(--color-border);
+    color: var(--color-faint);
+    font-size: 11.5px;
+    font-weight: 500;
+    letter-spacing: 0.1em;
+    text-transform: uppercase;
+    white-space: nowrap;
+  }
+  .ohead > span,
+  .mhead > span {
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .oline:hover,
+  .mline:hover {
+    background: rgb(255 255 255 / 0.025);
+    text-decoration: none;
+  }
+  .orow.open > .oline {
+    background: rgb(255 255 255 / 0.045);
+  }
+  .o-app,
+  .o-hosts,
+  .o-last,
+  .m-app {
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  .o-app,
+  .o-errors {
+    color: var(--color-ink);
+  }
+  .o-app:hover {
+    text-decoration: none;
+  }
+  /* The whole row is the link. */
+  .o-app::after {
+    position: absolute;
+    inset: 0;
+    content: "";
+  }
+  .o-app:focus-visible {
+    outline: none;
+  }
+  .o-app:focus-visible::after {
+    outline: 2px solid var(--color-ink);
+    outline-offset: -2px;
+  }
+  .mline:focus-visible {
+    outline-offset: -2px;
+  }
+  .tog {
+    position: relative;
+    /* Above the row's link. */
+    z-index: 1;
+    display: grid;
+    width: 22px;
+    height: 22px;
+    margin: 0 -4px;
+    place-items: center;
+    border-radius: 5px;
+    color: var(--color-faint);
+    cursor: pointer;
+  }
+  .tog:hover {
+    background: var(--color-raised);
+    color: var(--color-ink);
+  }
+  .orow.open .tog svg {
+    transform: rotate(90deg);
+  }
+  .o-hosts,
+  .o-last,
+  .o-change,
+  .m-seen {
+    color: var(--color-muted);
+    white-space: nowrap;
+  }
+  .o-change {
+    font-variant-numeric: tabular-nums;
+  }
+  .o-lines,
+  .num.zero,
+  .o-change.zero,
+  .o-last.zero {
+    color: var(--color-faint);
+  }
+  .o-raw {
+    grid-column: span 2;
+    color: var(--color-faint);
+    font-size: 12.5px;
+    font-style: italic;
+    text-align: right;
+    white-space: nowrap;
+  }
+  .tag.new {
+    border-color: rgb(224 180 106 / 0.45);
+    color: var(--color-warn);
+  }
+  /* An app much louder than in the period before: a mark on the row's edge
+     and the change in red. */
+  .orow.loud > .oline {
+    box-shadow: inset 2px 0 0 var(--color-bad);
+  }
+  .orow.loud .o-change {
+    color: var(--color-bad);
+    font-weight: 500;
+  }
+  .orow.loud .o-change .tag {
+    border-color: rgb(217 83 79 / 0.55);
+    color: inherit;
+  }
+
+  .odetail {
+    border-top: 1px solid var(--color-raised);
+    background: rgb(0 0 0 / 0.16);
+  }
+  .odetail-hist {
+    /* As high as with the histogram in it, which comes later. */
+    min-height: 268px;
+    padding: 14px 18px 12px;
+  }
+  .odetail-messages {
+    border-top: 1px solid var(--color-raised);
+  }
+  .odetail-error {
+    padding: 14px 18px 0;
+  }
+  .odetail-foot {
+    display: flex;
+    justify-content: flex-end;
+    padding: 10px 18px 12px;
+    border-top: 1px solid var(--color-raised);
+    font-size: 13px;
+  }
+  .odetail-foot .act {
+    margin-right: 0;
+  }
+
+  /* A section below the first panel. */
+  .sec-head {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 12px 24px;
+    align-items: flex-end;
+    justify-content: space-between;
+    margin: 36px 2px 10px;
+  }
+  .sec-head .field {
+    flex: 0 0 200px;
+  }
+  .sec-title {
+    color: var(--color-ink);
+    font: 500 22px/1.2 var(--font-serif);
+  }
+  .sec-sub {
+    margin-top: 4px;
+    color: var(--color-muted);
+    font-size: 13px;
+  }
+
+  .mline {
+    font-size: 13px;
+    line-height: 20px;
+  }
+  .m-count {
+    color: var(--color-ink);
+    font-size: 14px;
+  }
+  .mline .r-msg {
+    display: -webkit-box;
+    overflow-wrap: anywhere;
+    white-space: normal;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 3;
+  }
+  .mline .spark {
+    align-self: center;
+    height: 18px;
+  }
+  /* What stood where a number, an id or an address was. */
+  .m-ph {
+    color: var(--color-faint);
+  }
+  @media (max-width: 1040px) {
+    .ohead,
+    .oline {
+      grid-template-columns:
+        14px minmax(88px, 1.2fr) minmax(64px, 1fr) 72px 72px 76px
+        84px 140px 88px;
+      column-gap: 12px;
+    }
+    .mhead,
+    .mline {
+      grid-template-columns: 52px 44px 96px minmax(0, 1fr) 80px 88px 88px;
+      column-gap: 12px;
+    }
+  }
+  /* Below that the tables keep their width and scroll inside the panel. */
+  @media (max-width: 880px) {
+    .ohead,
+    .orow {
+      min-width: 830px;
+    }
+    .mhead,
+    .mline {
+      min-width: 760px;
+    }
+  }
 }
 
 @keyframes pulse {

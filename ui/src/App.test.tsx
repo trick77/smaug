@@ -2,27 +2,53 @@ import { fireEvent, render, screen, within } from "@testing-library/react";
 
 import { App } from "./App";
 import {
+  getAppStats,
   getHosts,
   getLogFacets,
+  getLogHistogram,
   getLogs,
   getMe,
+  getMessageStats,
   getPatterns,
   type Host,
 } from "./api/client";
 
 vi.mock("./api/client", () => ({
+  getAppStats: vi.fn(),
   getHosts: vi.fn(),
   getLogFacets: vi.fn(),
+  getLogHistogram: vi.fn(),
   getLogs: vi.fn(),
   getMe: vi.fn(),
+  getMessageStats: vi.fn(),
   getPatterns: vi.fn(),
 }));
 
 const hosts = vi.mocked(getHosts);
 const me = vi.mocked(getMe);
 
+const counted = {
+  start: "2026-12-25T13:00:00Z",
+  end: "2026-12-26T13:00:00Z",
+  stepSeconds: 3600,
+};
+
 beforeEach(() => {
   hosts.mockReset();
+  vi.mocked(getAppStats)
+    .mockReset()
+    .mockResolvedValue({ ...counted, previous: true, apps: [] });
+  vi.mocked(getMessageStats)
+    .mockReset()
+    .mockResolvedValue({
+      ...counted,
+      previous: true,
+      truncated: false,
+      messages: [],
+    });
+  vi.mocked(getLogHistogram)
+    .mockReset()
+    .mockResolvedValue({ ...counted, buckets: [] });
   vi.mocked(getLogs).mockReset().mockResolvedValue({
     lines: [],
     patterns: {},
@@ -78,6 +104,7 @@ test("the nav leads to the patterns, between the logs and the hosts", async () =
   expect(await screen.findByText("No lines match")).toBeInTheDocument();
   const nav = within(screen.getByRole("navigation"));
   expect(nav.getAllByRole("link").map((l) => l.textContent)).toEqual([
+    "Overview",
     "Logs",
     "Patterns",
     "Hosts",
@@ -89,6 +116,29 @@ test("the nav leads to the patterns, between the logs and the hosts", async () =
   expect(screen.getByRole("link", { current: "page" })).toHaveTextContent(
     "Patterns",
   );
+});
+
+test("the overview is the nav's first page, the wordmark leads to the logs", async () => {
+  render(<App />);
+  const nav = within(screen.getByRole("navigation"));
+  expect(nav.getAllByRole("link").map((a) => a.textContent)).toEqual([
+    "Overview",
+    "Logs",
+    "Patterns",
+    "Hosts",
+    "API tokens",
+  ]);
+  expect(await screen.findByText("No lines in this range")).toBeInTheDocument();
+  fireEvent.click(nav.getByRole("link", { name: "Overview" }));
+  expect(window.location.pathname).toBe("/overview");
+  expect(
+    await screen.findByText("No app logged in this range"),
+  ).toBeInTheDocument();
+  expect(screen.getByRole("link", { current: "page" })).toHaveTextContent(
+    "Overview",
+  );
+  fireEvent.click(screen.getByRole("link", { name: "Smaug" }));
+  expect(await screen.findByText("No lines match")).toBeInTheDocument();
 });
 
 test("lists hosts with state, agent and containers", async () => {
