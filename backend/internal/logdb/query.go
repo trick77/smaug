@@ -25,6 +25,8 @@ const (
 	maxStreamValues = 1000
 	// levelField holds an ECS line's severity.
 	levelField = "log.level"
+	// AppField holds the name an app gives itself in its ECS lines.
+	AppField = "service.name"
 )
 
 // Level is a severity rank; LevelNone = no or unknown log.level.
@@ -85,6 +87,8 @@ type Filter struct {
 	Terms []string
 	// Host, Container and Stream match exactly, "" = any.
 	Host, Container, Stream string
+	// App matches the AppField or, since a raw line has none, the container's name; "" = any.
+	App string
 	// MinLevel is the lowest rank wanted, LevelNone = any. A line without a known log.level has none and never matches.
 	MinLevel Level
 	Fields   []FieldFilter // see Filterable
@@ -152,6 +156,16 @@ func toRecord(line map[string]string) (Record, error) {
 
 // StreamValues returns the values the stream field has in lines of [start, end), sorted, at most maxStreamValues.
 func (c *Client) StreamValues(ctx context.Context, field string, start, end time.Time) ([]string, error) {
+	return c.values(ctx, "/select/logsql/stream_field_values", field, start, end)
+}
+
+// FieldValues is StreamValues for any field. It costs a scan of the range, where StreamValues reads an index.
+func (c *Client) FieldValues(ctx context.Context, field string, start, end time.Time) ([]string, error) {
+	return c.values(ctx, "/select/logsql/field_values", field, start, end)
+}
+
+// values asks path for field's values, "" (a line without the field) left out.
+func (c *Client) values(ctx context.Context, path, field string, start, end time.Time) ([]string, error) {
 	args := rangeArgs(start, end)
 	args.Set("query", "*")
 	args.Set("field", field)
@@ -161,7 +175,7 @@ func (c *Client) StreamValues(ctx context.Context, field string, start, end time
 			Value string `json:"value"`
 		} `json:"values"`
 	}
-	err := c.read(ctx, "/select/logsql/stream_field_values", args, func(dec *json.Decoder) error {
+	err := c.read(ctx, path, args, func(dec *json.Decoder) error {
 		return dec.Decode(&answer)
 	})
 	if err != nil {
@@ -169,7 +183,9 @@ func (c *Client) StreamValues(ctx context.Context, field string, start, end time
 	}
 	values := make([]string, 0, len(answer.Values))
 	for _, v := range answer.Values {
-		values = append(values, v.Value)
+		if v.Value != "" {
+			values = append(values, v.Value)
+		}
 	}
 	slices.Sort(values)
 	return values, nil
@@ -234,6 +250,9 @@ func logsQL(f Filter) string {
 		if own.Value != "" {
 			exact(own.Name, own.Value)
 		}
+	}
+	if f.App != "" {
+		conds = append(conds, "("+quote(AppField)+":="+quote(f.App)+` or "container":=`+quote(f.App)+")")
 	}
 	if f.MinLevel > LevelNone {
 		var names []string

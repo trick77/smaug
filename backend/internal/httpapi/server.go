@@ -32,9 +32,10 @@ type Deps struct {
 	// InsertLogs writes records to the log store, nil only once they are stored. Without it the agents' logs route
 	// answers 503.
 	InsertLogs func(ctx context.Context, streamFields []string, recs []logdb.Record) error
-	// QueryLogs and LogStreamValues read the log store. Without them their routes answer 503.
+	// QueryLogs, LogStreamValues and LogFieldValues read the log store. Without them their routes answer 503.
 	QueryLogs       func(ctx context.Context, f logdb.Filter) ([]logdb.Record, error)
 	LogStreamValues func(ctx context.Context, field string, start, end time.Time) ([]string, error)
+	LogFieldValues  func(ctx context.Context, field string, start, end time.Time) ([]string, error)
 	// LogQueryTimeout bounds each read of the log store; 0 is 30 s.
 	LogQueryTimeout time.Duration
 	// Now is the clock; nil is time.Now.
