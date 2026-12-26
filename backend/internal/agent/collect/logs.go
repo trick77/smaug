@@ -390,6 +390,7 @@ func (m *message) line() error {
 	if !m.after.Of(m.stream).Less(pos) {
 		return nil
 	}
+	l.Text = redact(l.Text)
 	return m.emit(l)
 }
 
