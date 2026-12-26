@@ -36,7 +36,7 @@ export function Header({
         })}
       </nav>
       {me?.authDisabled ? (
-        <div className="user">Sign-in is off</div>
+        <div className="user">Log-in is off</div>
       ) : (
         <div className="user">
           {me && (
@@ -48,7 +48,7 @@ export function Header({
               be fired by a prefetch. */}
           <form method="post" action="/logout">
             <button type="submit" className="signout">
-              Sign out
+              Log out
             </button>
           </form>
         </div>

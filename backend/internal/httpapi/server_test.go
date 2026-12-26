@@ -146,8 +146,12 @@ func TestSignedOut(t *testing.T) {
 		}
 	}
 	// The CSP blocks inline scripts: the sign-in page must work without one.
-	if rec := fx.do(http.MethodGet, "/login", ""); rec.Code != http.StatusOK || strings.Contains(rec.Body.String(), "<script") {
+	rec = fx.do(http.MethodGet, "/login", "")
+	if rec.Code != http.StatusOK || strings.Contains(rec.Body.String(), "<script") {
 		t.Errorf("/login = %d, or it has a script", rec.Code)
+	}
+	if body := rec.Body.String(); !strings.Contains(body, "Log in") || strings.Contains(body, "Sign in") {
+		t.Errorf("/login = %s, want the wording Log in", body)
 	}
 }
 

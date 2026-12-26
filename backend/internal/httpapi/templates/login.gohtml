@@ -6,7 +6,7 @@
   {{if .Error}}<p class="error" role="alert">{{.Error}}</p>{{end}}
 
   {{if .OIDC}}
-  <a href="/auth/login" class="btn primary go">Sign in</a>
+  <a href="/auth/login" class="btn primary go">Log in</a>
 
   {{/* Open after a failed token submit: the error belongs to the field the user was typing in. */}}
   <details{{if .TokenError}} open{{end}}>
@@ -17,7 +17,7 @@
       <input class="ctl" type="password" name="token" placeholder="Admin token"
              autocomplete="current-password"
              {{if or (not .OIDC) .TokenError}}autofocus{{end}} required>
-      <button type="submit" class="btn{{if not .OIDC}} primary go{{end}}">Sign in with token</button>
+      <button type="submit" class="btn{{if not .OIDC}} primary go{{end}}">Log in with token</button>
       <p class="note">This is <code>BACKEND_ADMIN_TOKEN</code> from the server's environment, not a host agent
       token.</p>
     </form>
