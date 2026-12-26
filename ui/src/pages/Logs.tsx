@@ -24,13 +24,13 @@ import { setQuery, usePageTitle, useQuery } from "../router";
 
 const minute = 60_000;
 const defaultRange = "1h";
-const ranges = [
+export const ranges = [
   { value: "15m", label: "Last 15 minutes", ms: 15 * minute },
   { value: "1h", label: "Last hour", ms: 60 * minute },
   { value: "24h", label: "Last 24 hours", ms: 24 * 60 * minute },
   { value: "7d", label: "Last 7 days", ms: 7 * 24 * 60 * minute },
 ];
-const levels: { value: Level; label: string }[] = [
+export const levels: { value: Level; label: string }[] = [
   { value: "error", label: "Error" },
   { value: "warn", label: "Warn and above" },
   { value: "info", label: "Info and above" },
@@ -39,9 +39,13 @@ const levels: { value: Level; label: string }[] = [
 const streams = ["stdout", "stderr"];
 
 // Filters is what the URL says: a search without its point in time.
-type Filters = Omit<LogQuery, "start" | "end"> & { range: string };
+type Filters = Omit<LogQuery, "start" | "end" | "muted"> & {
+  range: string;
+  // Hide muted patterns.
+  muted: boolean;
+};
 
-const noFilters: Omit<Filters, "range"> = {
+export const noFilters: Omit<Filters, "range"> = {
   q: "",
   app: "",
   host: "",
@@ -49,6 +53,7 @@ const noFilters: Omit<Filters, "range"> = {
   level: "",
   stream: "",
   fields: [],
+  muted: false,
 };
 
 // The hub takes an app's timestamp up to 24 h ahead, and this browser's clock
@@ -91,13 +96,15 @@ function parseFilters(params: URLSearchParams): Filters {
     fields: [...new Set(params.getAll("field"))].filter((f) =>
       filterable(...cutField(f)),
     ),
+    muted: get("muted") === "hide",
   };
 }
 
-function showFilters({ fields, range, ...single }: Filters) {
+function showFilters({ fields, range, muted, ...single }: Filters) {
   const params = new URLSearchParams(single);
   if (range !== defaultRange) params.set("range", range);
   for (const f of fields) params.append("field", f);
+  if (muted) params.set("muted", "hide");
   setQuery(params);
   // The new list starts at the top, wherever in the old one the click was.
   window.scrollTo(0, 0);
@@ -113,6 +120,32 @@ function toQuery({ range, ...filters }: Filters): LogQuery {
   };
 }
 
+// The field that holds the id of a line's pattern.
+const patternField = "pattern";
+
+// Templates is the known patterns' templates by id.
+type Templates = Record<string, string>;
+
+// templateOf falls back to the id. It may come from the URL, so it may also be
+// the name of something every object has.
+function templateOf(templates: Templates, id: string): string {
+  const known = Object.prototype.hasOwnProperty.call(templates, id);
+  return known ? templates[id] : id;
+}
+
+// Template is a pattern's template, its placeholders dimmed.
+export function Template({ text }: { text: string }) {
+  return text.split(/(<\*>)/).map((part, i) =>
+    part === "<*>" ? (
+      <span key={i} className="ph">
+        {part}
+      </span>
+    ) : (
+      part
+    ),
+  );
+}
+
 const termsOf = (q: string) => q.split(/\s+/).filter(Boolean);
 
 // Request is one search asked for; its identity tells it from any other.
@@ -126,6 +159,7 @@ type Result = {
   // Sent unchanged with every page, so that all of them read the same range.
   query: LogQuery;
   lines: LogLine[];
+  templates: Templates;
   next: string | null;
   // The line counts after which lines are missing.
   gaps: number[];
@@ -133,7 +167,7 @@ type Result = {
 
 type Failure = { request: Request; error: Error; older: boolean };
 
-const toError = (err: unknown) =>
+export const toError = (err: unknown) =>
   err instanceof Error ? err : new Error(String(err));
 
 // useSearch runs a search whenever filters change and on reload. The previous
@@ -159,10 +193,10 @@ function useSearch(filters: Filters) {
     const live = () => current.current === run;
     const query = toQuery(request.filters);
     getLogs(query).then(
-      ({ lines, next, truncated }) => {
+      ({ lines, patterns: templates = {}, next, truncated }) => {
         if (!live()) return;
         const gaps = truncated ? [lines.length] : [];
-        setResult({ request, run, query, lines, next, gaps });
+        setResult({ request, run, query, lines, templates, next, gaps });
         setFailure(undefined);
       },
       (err: unknown) => {
@@ -201,7 +235,8 @@ function useSearch(filters: Filters) {
         const gaps = page.truncated
           ? [...result.gaps, lines.length]
           : result.gaps;
-        setResult({ ...result, lines, next: page.next, gaps });
+        const templates = { ...result.templates, ...page.patterns };
+        setResult({ ...result, lines, templates, next: page.next, gaps });
         setOlder(undefined);
       },
       (err: unknown) => {
@@ -229,7 +264,7 @@ function useSearch(filters: Filters) {
   };
 }
 
-function Select({
+export function Select({
   label,
   value,
   all,
@@ -264,7 +299,7 @@ function Select({
 
 // named lists names as options, the selected one too when it did not log in
 // the range.
-function named(names: string[], selected: string) {
+export function named(names: string[], selected: string) {
   const all =
     selected && !names.includes(selected) ? [...names, selected].sort() : names;
   return all.map((n) => ({ value: n, label: n }));
@@ -273,11 +308,13 @@ function named(names: string[], selected: string) {
 function FilterBar({
   filters,
   facets,
+  templates,
   busy,
   onReload,
 }: {
   filters: Filters;
   facets: LogFacets;
+  templates: Templates;
   busy: boolean;
   onReload: () => void;
 }) {
@@ -354,25 +391,42 @@ function FilterBar({
           options={named(streams, filters.stream)}
           onChange={(stream) => set({ stream })}
         />
+        <label className="toggle">
+          <input
+            type="checkbox"
+            role="switch"
+            checked={filters.muted}
+            onChange={(e) => set({ muted: e.target.checked })}
+          />
+          Hide muted patterns
+        </label>
         {/* Not a submit button: disabled, it would also block Enter. */}
         <button type="button" className="btn" disabled={busy} onClick={search}>
           Refresh
         </button>
       </div>
-      <Chips filters={filters} set={set} />
+      <Chips filters={filters} templates={templates} set={set} />
     </form>
   );
 }
 
 function Chips({
   filters,
+  templates,
   set,
 }: {
   filters: Filters;
+  templates: Templates;
   set: (change: Partial<Filters>) => void;
 }) {
   const { q, app, host, container, level, stream, fields } = filters;
-  const all: { name: string; value: string; without: Partial<Filters> }[] = [
+  const all: {
+    name: string;
+    value: string;
+    without: Partial<Filters>;
+    // Tells apart what reads the same: two patterns may share a template.
+    key?: string;
+  }[] = [
     { name: "contains", value: q, without: { q: "" } },
     { name: "app", value: app, without: { app: "" } },
     { name: "host", value: host, without: { host: "" } },
@@ -383,19 +437,25 @@ function Chips({
       without: { level: "" },
     },
     { name: "stream", value: stream, without: { stream: "" } },
-    ...fields.map((f) => ({
-      name: "",
-      value: cutField(f).join(" = "),
-      without: { fields: fields.filter((other) => other !== f) },
-    })),
+    ...fields.map((f) => {
+      const [name, value] = cutField(f);
+      const shown =
+        name === patternField ? templateOf(templates, value) : value;
+      return {
+        name: "",
+        value: `${name} = ${shown}`,
+        without: { fields: fields.filter((other) => other !== f) },
+        key: f,
+      };
+    }),
   ];
   const chips = all.filter((c) => c.value);
   if (chips.length === 0) return null;
   return (
     <div className="active" role="group" aria-label="Active filters">
       <span>Filtered by</span>
-      {chips.map(({ name, value, without }) => (
-        <span className="chip" key={`${name} ${value}`}>
+      {chips.map(({ name, value, without, key = value }) => (
+        <span className="chip" key={`${name} ${key}`}>
           <span>
             {name && <span className="chip-name">{name} </span>}
             <code>{value}</code>
@@ -463,10 +523,12 @@ const pad = (n: number, width = 2) => String(n).padStart(width, "0");
 const months = "Jan Feb Mar Apr May Jun Jul Aug Sep Oct Nov Dec".split(" ");
 
 // Local times. The browser's Date keeps milliseconds of the line's time.
-const dayOf = (d: Date) => `${d.getDate()} ${months[d.getMonth()]}`;
+export const dayOf = (d: Date) => `${d.getDate()} ${months[d.getMonth()]}`;
 const dateOf = (d: Date) => `${dayOf(d)} ${d.getFullYear()}`;
 const clockOf = (d: Date) =>
   `${pad(d.getHours())}:${pad(d.getMinutes())}:${pad(d.getSeconds())}`;
+export const exactClockOf = (d: Date) =>
+  `${clockOf(d)}.${pad(d.getMilliseconds(), 3)}`;
 
 // spanOf is the time lines cover, oldest first.
 function spanOf(lines: LogLine[]) {
@@ -486,10 +548,12 @@ type AddFilter = (name: string, value: string) => void;
 function Row({
   line,
   terms,
+  templates,
   dated,
   onFilter,
 }: {
   line: LogLine;
+  templates: Templates;
   terms: string[];
   // Say the day too.
   dated: boolean;
@@ -509,7 +573,7 @@ function Row({
       >
         <time className="r-time" dateTime={line.time}>
           {dated && `${dayOf(time)} `}
-          {clockOf(time)}.{pad(time.getMilliseconds(), 3)}
+          {exactClockOf(time)}
         </time>
         <span className="r-level">{level}</span>
         <span className="r-host">{fields.host}</span>
@@ -529,7 +593,13 @@ function Row({
                 <Fragment key={name}>
                   <dt>{name}</dt>
                   <dd>
-                    <span>{fields[name]}</span>
+                    <span>
+                      {name === patternField ? (
+                        <Template text={templateOf(templates, fields[name])} />
+                      ) : (
+                        fields[name]
+                      )}
+                    </span>
                     {filterable(name, fields[name]) && (
                       <button
                         type="button"
@@ -579,7 +649,13 @@ function LineList({
       >
         {result.lines.map((line, i) => (
           <Fragment key={i}>
-            <Row line={line} terms={terms} dated={dated} onFilter={onFilter} />
+            <Row
+              line={line}
+              terms={terms}
+              templates={result.templates}
+              dated={dated}
+              onFilter={onFilter}
+            />
             {result.gaps.includes(i + 1) && (
               <li className="more-note">
                 More lines share this timestamp than can be shown.
@@ -664,6 +740,7 @@ export function LogsPage() {
       <FilterBar
         filters={filters}
         facets={search.facets}
+        templates={result?.templates ?? {}}
         busy={loading || loadingOlder}
         onReload={search.reload}
       />

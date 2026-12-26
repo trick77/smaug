@@ -16,6 +16,7 @@ afterEach(() => {
 
 test("parses every route", () => {
   expect(parseRoute("/")).toBe("logs");
+  expect(parseRoute("/patterns")).toBe("patterns");
   expect(parseRoute("/hosts/")).toBe("hosts");
   expect(parseRoute("/tokens")).toBe("tokens");
   expect(parseRoute("/hosts/x")).toBe("notfound");

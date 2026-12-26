@@ -43,6 +43,9 @@ export type LogLine = {
 // LogPage is one page of a search, newest line first.
 export type LogPage = {
   lines: LogLine[];
+  // The templates of the pattern ids in the lines' field "pattern" and in the
+  // search's field filters. An id the hub does not know is left out.
+  patterns?: Record<string, string>;
   // The next page's before, null on the last one. That page may be empty.
   next: string | null;
   // Lines are missing: too many share the page's oldest timestamp.
@@ -72,6 +75,45 @@ export type LogQuery = {
   level: Level | "";
   // Exact field filters, each name=value.
   fields: string[];
+  // Leave out the lines of muted patterns.
+  muted?: boolean;
+};
+
+// Pattern is the log lines of one kind: an app, a level and a message with its
+// variables masked as <*>.
+export type Pattern = {
+  id: string;
+  // The container's name when raw.
+  app: string;
+  // Not in the common log format.
+  raw: boolean;
+  level: Level | "";
+  template: string;
+  firstSeen: string;
+  // Its newest line in the range, null without one.
+  lastSeen: string | null;
+  // Its lines in the range.
+  count: number;
+  // First seen in the range.
+  new: boolean;
+  muted: boolean;
+  // count over the range in 24 equal steps, oldest first.
+  hits: number[];
+};
+
+export type PatternList = {
+  patterns: Pattern[];
+  // There are more than the hub lists.
+  truncated: boolean;
+};
+
+export type PatternQuery = {
+  start: string;
+  end: string;
+  app: string;
+  // This level and above, "" for any. One without a level always shows.
+  level: Level | "";
+  show: "all" | "new" | "muted";
 };
 
 // ApiError is a non-2xx answer; message is the hub's {"error": …} when it sent
@@ -125,19 +167,43 @@ export async function getHosts(): Promise<Host[]> {
 const pageSize = 200;
 
 // getLogs reads a search's newest lines, or with before (the previous page's
-// next) the ones older than that.
-export function getLogs(query: LogQuery, before?: string): Promise<LogPage> {
-  const { fields, ...single } = query;
+// next) the ones older than that. A page may be longer than limit: it never
+// ends inside a timestamp.
+export function getLogs(
+  query: LogQuery,
+  before?: string,
+  limit = pageSize,
+): Promise<LogPage> {
+  const { fields, muted, ...single } = query;
   const params = new URLSearchParams();
   for (const [name, value] of Object.entries(single)) {
     if (value) params.set(name, value);
   }
   // Without them the hub answers warn and above, and a shorter page.
   if (!query.level) params.set("level", "all");
-  params.set("limit", String(pageSize));
+  params.set("limit", String(limit));
   for (const f of fields) params.append("field", f);
+  if (muted) params.set("muted", "hide");
   if (before) params.set("before", before);
   return get<LogPage>(`/logs?${params}`);
+}
+
+export function getPatterns(query: PatternQuery): Promise<PatternList> {
+  const { app, level, ...rest } = query;
+  // Without a level the hub answers warn and above.
+  const params = new URLSearchParams({ ...rest, level: level || "all" });
+  if (app) params.set("app", app);
+  return get<PatternList>(`/patterns?${params}`);
+}
+
+const mutePath = (id: string) => `/patterns/${encodeURIComponent(id)}/mute`;
+
+export async function mutePattern(id: string): Promise<void> {
+  await send(mutePath(id), { method: "PUT" });
+}
+
+export async function unmutePattern(id: string): Promise<void> {
+  await send(mutePath(id), { method: "DELETE" });
 }
 
 // ApiToken is a read-only API token; its secret is only in CreatedToken.

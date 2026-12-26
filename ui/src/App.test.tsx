@@ -6,6 +6,7 @@ import {
   getLogFacets,
   getLogs,
   getMe,
+  getPatterns,
   type Host,
 } from "./api/client";
 
@@ -14,6 +15,7 @@ vi.mock("./api/client", () => ({
   getLogFacets: vi.fn(),
   getLogs: vi.fn(),
   getMe: vi.fn(),
+  getPatterns: vi.fn(),
 }));
 
 const hosts = vi.mocked(getHosts);
@@ -64,6 +66,25 @@ test("opens on the logs; the nav leads to the hosts", async () => {
   expect(await screen.findByText("No hosts enrolled")).toBeInTheDocument();
   expect(screen.getByRole("link", { current: "page" })).toHaveTextContent(
     "Hosts",
+  );
+});
+
+test("the nav leads to the patterns, between the logs and the hosts", async () => {
+  vi.mocked(getPatterns).mockResolvedValue({ patterns: [], truncated: false });
+  render(<App />);
+  expect(await screen.findByText("No lines match")).toBeInTheDocument();
+  const nav = within(screen.getByRole("navigation"));
+  expect(nav.getAllByRole("link").map((l) => l.textContent)).toEqual([
+    "Logs",
+    "Patterns",
+    "Hosts",
+    "API tokens",
+  ]);
+  fireEvent.click(nav.getByRole("link", { name: "Patterns" }));
+  expect(await screen.findByText("No patterns match")).toBeInTheDocument();
+  expect(window.location.pathname).toBe("/patterns");
+  expect(screen.getByRole("link", { current: "page" })).toHaveTextContent(
+    "Patterns",
   );
 });
 
