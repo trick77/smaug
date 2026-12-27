@@ -66,10 +66,38 @@ func mayMask(text string) bool {
 			return true
 		}
 	}
-	// In JSON the decoded strings are masked. Only these two escapes can spell a trigger's character (a letter, _, -, :
-	// or /) differently in the raw text. Every other one (\" \\ \b \f \n \r \t) stands for a character no trigger has, so
-	// a trigger in a decoded string stands in the raw line as well.
-	return strings.Contains(text, `\u`) || strings.Contains(text, `\/`)
+	if hasEquals(text) {
+		kind := plainText
+		if startsJSON(text) {
+			kind = jsonLine
+		}
+		p := newParamScanner(text, kind)
+		if _, _, ok := p.next(); ok {
+			return true
+		}
+	}
+	return hidesTrigger(text)
+}
+
+// hidesTrigger reports whether text has an escape that may hide a trigger. In JSON the decoded strings are masked:
+//   - \u and \/ can spell a trigger's character;
+//   - \\ can become the start of an escape the parameter scanner reads (\\n is a \n once decoded);
+//   - the letter of \b and \f would stand before a parameter's name.
+//
+// The others (\" \n \r \t) end a URL for the scanner in either form, and no other trigger has their character.
+func hidesTrigger(text string) bool {
+	for i := strings.IndexByte(text, '\\'); i >= 0 && i+1 < len(text); {
+		switch text[i+1] {
+		case 'u', '/', '\\', 'b', 'f':
+			return true
+		}
+		next := strings.IndexByte(text[i+2:], '\\')
+		if next < 0 {
+			break
+		}
+		i += 2 + next
+	}
+	return false
 }
 
 // redactSlow is redact without the shortcut.
@@ -81,16 +109,18 @@ func redactSlow(text string) string {
 	return masked
 }
 
+func startsJSON(text string) bool { return strings.HasPrefix(strings.TrimLeft(text, " \t"), "{") }
+
 func redactLine(text string) string {
-	if !strings.HasPrefix(strings.TrimLeft(text, " \t"), "{") || !json.Valid([]byte(text)) {
-		return redactText(text)
+	if !startsJSON(text) || !json.Valid([]byte(text)) {
+		return redactText(text, plainText)
 	}
 	return stringRE.ReplaceAllStringFunc(text, func(literal string) string {
 		var s string
 		if json.Unmarshal([]byte(literal), &s) != nil {
 			return literal // not reached: the line is valid
 		}
-		masked := redactText(s)
+		masked := redactText(s, jsonString)
 		if masked == s {
 			return literal
 		}
@@ -105,7 +135,8 @@ func redactLine(text string) string {
 // redactText masks s as a whole first: a URL's password may hold what breakRE finds. Then what stands between breaks:
 // kit's shapes start at a word boundary, and the n of an escaped line end or the m of a colour code is none. Kit goes
 // before the own tokens: a mask at the start of a URL's userinfo looks like an IPv6 host to it, and the password stays.
-func redactText(s string) string {
+// URL parameters come last: a password may hold ?key=, and masking from there would take the @ kit looks for.
+func redactText(s string, kind textKind) string {
 	s = logging.Redact(s)
 	if breaks := breakRE.FindAllStringIndex(s, -1); breaks != nil {
 		var b strings.Builder
@@ -118,5 +149,5 @@ func redactText(s string) string {
 		b.WriteString(logging.Redact(s[from:]))
 		s = b.String()
 	}
-	return ownTokenRE.ReplaceAllLiteralString(s, logging.Redacted)
+	return redactParams(ownTokenRE.ReplaceAllLiteralString(s, logging.Redacted), kind)
 }
