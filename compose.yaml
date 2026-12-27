@@ -52,6 +52,12 @@ services:
       traefik.http.routers.smaug.entrypoints: websecure
       # No certresolver: the server's Traefik picks the certificate and redirects `web` to `websecure` for every host.
       traefik.http.routers.smaug.tls: "true"
+      # No access log for the agents: each delivery would write a line that the next one delivers, for ever.
+      traefik.http.routers.smaug-agents.rule: Host(`${PUBLIC_FQDN}`) && PathPrefix(`/api/agent/`)
+      traefik.http.routers.smaug-agents.entrypoints: websecure
+      traefik.http.routers.smaug-agents.tls: "true"
+      traefik.http.routers.smaug-agents.service: smaug
+      traefik.http.routers.smaug-agents.observability.accessLogs: "false"
       ship.deploy: "true"
 
   # The log lines. It has no authentication: only the hub may reach it, hence the internal network and no `ports:`.
