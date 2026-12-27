@@ -12,8 +12,9 @@ Collects the app logs of self-hosted services (netra, ipverse-core, trakk, flow,
 ## State
 
 - Agents follow every container live and ship lines in batches, the hub stores them in VictoriaLogs. The Logs page searches a time range by app, host, container, level, stream, exact fields and whole words; no live tail, refresh by hand.
-- Each line gets a pattern at ingest; the "Patterns" page lists them (new, count, mute).
-- Notifications (`internal/alert`, `BACKEND_NOTIFY_URLS`, `smaug notify-test`): new warn/error patterns, a daily reminder of those that go on, hosts silent for 10 minutes and back.
+- Each line gets a pattern at ingest. The UI says "pattern" only as the field's name on the Logs page: to the user it is a problem, new, known, done or ignored (`muted_at`, "muted" in the API).
+- The "Overview" is the start page: key figures, the new problems to decide on, the apps by errors.
+- Notifications (`internal/alert`, `BACKEND_NOTIFY_URLS`, `smaug notify-test`): new problems, done ones that are back, a daily reminder of those that go on, hosts silent for 10 minutes and back.
 - The "Statistics" page: how much is logged (by level, app, host, hour) and how Smaug itself is doing. Volume comes from the log store, as far back as that holds lines; delay, rate, pipeline and the storage curve from the hub's own 10-minute samples, kept 90 days, beginning with the install.
 - The "Settings" page: API tokens; notification channels by type, never their URL, with a test message.
 - Read API for scripts and agents: `docs/api.md`, opened by API tokens (`api_…`, made under Settings).
@@ -60,7 +61,11 @@ Collects the app logs of self-hosted services (netra, ipverse-core, trakk, flow,
 - A line without a trigger skips the masking regexps (clean ECS line: 78 → 1.1 µs). Kit's triggers stay in kit beside its patterns (`logging.MayRedact`): a copy here would drift on a bump and pass a new secret shape, silently. `\u`, `\/`, `\\`, `\b`, `\f` → full path: only these escapes can hide a trigger.
 - API without `level` = `warn`, without `limit` = 100 (owner's choice): lines without a level are left out, so the answer names what was applied and the UI sends `level=all`.
 - Pattern = masked variables + hash, owner's choice over Drain: stateless, stable ids. Price: a variable that is a word splits patterns, raw JSON lines of non-ECS apps collapse into few.
-- A changed masking or level rule changes the ids: mutes on old ones are lost. Lines stored before patterns existed have none.
+- No page of patterns: there was one, and nobody knew what to do with it (owner). It showed how Smaug groups lines, not what is broken.
+- Known only by button, never by age (owner's choice). A done problem is back when a line is dated over an hour after "Done" (owner's choice): the line's own time, not its arrival, or an agent catching up brings back what is fixed.
+- A pattern first seen in the first 24 h of its host is born known, with or without a notification channel: else a new host fills the list.
+- Old links stay valid, notifications already sent hold them: `/?field=…` leads to `/logs`, `/patterns` to `/`.
+- A changed masking or level rule changes the ids: decisions on old ones are lost. Lines stored before patterns existed have none.
 - A raw line's level: only where the line names it before its first quote, else none. Behind a quote stand URLs, user agents and messages; an access log's user name stands before it, so a line with that log's date gets none at all. Exception: the quoted `time="…"` logfmt begins with. None either with n > 0: the rest of a line Docker cut begins inside a URL, a client would pick its level. The first piece's length proves nothing, masking changes it.
 - ANSI codes are dropped before masking: a colour code's `m` glued to the timestamp made a new pattern every hour.
 - A one-off container's `-run-<hex>` suffix is cut from the pattern's app (new on every `compose run`, no mute would last), not from the line's `container`. So `/patterns?app=` compares the pattern's row, never the lines.
@@ -80,6 +85,6 @@ Collects the app logs of self-hosted services (netra, ipverse-core, trakk, flow,
 - Delay = histogram with fixed bounds, so intervals add up exactly. Price: a quantile is its bucket's upper bound (above 100 ms up to twice the real one), above ~55 min only "≥".
 - `masked` counts lines, not secrets, as one sum per batch, and only when the batch stored a line: a wholly repeated batch adds nothing, a partly repeated one all of it. Approximate on purpose, no batch id for it.
 - The heatmap shows whole weeks (7 days, 28 at 30 d), never the chosen range: only they fill each weekday and hour equally.
-- `/api/v1/stats/volume`, `/stats/system` and `/api/v1/settings/` are closed to API tokens and not in `docs/api.md` (owner's choice): UI only, their shape may change.
+- `/api/v1/stats/volume`, `/stats/system`, `/api/v1/problems` and `/api/v1/settings/` are closed to API tokens and not in `docs/api.md` (owner's choice): UI only, their shape may change.
 - `BACKEND_AUTH_DISABLED` is refused with a public URL: one leftover env line would otherwise put every log on the internet.
 - Sign-in: `BACKEND_ADMIN_TOKEN` is the fallback login, the `/api/v1` Bearer and the session-cookie key (rotation signs everyone out; API tokens outlive it, revoke them apart). OIDC issuer kept byte for byte (go-oidc compares exactly, Authentik's ends in `/`). An IdP down at start must not stop Smaug: token-only until discovery succeeds in the background.

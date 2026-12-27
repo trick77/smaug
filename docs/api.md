@@ -75,7 +75,7 @@ The answer:
 - `truncated`: more than 300 matched.
 - `start`, `end`, `level`: what was applied. `step`: how long one of `hits` is, `1h0m0s`.
 
-Muting is done on the "Patterns" page, not with an API token.
+A muted pattern is a problem ignored on the Overview; an API token cannot do that.
 
 ## Counts
 
