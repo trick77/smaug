@@ -1,6 +1,7 @@
 package logdb
 
 import (
+	"cmp"
 	"context"
 	"encoding/json"
 	"errors"
@@ -8,6 +9,7 @@ import (
 	"io"
 	"regexp"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 )
@@ -17,6 +19,13 @@ const maxGroups = 5000
 
 // LevelCounts is a number of lines per Level; LevelNone's are those without a known one.
 type LevelCounts [LevelError + 1]int
+
+func (lc LevelCounts) sum() (n int) {
+	for _, c := range lc {
+		n += c
+	}
+	return n
+}
 
 // Bucket counts the lines of one step of a range, from Time on.
 type Bucket struct {
@@ -77,6 +86,61 @@ func (c *Client) AppStats(ctx context.Context, start, end time.Time, step time.D
 		}
 	}
 	return apps, nil
+}
+
+// Total is the lines of one app or host by level.
+type Total struct {
+	Name   string
+	Counts LevelCounts
+}
+
+// AppTotals counts the lines of [start, end) per app, named as in AppStat, most lines first, equal ones by name.
+func (c *Client) AppTotals(ctx context.Context, start, end time.Time) ([]Total, error) {
+	return c.totals(ctx, start, end, nameApp, AppField)
+}
+
+// HostTotals is AppTotals per host.
+func (c *Client) HostTotals(ctx context.Context, start, end time.Time) ([]Total, error) {
+	return c.totals(ctx, start, end, "", "host")
+}
+
+// totals counts the lines of [start, end) per value of the field by and level, after pipes as in count. More than
+// maxGroups groups are an error.
+func (c *Client) totals(ctx context.Context, start, end time.Time, pipes, by string) ([]Total, error) {
+	if !start.Before(end) {
+		return nil, errors.New("log store: counting without a range")
+	}
+	type row struct {
+		name  string
+		level Level
+		n     int
+	}
+	rows, err := stats(ctx, c, Filter{Start: start, End: end}, pipes,
+		fmt.Sprintf("by (%s, %s) count() n | limit %d", quote(by), quote(levelField), maxGroups+1),
+		func(line map[string]string) (row, error) {
+			n, err := strconv.Atoi(line["n"])
+			return row{name: line[by], level: LevelOf(line[levelField]), n: n}, err
+		})
+	if err != nil {
+		return nil, err
+	}
+	if len(rows) > maxGroups {
+		return nil, fmt.Errorf("log store: more than %d groups", maxGroups)
+	}
+	byName := map[string]LevelCounts{}
+	for _, r := range rows {
+		counts := byName[r.name]
+		counts[r.level] += r.n // several spellings are one level
+		byName[r.name] = counts
+	}
+	all := make([]Total, 0, len(byName))
+	for name, counts := range byName {
+		all = append(all, Total{Name: name, Counts: counts})
+	}
+	slices.SortFunc(all, func(a, b Total) int {
+		return cmp.Or(cmp.Compare(b.Counts.sum(), a.Counts.sum()), cmp.Compare(a.Name, b.Name))
+	})
+	return all, nil
 }
 
 // HasLines reports whether any line lies in [start, end), unless field is "" one that has this field. The store stops
