@@ -56,8 +56,20 @@ export function relative(iso: string, at: number): string {
   return `${days} day${days === 1 ? "" : "s"} ago`;
 }
 
+// spanSince is the time from iso to at in its largest unit: "3 h", "12 days".
+export function spanSince(iso: string, at: number): string {
+  const span = Math.max(minute, at - Date.parse(iso));
+  if (span < hour) return `${Math.floor(span / minute)} min`;
+  if (span < day) return `${Math.floor(span / hour)} h`;
+  const days = Math.floor(span / day);
+  return `${days} day${days === 1 ? "" : "s"}`;
+}
+
+// useNow is the clock relative times are measured against.
+export const useNow = () => useSyncExternalStore(subscribeClock, () => now);
+
 export function RelTime({ at }: { at: string }) {
-  const clockNow = useSyncExternalStore(subscribeClock, () => now);
+  const clockNow = useNow();
   return (
     <time dateTime={at} title={formatDateTime(at)}>
       {relative(at, clockNow)}

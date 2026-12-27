@@ -14,8 +14,8 @@ import { Link, navigate, usePageTitle, usePath } from "../router";
 import { TokensSection } from "./Tokens";
 
 const announced = [
-  "New warning and error patterns",
-  "A daily reminder of those that go on",
+  "New problems, and done ones that come back",
+  "A daily reminder of problems that go on",
   "Hosts silent for 10 minutes, and when they are back",
 ];
 

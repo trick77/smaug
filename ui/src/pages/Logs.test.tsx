@@ -873,10 +873,10 @@ test("older pages add their templates to the known ones", async () => {
   ).toEqual(["first <*>", "second <*>", "p3"]);
 });
 
-test("Hide muted patterns is part of the search and of the URL", async () => {
+test("Hide ignored problems is part of the search and of the URL", async () => {
   open("/?level=error");
   await screen.findByText("No lines match");
-  const toggle = screen.getByRole("switch", { name: "Hide muted patterns" });
+  const toggle = screen.getByRole("switch", { name: "Hide ignored problems" });
   expect(toggle).not.toBeChecked();
   expect(lastQuery().muted).toBe(false);
 

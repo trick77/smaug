@@ -8,13 +8,7 @@ import {
 } from "react";
 
 export type Route =
-  | "overview"
-  | "logs"
-  | "patterns"
-  | "hosts"
-  | "statistics"
-  | "settings"
-  | "notfound";
+  "overview" | "logs" | "hosts" | "statistics" | "settings" | "notfound";
 
 const navEvent = "app:navigate";
 
@@ -24,11 +18,9 @@ const trimPath = (pathname: string) => pathname.replace(/\/+$/, "");
 export function parseRoute(pathname: string): Route {
   switch (trimPath(pathname)) {
     case "":
-      return "logs";
-    case "/overview":
       return "overview";
-    case "/patterns":
-      return "patterns";
+    case "/logs":
+      return "logs";
     case "/hosts":
       return "hosts";
     case "/statistics":
@@ -42,6 +34,46 @@ export function parseRoute(pathname: string): Route {
       return "notfound";
   }
 }
+
+// What only the Logs page has in its query.
+const logsParams = [
+  "q",
+  "level",
+  "host",
+  "ownapp",
+  "container",
+  "stream",
+  "field",
+  "muted",
+  "start",
+  "end",
+];
+
+// movedTo is where a page's old address leads, undefined for one still in use:
+// the logs were at "/", as in every notification sent before.
+export function movedTo(
+  pathname: string,
+  params: URLSearchParams,
+): string | undefined {
+  const query = params.size > 0 ? `?${params}` : "";
+  const app = params.get("app");
+  switch (trimPath(pathname)) {
+    case "":
+      return logsParams.some((name) => params.has(name))
+        ? `/logs${query}`
+        : undefined;
+    case "/overview":
+      return `/${query}`;
+    case "/patterns":
+      return app ? `/?${new URLSearchParams({ app })}` : "/";
+    default:
+      return undefined;
+  }
+}
+
+// logsUrl is the Logs page with these filters.
+export const logsUrl = (filters: Record<string, string>) =>
+  `/logs?${new URLSearchParams(filters)}`;
 
 // navigate moves to an in-app URL: as a new history entry, or with replace in
 // the place of this one.

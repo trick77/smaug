@@ -9,11 +9,13 @@ import {
   getLogHistogram,
   getLogs,
   getMe,
-  getMessageStats,
   getNotificationChannels,
+  getProblemCount,
+  getProblems,
   getSystemStats,
   getVolumeStats,
   sendTestNotification,
+  setProblemState,
   type Host,
   type LogPage,
   type LogQuery,
@@ -163,17 +165,29 @@ test("the statistics are asked for since a duration ago", async () => {
     "/api/v1/stats/apps?since=24h",
     expect.anything(),
   );
-  const messages = stubFetch(200, '{"messages":[]}');
-  expect(await getMessageStats("7d")).toEqual({ messages: [] });
-  expect(messages).toHaveBeenLastCalledWith(
-    "/api/v1/stats/messages?since=7d",
+});
+
+test("the problems, one a link asks for, their number and a decision", async () => {
+  const fetched = stubFetch(200, '{"new":3}');
+  expect(await getProblemCount()).toBe(3);
+  expect(fetched).toHaveBeenLastCalledWith(
+    "/api/v1/problems/count",
     expect.anything(),
   );
-  messages.mockResolvedValueOnce(new Response("{}"));
-  await getMessageStats("24h", { app: "a b", limit: 50 });
-  expect(messages).toHaveBeenLastCalledWith(
-    "/api/v1/stats/messages?since=24h&app=a+b&limit=50",
-    expect.anything(),
+  for (const [id, path] of [
+    ["", "/api/v1/problems"],
+    ["a&b", "/api/v1/problems?id=a%26b"],
+  ]) {
+    fetched.mockResolvedValueOnce(new Response("{}"));
+    await getProblems(id);
+    expect(fetched).toHaveBeenLastCalledWith(path, expect.anything());
+  }
+  const saved = vi.fn(async () => new Response(null, { status: 204 }));
+  vi.stubGlobal("fetch", saved);
+  await setProblemState("a/b", "ignored");
+  expect(saved).toHaveBeenCalledExactlyOnceWith(
+    "/api/v1/problems/a%2Fb/state",
+    expect.objectContaining({ method: "PUT", body: '{"state":"ignored"}' }),
   );
 });
 

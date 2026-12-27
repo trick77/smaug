@@ -103,6 +103,39 @@ export function foldLocalDays(
   return days;
 }
 
+// foldHours sums buckets shorter than an hour into whole hours from start on.
+export function foldHours(
+  buckets: HistogramBucket[],
+  start: Date,
+): HistogramBucket[] {
+  const hours: HistogramBucket[] = [];
+  for (const b of buckets) {
+    const n = Math.floor((Date.parse(b.time) - start.getTime()) / hour);
+    hours[n] ??= {
+      time: new Date(start.getTime() + n * hour).toISOString(),
+      error: 0,
+      warn: 0,
+      info: 0,
+      debug: 0,
+      none: 0,
+    };
+    for (const key of allLevels) hours[n][key] += b[key];
+  }
+  return hours.filter(Boolean);
+}
+
+// hoursToday is the lines of each hour since midnight, without the one still
+// running: it would read as a drop.
+export function hoursToday(hourly: HistogramBucket[], now: Date): number[] {
+  const start = midnight(now).getTime();
+  return hourly
+    .filter((b) => {
+      const at = Date.parse(b.time);
+      return at >= start && at + hour <= now.getTime();
+    })
+    .map((b) => totalOf(b));
+}
+
 // linesToday counts the lines since midnight, and yesterday's of the same
 // hours: of one still running, the part that has passed.
 export function linesToday(hourly: HistogramBucket[], now: Date) {

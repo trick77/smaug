@@ -9,6 +9,7 @@ export function StatTile({
   value,
   unit,
   note,
+  spark,
   children,
 }: {
   label: string;
@@ -17,6 +18,8 @@ export function StatTile({
   unit?: string;
   // A second, quiet line, as how old the figure is.
   note?: string;
+  // A small chart to the right of the figure.
+  spark?: ReactNode;
   children?: ReactNode;
 }) {
   return (
@@ -25,9 +28,12 @@ export function StatTile({
       {value === undefined ? (
         <span className="skeleton" />
       ) : (
-        <div className="tile-v">
-          {value ?? "—"}
-          {value !== null && unit && <small>{unit}</small>}
+        <div className="tile-row">
+          <div className="tile-v">
+            {value ?? "—"}
+            {value !== null && unit && <small>{unit}</small>}
+          </div>
+          {spark}
         </div>
       )}
       {children && <div className="tile-d">{children}</div>}
@@ -50,7 +56,8 @@ export function TileSpark({
   // A flat line runs through the middle.
   const y = (v: number) =>
     high > low ? px(16 - ((v - low) / (high - low)) * 12) : 10;
-  if (values.length === 0) return null;
+  // One point is no course.
+  if (values.length < 2) return null;
   return (
     <svg
       className="tile-spark"

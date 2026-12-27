@@ -17,29 +17,26 @@ import { ColumnChart } from "../components/charts/ColumnChart";
 import { Heatmap } from "../components/charts/Heatmap";
 import { LineChart } from "../components/charts/LineChart";
 import { RankBars, type RankColumn } from "../components/charts/RankBars";
-import { StatTile, TileSpark } from "../components/charts/StatTile";
 import { VolumeChart, type MovingLine } from "../components/charts/VolumeChart";
 import { Empty } from "../components/Empty";
 import { ErrorNote } from "../components/ErrorNote";
-import { pad, rangeText } from "../components/Histogram";
+import { rangeText } from "../components/Histogram";
 import { formatDateTime, RelTime } from "../components/RelTime";
-import { sep, setQuery, usePageTitle, useQuery } from "../router";
+import { useLoad } from "../load";
+import { logsUrl, sep, setQuery, usePageTitle, useQuery } from "../router";
 import {
   bytesText,
   commonVersion,
-  compact,
   durationText,
   foldLocalDays,
   foldWeekHour,
   full,
   lastOf,
   levels,
-  linesToday,
   median,
   percentText,
   rateText,
   shareOf,
-  signedText,
   spanText,
   sum,
   topWithOther,
@@ -48,7 +45,6 @@ import {
   wholePercent,
   type LevelKey,
 } from "../stats";
-import { useLoad } from "./Overview";
 
 // stepSeconds and leadSteps are the hub's in the range: the texts are the same
 // before the answer, or the controls below them would jump.
@@ -84,8 +80,6 @@ type System = { range: Range; stats: SystemStats; at: number };
 
 const endOf = (time: string, seconds: number) =>
   new Date(Date.parse(time) + seconds * 1000);
-
-const clockOf = (d: Date) => `${pad(d.getHours())}:${pad(d.getMinutes())}`;
 
 function Section({
   title,
@@ -260,113 +254,6 @@ function Versions({ system: { stats, at } }: { system: System }) {
   );
 }
 
-// TodayTile compares with yesterday up to the same time. The answer's end is no
-// clock: it is the running step's, up to 12 hours ahead.
-function TodayTile({ volume, failed }: { volume?: Volume; failed: boolean }) {
-  if (!volume)
-    return <StatTile label="Lines today" value={failed ? null : undefined} />;
-  const now = new Date(volume.at);
-  const { today, yesterdaySameHour: before } = linesToday(
-    volume.stats.hourly.buckets,
-    now,
-  );
-  return (
-    <StatTile label="Lines today" value={compact(today)}>
-      <b>
-        {before > 0 ? `${signedText((today / before - 1) * 100, 1)} %` : "—"}
-      </b>{" "}
-      vs. yesterday by {clockOf(now)}
-    </StatTile>
-  );
-}
-
-function Tiles({
-  volume,
-  volumeFailed,
-  system,
-  systemFailed,
-}: {
-  volume?: Volume;
-  volumeFailed: boolean;
-  system?: System;
-  systemFailed: boolean;
-}) {
-  const today = <TodayTile volume={volume} failed={volumeFailed} />;
-  if (!system) {
-    const value = systemFailed ? null : undefined;
-    return (
-      <>
-        <StatTile label="Lines stored" value={value} />
-        {today}
-        <StatTile label="Ingest rate now" value={value} />
-        <StatTile label="Store size on disk" value={value} />
-        <StatTile label="Patterns" value={value} />
-        <StatTile label="Hosts reporting" value={value} />
-      </>
-    );
-  }
-  const { logStore, rate, patterns, hosts, samplesSince } = system.stats;
-  // The hub reads the store every 10 minutes: older means it cannot, as do
-  // counts that failed.
-  const old =
-    logStore &&
-    (volumeFailed || system.at - Date.parse(logStore.at) > 30 * 60_000)
-      ? `as of ${formatDateTime(logStore.at)}`
-      : undefined;
-  const [size, unit] = logStore ? bytesText(logStore.bytes).split(" ") : [];
-  return (
-    <>
-      <StatTile
-        label="Lines stored"
-        value={logStore && compact(logStore.lines)}
-        note={old}
-      >
-        {logStore &&
-          logStore.retentionSeconds > 0 &&
-          `${durationText(logStore.retentionSeconds * 1000)} retention`}
-      </StatTile>
-      {today}
-      <StatTile
-        label="Ingest rate now"
-        value={samplesSince ? rateText(rate.linesPerSecond) : null}
-        unit="lines/s"
-      >
-        {samplesSince ? (
-          <span className="tile-trend">
-            <TileSpark
-              values={rate.recent}
-              label="Lines per second, last 6 hours"
-            />
-            last 6 h
-          </span>
-        ) : (
-          "nothing collected yet"
-        )}
-      </StatTile>
-      <StatTile
-        label="Store size on disk"
-        value={logStore && size}
-        unit={unit}
-        note={old}
-      >
-        {logStore &&
-          logStore.lines > 0 &&
-          `${full(logStore.bytes / logStore.lines)} bytes per line`}
-      </StatTile>
-      <StatTile label="Patterns" value={compact(patterns.total)}>
-        <b>{full(patterns.new24h)}</b> new in 24 h, {full(patterns.muted)} muted
-      </StatTile>
-      <StatTile
-        label="Hosts reporting"
-        value={`${hosts.reporting} of ${hosts.total}`}
-      >
-        {full(hosts.containers)}{" "}
-        {hosts.containers === 1 ? "container" : "containers"}
-      </StatTile>
-    </>
-  );
-}
-
 function ShareChart({ volume: { range, stats } }: { volume: Volume }) {
   const buckets = stats.buckets.slice(stats.leadSteps);
   const total = sum(buckets.map((b) => totalOf(b)));
@@ -524,9 +411,6 @@ function Rank({
   );
 }
 
-const logsUrl = (filters: Record<string, string>) =>
-  `/?${new URLSearchParams(filters)}`;
-
 // The Logs page goes back 7 days at most.
 const logsRange = (range: Range) => (range.value === "24h" ? "24h" : "7d");
 
@@ -560,7 +444,7 @@ function StoragePanel({ stats }: { stats: SystemStats }) {
   );
 }
 
-function PatternsPanel({ stats: { patterns } }: { stats: SystemStats }) {
+function KindsPanel({ stats: { patterns } }: { stats: SystemStats }) {
   // 30 times 24 hours touch 31 days: the oldest is cut, so left out.
   const days = foldLocalDays(
     patterns.newHourly.start,
@@ -571,17 +455,17 @@ function PatternsPanel({ stats: { patterns } }: { stats: SystemStats }) {
     <>
       <div className="hist-head">
         <span>
-          <b>{full(patterns.total)}</b> patterns
+          <b>{full(patterns.total)}</b> kinds
         </span>
         <span>
           <b>{full(patterns.withLevel)}</b> with a level{sep}
-          <b>{full(patterns.muted)}</b> muted
+          <b>{full(patterns.muted)}</b> ignored
         </span>
       </div>
       {days.length > 0 && (
         <ColumnChart
-          label={`New patterns per day over 30 days: ${added} in all, ${full(patterns.total)} patterns known`}
-          name="new patterns"
+          label={`New kinds of messages per day over 30 days: ${added} in all, ${full(patterns.total)} kinds stored`}
+          name="new kinds"
           days={days}
         />
       )}
@@ -744,15 +628,6 @@ export function StatisticsPage() {
           {s ? <Versions system={s} /> : <div className="vstrip">Loading…</div>}
         </section>
       )}
-      <section className="panel tiles" aria-label="Key figures">
-        <Tiles
-          volume={v}
-          volumeFailed={!!volume.error}
-          system={s}
-          systemFailed={!!system.error}
-        />
-      </section>
-
       <Section
         title="Lines over time"
         sub={`Lines per ${step}, stacked by level. The line is their ${lineName}, dashed the median of all columns.`}
@@ -919,11 +794,11 @@ export function StatisticsPage() {
           )}
         </Section>
         <Section
-          title="Patterns"
-          sub="New patterns per day over 30 days, by their first line."
+          title="Kinds of messages"
+          sub="Never logged before, per day over 30 days."
         >
           {s ? (
-            <PatternsPanel stats={s.stats} />
+            <KindsPanel stats={s.stats} />
           ) : (
             <Missing loading={system.loading} />
           )}
