@@ -1,25 +1,23 @@
 {{define "content"}}
-<main class="card">
-  <div class="brand">Smaug</div>
-  <p class="tag">App logs of self-hosted services.</p>
+<main>
+  <h1>Smaug</h1>
+  <p class="hint">Log in to continue.</p>
 
   {{if .Error}}<p class="error" role="alert">{{.Error}}</p>{{end}}
 
   {{if .OIDC}}
-  <a href="/auth/login" class="btn primary go">Log in</a>
+  <a href="/auth/login" class="btn">Log in</a>
 
   {{/* Open after a failed token submit: the error belongs to the field the user was typing in. */}}
   <details{{if .TokenError}} open{{end}}>
     <summary>Use the admin token instead</summary>
   {{end}}
 
-    <form method="post" action="/login" class="tokenform">
-      <input class="ctl" type="password" name="token" placeholder="Admin token"
+    <form method="post" action="/login">
+      <input type="password" name="token" placeholder="Admin token" aria-label="Admin token"
              autocomplete="current-password"
              {{if or (not .OIDC) .TokenError}}autofocus{{end}} required>
-      <button type="submit" class="btn{{if not .OIDC}} primary go{{end}}">Log in with token</button>
-      <p class="note">This is <code>BACKEND_ADMIN_TOKEN</code> from the server's environment, not a host agent
-      token.</p>
+      <button type="submit" class="btn{{if .OIDC}} quiet{{end}}">Log in with token</button>
     </form>
 
   {{if .OIDC}}

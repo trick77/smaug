@@ -133,7 +133,7 @@ func New(d Deps) http.Handler {
 	} else {
 		login := NewLoginHandler(d.AdminToken, d.OIDC, d.TrustedHops)
 		for _, route := range []string{"GET /login", "POST /login", "POST /logout", "GET /auth/login",
-			"GET /auth/callback"} {
+			"GET /auth/callback", "GET " + loginStaticPath + "{file}"} {
 			mux.Handle(route, login)
 		}
 		// The API answers 401 to a caller without a credential; the UI sends the browser to the sign-in page, which
