@@ -325,6 +325,19 @@ func TestRun_nothingCounted(t *testing.T) {
 	})
 }
 
+// Quiet hosts send hellos only.
+func TestRun_savesRequestsAlone(t *testing.T) {
+	run(t, func(_ *testing.T, fx *fixture) {
+		fx.m.Requested()
+		fx.m.Requested()
+		want := fx.sample(0, 0)
+		want.Requests = 2
+		fx.wantUnsaved("the running interval", want)
+		wait(Interval)
+		fx.wantSaved("at the boundary", want)
+	})
+}
+
 func TestRun_savesTheRunningIntervalAtTheEnd(t *testing.T) {
 	run(t, func(_ *testing.T, fx *fixture) {
 		fx.set(func() { fx.size = 1 })

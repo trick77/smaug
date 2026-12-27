@@ -132,6 +132,11 @@ func (m *Meter) Refused() {
 	m.count(func(s *store.StatSample) { s.BatchesRefused++ })
 }
 
+// Requested counts one request of an agent.
+func (m *Meter) Requested() {
+	m.count(func(s *store.StatSample) { s.Requests++ })
+}
+
 // Notified counts deliveries of notifications.
 func (m *Meter) Notified(sent, failed int) {
 	m.count(func(s *store.StatSample) {
@@ -166,7 +171,7 @@ func (m *Meter) Unsaved(read func() error) ([]store.StatSample, error) {
 
 // counted reports whether s counts anything. Lines come only with a batch.
 func counted(s *store.StatSample) bool {
-	return s.BatchesOK != 0 || s.BatchesRefused != 0 || s.NotifySent != 0 || s.NotifyFailed != 0
+	return s.Requests != 0 || s.BatchesOK != 0 || s.BatchesRefused != 0 || s.NotifySent != 0 || s.NotifyFailed != 0
 }
 
 // count calls add with the interval the clock says, under the lock.

@@ -31,15 +31,15 @@ func TestAddStatSample_adds(t *testing.T) {
 	s, end := open(t), now.Add(time.Second)
 	size, bigger := int64(1000), int64(2000)
 	first := StatSample{Time: now, BatchesOK: 1, BatchesRefused: 2, Lines: 3, Duplicates: 4, ECS: 5, Raw: 6, Masked: 7,
-		NotifySent: 8, NotifyFailed: 9, DelayCounts: []int64{1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 5}, StoreBytes: &size}
+		NotifySent: 8, NotifyFailed: 9, Requests: 10, DelayCounts: []int64{1, 0, 2, 0, 0, 0, 0, 0, 0, 0, 0, 5}, StoreBytes: &size}
 	addSamples(t, s, first)
 	wantSamples(t, s, now, end, first)
 
 	// A shorter array, then a longer one; no size keeps the stored one.
 	addSamples(t, s, StatSample{Time: now, BatchesOK: 10, BatchesRefused: 20, Lines: 30, Duplicates: 40, ECS: 50, Raw: 60,
-		Masked: 70, NotifySent: 80, NotifyFailed: 90, DelayCounts: []int64{10, 20}})
+		Masked: 70, NotifySent: 80, NotifyFailed: 90, Requests: 100, DelayCounts: []int64{10, 20}})
 	sum := StatSample{Time: now, BatchesOK: 11, BatchesRefused: 22, Lines: 33, Duplicates: 44, ECS: 55, Raw: 66,
-		Masked: 77, NotifySent: 88, NotifyFailed: 99, DelayCounts: []int64{11, 20, 2, 0, 0, 0, 0, 0, 0, 0, 0, 5},
+		Masked: 77, NotifySent: 88, NotifyFailed: 99, Requests: 110, DelayCounts: []int64{11, 20, 2, 0, 0, 0, 0, 0, 0, 0, 0, 5},
 		StoreBytes: &size}
 	wantSamples(t, s, now, end, sum)
 	addSamples(t, s, StatSample{Time: now, DelayCounts: []int64{0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0, 7}, StoreBytes: &bigger})

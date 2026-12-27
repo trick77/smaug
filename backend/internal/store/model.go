@@ -97,6 +97,8 @@ type StatSample struct {
 	Time time.Time // the interval's start
 
 	BatchesOK, BatchesRefused, Lines, Duplicates, ECS, Raw, Masked, NotifySent, NotifyFailed int64
+	// Requests is every agent request with a host's token, whatever it was answered.
+	Requests int64
 
 	DelayCounts []int64 // per delay bucket, see internal/meter
 	StoreBytes  *int64  // the log store's size on disk when the interval ended, nil when it was not read

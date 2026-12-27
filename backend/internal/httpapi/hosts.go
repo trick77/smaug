@@ -21,7 +21,8 @@ func unauthorized(w http.ResponseWriter) {
 }
 
 // agentHost is the host the request's token belongs to; without one it answers and returns false. Neither the token
-// nor its hash is ever logged.
+// nor its hash is ever logged. Every agent route goes through here, so here its requests are counted: only with a valid
+// token, or any scanner would drive the figure.
 func (a *api) agentHost(w http.ResponseWriter, r *http.Request) (store.Host, bool) {
 	token, ok := httpx.Bearer(r)
 	if !ok {
@@ -36,6 +37,9 @@ func (a *api) agentHost(w http.ResponseWriter, r *http.Request) (store.Host, boo
 	if !found {
 		unauthorized(w)
 		return store.Host{}, false
+	}
+	if a.d.Meter != nil {
+		a.d.Meter.Requested()
 	}
 	return h, true
 }

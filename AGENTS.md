@@ -85,6 +85,7 @@ Collects the app logs of self-hosted services (netra, ipverse-core, trakk, flow,
 - A failed test notification logs only the channel and a fixed class: toolkit scrubs the credentials it knows, but a service's error text may still hold the channel URL, and API tokens read the hub's log.
 - The hub's measurements lie in SQLite (`stat_sample`), not in the log store: that is append-only, and no line keeps when it arrived, so the ingest delay cannot be computed afterwards.
 - Delay = histogram with fixed bounds, so intervals add up exactly. Price: a quantile is its bucket's upper bound (above 100 ms up to twice the real one), above ~55 min only "≥".
+- Agent requests are shown per minute: a quiet host sends one hello a minute, a talkative one up to ~60 batches; per second it would be fractions. Counted only with a valid host token (scanners would drive the figure), then whatever the answer: a retry is load too.
 - `masked` counts lines, not secrets, as one sum per batch, and only when the batch stored a line: a wholly repeated batch adds nothing, a partly repeated one all of it. Approximate on purpose, no batch id for it.
 - The heatmap shows whole weeks (7 days, 28 at 30 d), never the chosen range: only they fill each weekday and hour equally.
 - `/api/v1/stats/volume`, `/stats/system`, `/api/v1/problems` and `/api/v1/settings/` are closed to API tokens and not in `docs/api.md` (owner's choice): UI only, their shape may change.

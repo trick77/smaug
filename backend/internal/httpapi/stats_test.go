@@ -395,6 +395,32 @@ func TestSystemStats_rate(t *testing.T) {
 	}
 }
 
+func TestSystemStats_requests(t *testing.T) {
+	var m *meter.Meter
+	fx := newFixture(t, withMeter(&m))
+	running := fx.now
+	fx.addSample(t, store.StatSample{Time: running.Add(-meter.Interval), Requests: 600}, nil)
+	fx.addSample(t, store.StatSample{Time: running, Requests: 28}, nil) // before a restart
+	m.Requested()
+	m.Requested()
+	for _, tc := range []struct {
+		elapsed      time.Duration
+		mean, newest float64
+	}{
+		{30 * time.Second, 630 / 10.5, 60}, // half a minute of now, half at the rate before
+		{5 * time.Minute, 630 / 15.0, 6},
+	} {
+		fx.now = running.Add(tc.elapsed)
+		got := fx.system(t, "24h").Requests
+		if len(got.Recent) != recentIntervals {
+			t.Fatalf("%d intervals", len(got.Recent))
+		}
+		if r := got.Recent[recentIntervals-3:]; got.PerMinute != tc.mean || !slices.Equal(r, []float64{0, 60, tc.newest}) {
+			t.Errorf("after %s: %v per minute, recent %v, want %v and %v last", tc.elapsed, got.PerMinute, r, tc.mean, tc.newest)
+		}
+	}
+}
+
 func TestSystemStats_delay(t *testing.T) {
 	fx := newFixture(t) // 10:00, the 24h range is [10:30, 10:30)
 	at := func(h, m int) time.Time { return time.Date(2026, 12, 23, h, m, 0, 0, time.UTC) }
