@@ -311,6 +311,36 @@ test("a link to a problem that is gone says so", async () => {
   ).toBeInTheDocument();
 });
 
+test("the answer to another link does not call this one's problem gone", async () => {
+  load.mockResolvedValue(problemList());
+  const { rerender } = render(<Page />);
+  await screen.findByText("Nothing new to look at");
+  load.mockRejectedValue(new Error("down"));
+  rerender(<Page asked="d" />);
+  await screen.findByRole("alert");
+  expect(screen.queryByText(/is gone/)).toBeNull();
+});
+
+test("Undo brings a returned one back as returned", async () => {
+  const p = problem("a", { doneAt: minutesAgo(5000) });
+  await open(problemList({ new: [p] }));
+  fireEvent.click(button("Known"));
+  fireEvent.click(await screen.findByRole("button", { name: "Undo" }));
+  expect(save).toHaveBeenLastCalledWith("a", "new", {
+    doneAt: p.doneAt,
+    returnedAt: p.since,
+  });
+  await waitFor(() => expect(screen.queryByRole("status")).toBeNull());
+});
+
+test("problems without their lines can be decided on", async () => {
+  const p = problem("a", { line: null, lastSeen: null, count: 50, hits: [] });
+  await open(problemList({ new: [p], incomplete: true }));
+  expect(screen.getByText(/The log store is slow/)).toBeInTheDocument();
+  expect(button("Done")).toBeEnabled();
+  expect(screen.queryByText("steady")).toBeNull();
+});
+
 test("a failed load can be tried again, later ones keep the list", async () => {
   load.mockRejectedValueOnce(new Error("log store unavailable"));
   render(<Page />);

@@ -18,6 +18,7 @@ import { Problems } from "../components/Problems";
 import { RelTime } from "../components/RelTime";
 import { Sparkline } from "../components/Sparkline";
 import { useLoad } from "../load";
+import { problemsChanged } from "../problemCount";
 import {
   Link,
   logsUrl,
@@ -343,7 +344,10 @@ export function OverviewPage() {
         app={params.get("app") ?? ""}
         asked={asked}
         onApp={(app) => set("app", app)}
-        onRefresh={() => setTick((t) => t + 1)}
+        onRefresh={() => {
+          setTick((t) => t + 1);
+          problemsChanged();
+        }}
         onChanged={() => setDecisions((n) => n + 1)}
       />
       <section className="ov-apps" aria-label="Apps">

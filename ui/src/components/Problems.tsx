@@ -35,7 +35,8 @@ export function trendOf(p: Problem, now: number): string {
     p.hits.length,
     Math.floor((now - Date.parse(p.since)) / slotMs),
   );
-  if (slots < 4 || p.count < 10) return "";
+  // The hits may be missing while the count is there.
+  if (slots < 4 || sum(p.hits) < 10) return "";
   const half = Math.floor(slots / 2);
   const later = sum(p.hits.slice(-half));
   const earlier = sum(p.hits.slice(-2 * half, -half));
@@ -274,7 +275,10 @@ function Toast({
     setBusy(true);
     setError(undefined);
     try {
-      await setProblemState(problem.id, problem.state);
+      const { id, state, doneAt, since } = problem;
+      if (state === "new" && doneAt)
+        await setProblemState(id, state, { doneAt, returnedAt: since });
+      else await setProblemState(id, state);
       onUndone();
     } catch (err) {
       setError(toError(err));
@@ -368,7 +372,9 @@ export function Problems({
 
   // One a link asks for is in view wherever it is listed, else by itself.
   const listed = lists && Object.values(lists).some(has);
-  const single = data && asked && !listed ? data.asked : null;
+  // An earlier answer may be to another link, or to none.
+  const single = data?.asked?.id === asked ? data.asked : null;
+  const gone = !single && !stale;
   const full =
     choice?.app === app
       ? choice.full
@@ -425,7 +431,12 @@ export function Problems({
           <p className="empty">Loading…</p>
         </div>
       )}
-      {lists && asked && !listed && (
+      {data?.incomplete && (
+        <p className="result">
+          The log store is slow: some problems show without their newest line.
+        </p>
+      )}
+      {lists && asked && !listed && (single || gone) && (
         <div className="panel pb-single">
           {single ? (
             <ul>{row(single)}</ul>

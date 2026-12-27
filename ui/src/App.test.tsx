@@ -1,4 +1,10 @@
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import {
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 
 import { App } from "./App";
 import {
@@ -144,6 +150,12 @@ test("the nav counts the new problems, anew after a decision", async () => {
   expect(nav.getByText("2")).toBeInTheDocument();
 
   fireEvent.click(nav.getByRole("link", { name: /^Overview/ }));
+  await waitFor(() =>
+    expect(screen.getByRole("button", { name: "Refresh" })).toBeEnabled(),
+  );
+  vi.mocked(getProblemCount).mockResolvedValue(7);
+  fireEvent.click(screen.getByRole("button", { name: "Refresh" }));
+  expect(await nav.findByText("7")).toBeInTheDocument();
   vi.mocked(getProblemCount).mockResolvedValue(0);
   fireEvent.click(await screen.findByRole("button", { name: "Done" }));
   // None is no number.
