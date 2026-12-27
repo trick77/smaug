@@ -29,6 +29,16 @@ func migrations() fs.FS {
 	return sub
 }
 
+// SchemaVersion is the number of the newest embedded migration, 0 when they cannot be listed. Open applies them all, so
+// it is the version of every open database.
+func SchemaVersion() int64 {
+	ms, err := migrate.Files(migrations())
+	if err != nil || len(ms) == 0 {
+		return 0
+	}
+	return ms[len(ms)-1].Version
+}
+
 // Store is the hub's database.
 type Store struct {
 	db *sql.DB

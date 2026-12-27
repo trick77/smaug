@@ -120,6 +120,46 @@ func TestPatterns(t *testing.T) {
 	}
 }
 
+func TestPatternTotals(t *testing.T) {
+	s := open(t)
+	if got, err := s.PatternTotals(t.Context(), now); err != nil || got != (PatternTotals{}) {
+		t.Errorf("PatternTotals of none = %+v, %v", got, err)
+	}
+	dayAgo := now.Add(-24 * time.Hour)
+	addPatterns(t, s,
+		Pattern{ID: "a", Level: "error", FirstSeen: now},
+		Pattern{ID: "b", Level: "warn", FirstSeen: dayAgo},
+		Pattern{ID: "c", FirstSeen: dayAgo.Add(-time.Second)},
+		Pattern{ID: "d", Level: "info", FirstSeen: now, Silent: true})
+	setMuted(t, s, "c", true, now)
+	want := PatternTotals{Total: 4, WithLevel: 3, Muted: 1, New24h: 2}
+	if got, err := s.PatternTotals(t.Context(), now); err != nil || got != want {
+		t.Errorf("PatternTotals = %+v, %v, want %+v", got, err, want)
+	}
+}
+
+func TestNewPatternsHourly(t *testing.T) {
+	s := open(t)
+	for i, p := range []Pattern{
+		{FirstSeen: now.Add(-time.Second)},
+		{FirstSeen: now},
+		{FirstSeen: now.Add(time.Hour - time.Second)},
+		{FirstSeen: now.Add(time.Minute), Silent: true},
+		{FirstSeen: now.Add(2 * time.Hour)},
+		{FirstSeen: now.Add(3 * time.Hour)},
+	} {
+		p.ID = fmt.Sprint(i)
+		addPatterns(t, s, p)
+	}
+	// Half past in a zone that is itself half an hour off: the whole hour is UTC's.
+	from := now.Add(30 * time.Minute).In(time.FixedZone("", 5*3600+1800))
+	for hours, want := range map[int][]int{3: {2, 0, 1}, 0: {}} {
+		if got, err := s.NewPatternsHourly(t.Context(), from, hours); err != nil || !slices.Equal(got, want) {
+			t.Errorf("NewPatternsHourly(%d) = %v, %v, want %v", hours, got, err, want)
+		}
+	}
+}
+
 func TestSetPatternMuted(t *testing.T) {
 	s, later := open(t), now.Add(time.Hour)
 	ps := testPatterns(3)

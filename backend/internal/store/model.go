@@ -83,3 +83,15 @@ type AlertState struct {
 	// RemindedAt is when the last daily reminder was due, sent or not; at first LearningUntil.
 	RemindedAt time.Time
 }
+
+// StatSample is what the hub measured about itself in one interval of internal/meter.
+//
+// Table: stat_sample
+type StatSample struct {
+	Time time.Time // the interval's start
+
+	BatchesOK, BatchesRefused, Lines, Duplicates, ECS, Raw, Masked, NotifySent, NotifyFailed int64
+
+	DelayCounts []int64 // per delay bucket, see internal/meter
+	StoreBytes  *int64  // the log store's size on disk when the interval ended, nil when it was not read
+}
