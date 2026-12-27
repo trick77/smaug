@@ -1,6 +1,7 @@
 package alert
 
 import (
+	"cmp"
 	"fmt"
 	"net/url"
 	"unicode/utf8"
@@ -28,19 +29,27 @@ type finding struct {
 }
 
 func newMessage(found []finding, publicURL string) notify.Message {
-	title := "Smaug: 1 new error pattern"
+	title := "Smaug: 1 new problem"
 	if len(found) > 1 {
-		title = fmt.Sprintf("Smaug: %d new error patterns", len(found))
+		title = fmt.Sprintf("Smaug: %d new problems", len(found))
 	}
 	return notify.Message{Title: title, Body: list("", found, publicURL), Severity: notify.High}
 }
 
-func reminderMessage(found []finding, publicURL string) notify.Message {
-	title := "Smaug: 1 known error pattern goes on"
+func returnedMessage(found []finding, publicURL string) notify.Message {
+	title := "Smaug: 1 problem is back"
 	if len(found) > 1 {
-		title = fmt.Sprintf("Smaug: %d known error patterns go on", len(found))
+		title = fmt.Sprintf("Smaug: %d problems are back", len(found))
 	}
-	return notify.Message{Title: title, Body: list("In the last 24 hours, mute a pattern to stop this:\n\n", found, publicURL),
+	return notify.Message{Title: title, Body: list("You had marked this as done:\n\n", found, publicURL), Severity: notify.High}
+}
+
+func reminderMessage(found []finding, publicURL string) notify.Message {
+	title := "Smaug: 1 problem goes on"
+	if len(found) > 1 {
+		title = fmt.Sprintf("Smaug: %d problems go on", len(found))
+	}
+	return notify.Message{Title: title, Body: list("In the last 24 hours, ignore a problem to stop this:\n\n", found, publicURL),
 		Severity: notify.Normal}
 }
 
@@ -49,7 +58,8 @@ func reminderMessage(found []finding, publicURL string) notify.Message {
 func list(intro string, found []finding, publicURL string) string {
 	entries := make([]string, len(found))
 	for i, f := range found {
-		e := fmt.Sprintf("%s · %s · %s", notify.Plain(f.App, maxApp), f.Level, notify.Plain(f.Template, maxTemplate))
+		e := fmt.Sprintf("%s · %s · %s", notify.Plain(f.App, maxApp), cmp.Or(f.Level, "no level"),
+			notify.Plain(f.Template, maxTemplate))
 		switch {
 		case f.lines == 1:
 			e += " (1 line)"
@@ -57,13 +67,13 @@ func list(intro string, found []finding, publicURL string) string {
 			e += fmt.Sprintf(" (%d lines)", f.lines)
 		}
 		if publicURL != "" {
-			e += "\n" + logsURL(publicURL, f.ID)
+			e += "\n" + problemURL(publicURL, f.ID)
 		}
 		entries[i] = e
 	}
 	all := ""
 	if publicURL != "" {
-		all = "\n" + publicURL + "/patterns"
+		all = "\n" + publicURL + "/"
 	}
 	return fit(intro, entries, "\n\n", all)
 }
@@ -88,10 +98,9 @@ func fit(intro string, entries []string, sep, all string) string {
 	return body
 }
 
-// logsURL is the Logs page (ui/src/pages/Logs.tsx) with a pattern's lines, of any level. The longest range the page
-// has: the message may be read days later.
-func logsURL(publicURL, id string) string {
-	return publicURL + "/?" + url.Values{"field": {"pattern=" + id}, "range": {"7d"}}.Encode()
+// problemURL is the Overview (ui/src/pages/Overview.tsx) at a problem, whatever its state by then.
+func problemURL(publicURL, id string) string {
+	return publicURL + "/?" + url.Values{"problem": {id}}.Encode()
 }
 
 func silentMessage(hosts []store.Host) notify.Message {

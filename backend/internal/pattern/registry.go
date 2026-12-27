@@ -13,10 +13,21 @@ import (
 // must never end up with a pattern whose row is gone.
 const pruneGrace = time.Hour
 
+// returnGrace is how long after a problem was called done its lines still belong to it: the fix is being rolled out.
+const returnGrace = time.Hour
+
 // Candidate is what makes up a line's pattern before it has an ID.
 type Candidate struct {
 	App, Level, Template string
 	Raw                  bool // the line is not in the common log format
+	// Time is the line's own, no part of the pattern: an agent may deliver lines from before a problem was done late.
+	Time time.Time
+}
+
+// Arrival is how a batch's new patterns begin.
+type Arrival struct {
+	Silent bool // never announced
+	Known  bool // no new problems
 }
 
 // Store keeps the patterns' rows; *store.Store is one.
@@ -26,6 +37,9 @@ type Store interface {
 	AddPatterns(ctx context.Context, ps []store.Pattern) error
 	// DeleteUnmutedPatterns deletes all or none of the unmuted ones and returns the ids it deleted.
 	DeleteUnmutedPatterns(ctx context.Context, ids []string) ([]string, error)
+	SetPatternState(ctx context.Context, id string, state store.PatternState, now time.Time) error
+	// SetPatternsReturned records all or none.
+	SetPatternsReturned(ctx context.Context, ids []string, at time.Time) error
 }
 
 // Registry gives lines their pattern IDs and keeps every pattern it has given out in the Store. It holds the known IDs
@@ -49,6 +63,8 @@ type share struct {
 type entry struct {
 	share
 	assigned time.Time // when a line last got this ID
+	// returnsAfter is the time after which a line means that the problem is back, zero for one that is not done.
+	returnsAfter time.Time
 }
 
 // NewRegistry loads the patterns st has. They count as assigned now: when their last line came is not known.
@@ -60,7 +76,11 @@ func NewRegistry(ctx context.Context, st Store, now func() time.Time) (*Registry
 	r := &Registry{st: st, now: now, known: make(map[string]entry, len(rows)), count: map[share]int{}}
 	at := now()
 	for _, p := range rows {
-		r.add(p.ID, entry{share{p.App, p.Level != ""}, at})
+		e := entry{share: share{p.App, p.Level != ""}, assigned: at}
+		if p.State() == store.StateDone {
+			e.returnsAfter = p.DoneAt.Add(returnGrace)
+		}
+		r.add(p.ID, e)
 	}
 	return r, nil
 }
@@ -74,9 +94,10 @@ func (r *Registry) add(id string, e entry) {
 }
 
 // Assign returns the ID of each candidate, in order. New patterns are stored first; on an error none of them is known
-// and no ID may be used. Past MaxPerApp an app's new patterns get its overflow ID. New ones are never announced when
-// silent is set; the overflow one never is, it says nothing about what is new.
-func (r *Registry) Assign(ctx context.Context, cands []Candidate, silent bool) ([]string, error) {
+// and no ID may be used. Past MaxPerApp an app's new patterns get its overflow ID. New ones begin as how says; the
+// overflow one is always silent, it says nothing about what is new. A done one with a line from after its grace is a
+// new problem again.
+func (r *Registry) Assign(ctx context.Context, cands []Candidate, how Arrival) ([]string, error) {
 	ids := make([]string, len(cands))
 	for i, c := range cands {
 		ids[i] = ID(c.App, c.Level, c.Template, c.Raw)
@@ -88,9 +109,13 @@ func (r *Registry) Assign(ctx context.Context, cands []Candidate, silent bool) (
 	var rows []store.Pattern
 	added := map[string]bool{}  // the ids in rows
 	addedPer := map[share]int{} // the overflow ones left out
-	// seen reports whether id needs no new row.
-	seen := func(id string) bool {
+	var returned []string
+	// seen reports whether id, the one of a line at a time, needs no new row.
+	seen := func(id string, at time.Time) bool {
 		if e, ok := r.known[id]; ok {
+			if !e.returnsAfter.IsZero() && at.After(e.returnsAfter) {
+				returned = append(returned, id)
+			}
 			e.assigned = now
 			r.known[id] = e
 			return true
@@ -98,15 +123,18 @@ func (r *Registry) Assign(ctx context.Context, cands []Candidate, silent bool) (
 		return added[id]
 	}
 	for i, c := range cands {
-		if seen(ids[i]) {
+		if seen(ids[i], c.Time) {
 			continue
 		}
 		row := store.Pattern{ID: ids[i], App: c.App, Level: c.Level, Template: c.Template, Raw: c.Raw, FirstSeen: now,
-			Silent: silent}
+			Silent: how.Silent}
+		if how.Known {
+			row.KnownAt = &now
+		}
 		of := share{c.App, c.Level != ""}
 		if r.count[of]+addedPer[of] >= MaxPerApp {
 			ids[i] = Overflow(c.App)
-			if seen(ids[i]) {
+			if seen(ids[i], c.Time) {
 				continue
 			}
 			row = store.Pattern{ID: ids[i], App: c.App, Template: OverflowTemplate, FirstSeen: now, Silent: true}
@@ -116,6 +144,14 @@ func (r *Registry) Assign(ctx context.Context, cands []Candidate, silent bool) (
 		added[row.ID] = true
 		rows = append(rows, row)
 	}
+	if len(returned) > 0 {
+		if err := r.st.SetPatternsReturned(ctx, returned, now); err != nil {
+			return nil, err
+		}
+		for _, id := range returned {
+			r.setReturnsAfter(id, time.Time{})
+		}
+	}
 	if len(rows) == 0 {
 		return ids, nil
 	}
@@ -123,9 +159,33 @@ func (r *Registry) Assign(ctx context.Context, cands []Candidate, silent bool) (
 		return nil, err
 	}
 	for _, p := range rows {
-		r.add(p.ID, entry{share{p.App, p.Level != ""}, now})
+		r.add(p.ID, entry{share: share{p.App, p.Level != ""}, assigned: now})
 	}
 	return ids, nil
+}
+
+// SetState puts a pattern into a state, with the Store's errors.
+func (r *Registry) SetState(ctx context.Context, id string, state store.PatternState) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	now := r.now()
+	if err := r.st.SetPatternState(ctx, id, state, now); err != nil {
+		return err
+	}
+	switch {
+	case state != store.StateDone:
+		r.setReturnsAfter(id, time.Time{})
+	case r.known[id].returnsAfter.IsZero(): // done twice keeps its first time, as its row does
+		r.setReturnsAfter(id, now.Add(returnGrace))
+	}
+	return nil
+}
+
+func (r *Registry) setReturnsAfter(id string, at time.Time) {
+	if e, ok := r.known[id]; ok {
+		e.returnsAfter = at
+		r.known[id] = e
+	}
 }
 
 // Prune deletes the patterns without lines and returns how many. alive lists the IDs that still have lines in the log

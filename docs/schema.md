@@ -108,6 +108,9 @@ Go types:
 | `muted_at` | INTEGER | yes |  |  |
 | `silent` | INTEGER | no | `1` |  |
 | `notified_at` | INTEGER | yes |  |  |
+| `known_at` | INTEGER | yes |  |  |
+| `done_at` | INTEGER | yes |  |  |
+| `returned_at` | INTEGER | yes |  |  |
 
 Checks:
 
@@ -183,6 +186,9 @@ erDiagram
         INTEGER muted_at
         INTEGER silent
         INTEGER notified_at
+        INTEGER known_at
+        INTEGER done_at
+        INTEGER returned_at
     }
     stat_sample {
         INTEGER time PK

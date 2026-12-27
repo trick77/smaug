@@ -15,9 +15,11 @@ import (
 	"github.com/trick77/ship/kit/logging"
 
 	"github.com/trick77/smaug/internal/agentwire"
+	"github.com/trick77/smaug/internal/alert"
 	"github.com/trick77/smaug/internal/ingest"
 	"github.com/trick77/smaug/internal/logdb"
 	"github.com/trick77/smaug/internal/meter"
+	"github.com/trick77/smaug/internal/pattern"
 	"github.com/trick77/smaug/internal/store"
 )
 
@@ -211,8 +213,9 @@ func (a *api) postLogs(w http.ResponseWriter, r *http.Request) {
 	// pattern id is unknown.
 	// Insert, then move the cursors: a crash in between stores one batch twice, the other order would lose it.
 	if len(res.Records) > 0 {
-		silent := a.d.SilentPatterns == nil || a.d.SilentPatterns(h.CreatedAt)
-		ids, err := a.d.Patterns.Assign(r.Context(), res.Patterns, silent)
+		ids, err := a.d.Patterns.Assign(r.Context(), res.Patterns, pattern.Arrival{
+			Silent: a.d.SilentPatterns == nil || a.d.SilentPatterns(h.CreatedAt),
+			Known:  a.d.Now().Before(h.CreatedAt.Add(alert.Learning))})
 		if err != nil {
 			failed(w, r, err) // the agent keeps the batch and sends it again
 			return

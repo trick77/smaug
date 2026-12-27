@@ -17,8 +17,15 @@ import (
 // spyStore is a real store that counts AddPatterns and fails on demand.
 type spyStore struct {
 	*store.Store
-	adds           int
-	addErr, delErr error
+	adds                      int
+	addErr, delErr, returnErr error
+}
+
+func (s *spyStore) SetPatternsReturned(ctx context.Context, ids []string, at time.Time) error {
+	if s.returnErr != nil {
+		return s.returnErr
+	}
+	return s.Store.SetPatternsReturned(ctx, ids, at)
 }
 
 func (s *spyStore) AddPatterns(ctx context.Context, ps []store.Pattern) error {
@@ -70,7 +77,7 @@ func (fx *registryFixture) load() {
 
 func (fx *registryFixture) assign(cands ...Candidate) []string {
 	fx.t.Helper()
-	ids, err := fx.reg.Assign(fx.t.Context(), cands, false)
+	ids, err := fx.reg.Assign(fx.t.Context(), cands, Arrival{})
 	if err != nil || len(ids) != len(cands) {
 		fx.t.Fatalf("Assign = %d ids, %v, want %d", len(ids), err, len(cands))
 	}
@@ -219,12 +226,12 @@ func TestRegistry_silent(t *testing.T) {
 	fx := newRegistryFixture(t)
 	quiet, loud := cand("flow", 0), cand("flow", 1)
 	for _, silent := range []bool{true, false} {
-		if _, err := fx.reg.Assign(t.Context(), []Candidate{quiet}, silent); err != nil {
+		if _, err := fx.reg.Assign(t.Context(), []Candidate{quiet}, Arrival{Silent: silent}); err != nil {
 			t.Fatal(err)
 		}
 	}
 	for _, silent := range []bool{false, true} {
-		if _, err := fx.reg.Assign(t.Context(), []Candidate{loud, quiet}, silent); err != nil {
+		if _, err := fx.reg.Assign(t.Context(), []Candidate{loud, quiet}, Arrival{Silent: silent}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -239,7 +246,7 @@ func TestRegistry_storeFails(t *testing.T) {
 	fx.assign(known)
 	fx.st.addErr = errors.New("disk full")
 	for range 2 {
-		if ids, err := fx.reg.Assign(t.Context(), []Candidate{known, fresh}, false); !errors.Is(err, fx.st.addErr) || ids != nil {
+		if ids, err := fx.reg.Assign(t.Context(), []Candidate{known, fresh}, Arrival{}); !errors.Is(err, fx.st.addErr) || ids != nil {
 			t.Errorf("Assign = %v, %v, want the store's error", ids, err)
 		}
 		fx.wantConsistent()
@@ -264,7 +271,7 @@ func TestRegistry_prune(t *testing.T) {
 	fx := newRegistryFixture(t)
 	dead, muted, living, late := cand("flow", 0), cand("flow", 1), cand("flow", 2), cand("flow", 3)
 	fx.assign(dead, muted, living, late)
-	if err := fx.st.SetPatternMuted(t.Context(), muted.id(), true, fx.now); err != nil {
+	if err := fx.reg.SetState(t.Context(), muted.id(), store.StateIgnored); err != nil {
 		t.Fatal(err)
 	}
 	fx.now = fx.now.Add(pruneGrace)
@@ -361,7 +368,7 @@ func TestRegistry_concurrent(t *testing.T) {
 		wg.Go(func() {
 			for i := range rounds {
 				cs := []Candidate{cand("flow", i%5), cand("netra", w)}
-				ids, err := reg.Assign(t.Context(), cs, false)
+				ids, err := reg.Assign(t.Context(), cs, Arrival{})
 				if err != nil || !slices.Equal(ids, []string{cs[0].id(), cs[1].id()}) {
 					t.Errorf("Assign = %v, %v", ids, err)
 				}

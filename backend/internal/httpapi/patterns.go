@@ -211,36 +211,27 @@ func (a *api) addHits(ctx context.Context, f logdb.Filter, rows []patternRow, st
 	}
 	ctx, cancel := context.WithTimeout(ctx, a.d.LogQueryTimeout)
 	defer cancel()
+	return a.eachHit(ctx, f, ids, step, hitSlots, func(id string, slot int, n int64) { rows[at[id]].Hits[slot] += n })
+}
+
+// eachHit counts the lines of the patterns ids in the slots of f's range, step long each, and calls add for each count.
+func (a *api) eachHit(ctx context.Context, f logdb.Filter, ids []string, step time.Duration, slots int,
+	add func(id string, slot int, n int64),
+) error {
 	buckets, err := a.d.PatternHits(ctx, f, ids, step)
 	if err != nil {
 		return err
 	}
+	asked := make(map[string]bool, len(ids))
+	for _, id := range ids {
+		asked[id] = true
+	}
 	for _, b := range buckets {
-		i, ok := at[b.ID]
-		if !ok {
+		if !asked[b.ID] {
 			continue
 		}
 		// Buckets begin at f.Start. A step is rounded down to the nanosecond: the range's rest is one bucket more.
-		slot := min(max(b.Time.Sub(f.Start)/step, 0), hitSlots-1)
-		rows[i].Hits[slot] += b.Count
+		add(b.ID, min(max(int(b.Time.Sub(f.Start)/step), 0), slots-1), b.Count)
 	}
 	return nil
-}
-
-// mutePattern mutes a pattern, or takes the mute off again.
-func (a *api) mutePattern(muted bool) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		err := a.d.Store.SetPatternMuted(r.Context(), r.PathValue("id"), muted, a.d.Now())
-		switch {
-		case errors.Is(err, store.ErrNoPattern):
-			httpx.WriteError(w, http.StatusNotFound, "no such pattern")
-		case errors.Is(err, store.ErrTooManyMuted):
-			httpx.WriteError(w, http.StatusConflict,
-				fmt.Sprintf("at most %d patterns can be muted", store.MaxMutedPatterns))
-		case err != nil:
-			failed(w, r, err)
-		default:
-			w.WriteHeader(http.StatusNoContent)
-		}
-	}
 }

@@ -1,5 +1,5 @@
-// Package alert sends a message when a new pattern of warnings or errors appears, when a host falls silent and when it
-// is back, and once a day a reminder of the announced patterns that go on.
+// Package alert sends a message when a new problem appears (a pattern of warnings or errors), when one called done comes
+// back, when a host falls silent and when it is back, and once a day a reminder of the announced problems that go on.
 //
 // What was said is in the database, marked only after a channel took the message: a failed one is tried again, less and
 // less often, and a restart neither repeats nor forgets any.
@@ -22,11 +22,12 @@ import (
 	"github.com/trick77/smaug/internal/store"
 )
 
+// Learning is how long the patterns of a hub that has just begun to notify, or of a host just enrolled, are taken for
+// known: at first every one is new.
+const Learning = 24 * time.Hour
+
 const (
 	interval = time.Minute
-	// learning is how long the patterns of a hub that has just begun to notify, or of a host just enrolled, are taken for
-	// known: at first every one is new.
-	learning = 24 * time.Hour
 	// hostSilence is how long after its last hello a host counts as silent. A hub that was down itself waits as long.
 	hostSilence = 10 * time.Minute
 	remindEvery = 24 * time.Hour
@@ -88,7 +89,7 @@ type retry struct {
 // the messages have no links.
 func New(ctx context.Context, st *store.Store, count CountFunc, sender Sender, publicURL string, log *slog.Logger) (*Notifier, error) {
 	now := time.Now()
-	state, err := st.StartAlerts(ctx, now.Add(learning))
+	state, err := st.StartAlerts(ctx, now.Add(Learning))
 	if err != nil {
 		return nil, err
 	}
@@ -105,7 +106,7 @@ func (n *Notifier) HelloFailed() { n.helloFailed.Store(time.Now().UnixNano()) }
 // concurrent use.
 func (n *Notifier) SilentPatterns(enrolled time.Time) bool {
 	now := time.Now()
-	return now.Before(n.learningUntil) || now.Before(enrolled.Add(learning))
+	return now.Before(n.learningUntil) || now.Before(enrolled.Add(Learning))
 }
 
 // Run looks every minute until ctx ends.
@@ -170,29 +171,43 @@ func (n *Notifier) hosts(ctx context.Context) {
 }
 
 func (n *Notifier) newPatterns(ctx context.Context) {
-	const what = "send new patterns"
+	const sendNew, sendReturned = "send new problems", "send returned problems"
 	ps, err := n.st.PendingPatterns(ctx)
-	if n.failed(ctx, "read new patterns", err) {
+	if n.failed(ctx, "read new problems", err) {
 		return
 	}
-	found := make([]finding, len(ps))
-	ids := make([]string, len(ps))
-	for i, p := range ps {
-		found[i], ids[i] = finding{Pattern: p}, p.ID
-	}
-	if len(ps) > 0 {
-		if !n.due(what) {
-			return
+	var fresh, returned []finding
+	for _, p := range ps {
+		if p.ReturnedAt != nil {
+			returned = append(returned, finding{Pattern: p})
+		} else {
+			fresh = append(fresh, finding{Pattern: p})
 		}
+	}
+	// Only for what is sent now: each count scans a day's lines.
+	if len(fresh) > 0 && n.due(sendNew) || len(returned) > 0 && n.due(sendReturned) {
 		// Without the log store the news goes out without its counts.
 		counts, err := n.counts(ctx)
-		n.failed(ctx, "count new patterns", err)
-		for i := range found {
-			found[i].lines = counts[found[i].ID].Count
+		n.failed(ctx, "count new problems", err)
+		for _, found := range [][]finding{fresh, returned} {
+			for i := range found {
+				found[i].lines = counts[found[i].ID].Count
+			}
 		}
 	}
-	n.say(ctx, what, len(found), func() notify.Message { return newMessage(found, n.publicURL) },
-		func(ctx context.Context) error { return n.st.SetPatternsNotified(ctx, ids, time.Now()) })
+	mark := func(found []finding) func(context.Context) error {
+		ids := make([]string, len(found))
+		for i, f := range found {
+			ids[i] = f.ID
+		}
+		return func(ctx context.Context) error { return n.st.SetPatternsNotified(ctx, ids, time.Now()) }
+	}
+	n.say(ctx, sendNew, len(fresh), func() notify.Message { return newMessage(fresh, n.publicURL) }, mark(fresh))
+	if len(n.unsaved) > 0 {
+		return // see there
+	}
+	n.say(ctx, sendReturned, len(returned), func() notify.Message { return returnedMessage(returned, n.publicURL) },
+		mark(returned))
 }
 
 // remind is due once a day, whether there is something to say or not.

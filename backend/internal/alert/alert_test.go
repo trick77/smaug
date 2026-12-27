@@ -159,19 +159,28 @@ func (fx *fixture) wait(d time.Duration) {
 // line is a line of app flow from a host enrolled at a time; it returns its pattern's id.
 func (fx *fixture) line(level, template string, enrolled time.Time) string {
 	fx.t.Helper()
-	ids, err := fx.patterns.Assign(fx.t.Context(), []pattern.Candidate{{App: "flow", Level: level, Template: template}},
-		fx.n.SilentPatterns(enrolled))
+	ids, err := fx.patterns.Assign(fx.t.Context(), []pattern.Candidate{{App: "flow", Level: level,
+		Template: template, Time: time.Now()}}, pattern.Arrival{Silent: fx.n.SilentPatterns(enrolled)})
 	if err != nil {
 		fx.t.Fatal(err)
 	}
 	return ids[0]
 }
 
-func (fx *fixture) mute(id string, muted bool) {
+func (fx *fixture) set(id string, state store.PatternState) {
 	fx.t.Helper()
-	if err := fx.st.SetPatternMuted(fx.t.Context(), id, muted, time.Now()); err != nil {
+	if err := fx.patterns.SetState(fx.t.Context(), id, state); err != nil {
 		fx.t.Fatal(err)
 	}
+}
+
+func (fx *fixture) mute(id string, muted bool) {
+	fx.t.Helper()
+	state := store.StateNew
+	if muted {
+		state = store.StateIgnored
+	}
+	fx.set(id, state)
 }
 
 // wantTitles compares the titles sent since the last call.
@@ -200,7 +209,7 @@ func (fx *fixture) wantLogged(when string, warn, info int) {
 // long is when a host was enrolled that is not new.
 var long = time.Time{}
 
-const oneNew = "Smaug: 1 new error pattern"
+const oneNew = "Smaug: 1 new problem"
 
 func TestNewPattern(t *testing.T) {
 	learned(t, func(t *testing.T, fx *fixture) {
@@ -210,7 +219,7 @@ func TestNewPattern(t *testing.T) {
 		fx.line("", "ERROR of no level", long)
 		fx.wait(time.Minute)
 		if len(fx.sent) != 1 || fx.sent[0] != (notify.Message{Title: oneNew, Severity: notify.High,
-			Body: "flow · error · call to ‹∗› failed (12 lines)\nhttps://logs.example.com/?field=pattern%3D" + id + "&range=7d"}) {
+			Body: "flow · error · call to ‹∗› failed (12 lines)\nhttps://logs.example.com/?problem=" + id}) {
 			t.Errorf("sent %+v", fx.sent)
 		}
 		fx.sent = nil
@@ -278,8 +287,8 @@ func TestManyPatterns(t *testing.T) {
 			t.Fatalf("%d messages, want 1", len(fx.sent))
 		}
 		m := fx.sent[0]
-		if m.Title != "Smaug: 12 new error patterns" || strings.Count(m.Body, "flow · warn · kind ") != maxListed ||
-			!strings.HasSuffix(m.Body, "\n\nand 2 more\nhttps://logs.example.com/patterns") {
+		if m.Title != "Smaug: 12 new problems" || strings.Count(m.Body, "flow · warn · kind ") != maxListed ||
+			!strings.HasSuffix(m.Body, "\n\nand 2 more\nhttps://logs.example.com/") {
 			t.Errorf("sent %q\n%s", m.Title, m.Body)
 		}
 		fx.sent = nil
@@ -300,7 +309,7 @@ func TestSendFails(t *testing.T) {
 		fx.line("error", "b", long)
 		fx.channels = up
 		fx.wait(5 * time.Minute)
-		fx.wantTitles("once the channel is back", "Smaug: 2 new error patterns")
+		fx.wantTitles("once the channel is back", "Smaug: 2 new problems")
 		fx.wantLogged("once the channel is back", 0, 1)
 
 		// One of two channels took it.
@@ -466,7 +475,7 @@ func TestReminder(t *testing.T) {
 		ids := []string{fx.line("error", "goes on", long), fx.line("warn", "goes on more", long), fx.line("error", "over", long),
 			fx.line("error", "muted later", long)}
 		fx.wait(time.Minute)
-		fx.wantTitles("new", "Smaug: 4 new error patterns")
+		fx.wantTitles("new", "Smaug: 4 new problems")
 		fx.mute(ids[3], true)
 		before, after := time.Now().Add(-time.Hour), time.Now().Add(time.Hour)
 		fx.counts = []logdb.PatternCount{{ID: ids[0], Count: 1, Last: after}, {ID: ids[1], Count: 7, Last: after},
@@ -479,7 +488,7 @@ func TestReminder(t *testing.T) {
 		fx.wantTitles("without the log store")
 		fx.countErr = nil
 		fx.wait(time.Minute)
-		if len(fx.sent) != 1 || fx.sent[0].Severity != notify.Normal || fx.sent[0].Title != "Smaug: 2 known error patterns go on" {
+		if len(fx.sent) != 1 || fx.sent[0].Severity != notify.Normal || fx.sent[0].Title != "Smaug: 2 problems go on" {
 			t.Fatalf("reminder = %+v", fx.sent)
 		}
 		body := fx.sent[0].Body
@@ -499,7 +508,7 @@ func TestReminder(t *testing.T) {
 		fx.mute(ids[0], true)
 		fx.counts[1].Last = time.Now()
 		fx.wait(time.Minute)
-		fx.wantTitles("a day later", "Smaug: 1 known error pattern goes on")
+		fx.wantTitles("a day later", "Smaug: 1 problem goes on")
 		fx.mute(ids[1], true)
 		fx.wait(3 * day)
 		fx.wantTitles("all muted")
@@ -517,7 +526,7 @@ func TestReminder_sendFails(t *testing.T) {
 		fx.wantLogged("a failed reminder", 1, 0)
 		fx.channels = up
 		fx.wait(3 * time.Minute)
-		fx.wantTitles("the reminder comes late", "Smaug: 1 known error pattern goes on")
+		fx.wantTitles("the reminder comes late", "Smaug: 1 problem goes on")
 	})
 }
 

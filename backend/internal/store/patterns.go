@@ -23,10 +23,11 @@ var (
 // idChunk is how many ids one statement takes: SQLite limits the parameters of a statement.
 const idChunk = 500
 
-const patternCols = `id, app, level, template, raw, first_seen, muted_at, silent, notified_at`
+const patternCols = `id, app, level, template, raw, first_seen, muted_at, silent, notified_at, known_at, done_at,
+	returned_at`
 
-// AddPatterns stores the patterns not known yet, all or none, unmuted and not announced: MutedAt and NotifiedAt of ps
-// are ignored. A known id keeps its row as it is.
+// AddPatterns stores the patterns not known yet, all or none, neither muted, done nor announced: these times of ps are
+// ignored, KnownAt is not. A known id keeps its row as it is.
 func (s *Store) AddPatterns(ctx context.Context, ps []Pattern) error {
 	if len(ps) == 0 {
 		return nil
@@ -38,7 +39,8 @@ func (s *Store) AddPatterns(ctx context.Context, ps []Pattern) error {
 	defer func() { _ = tx.Rollback() }()
 	for _, p := range ps {
 		if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO pattern (id, app, level, template, raw, first_seen,
-			silent) VALUES (?, ?, ?, ?, ?, ?, ?)`, p.ID, p.App, p.Level, p.Template, p.Raw, p.FirstSeen.Unix(), p.Silent); err != nil {
+			silent, known_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`, p.ID, p.App, p.Level, p.Template, p.Raw, p.FirstSeen.Unix(),
+			p.Silent, unixOf(p.KnownAt)); err != nil {
 			return err
 		}
 	}
@@ -112,40 +114,6 @@ func (s *Store) NewPatternsHourly(ctx context.Context, from time.Time, hours int
 	return out, rows.Err()
 }
 
-// SetPatternMuted mutes a pattern at now or unmutes it; ErrNoPattern when it is unknown, ErrTooManyMuted when
-// MaxMutedPatterns others are muted. Muting a muted one keeps its first time. One muted before it was announced is silent
-// from then on: unmuted later, it is no news.
-func (s *Store) SetPatternMuted(ctx context.Context, id string, muted bool, now time.Time) error {
-	if !muted {
-		res, err := s.db.ExecContext(ctx, `UPDATE pattern SET muted_at = NULL WHERE id = ?`, id)
-		return oneRow(res, err, ErrNoPattern)
-	}
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback() }()
-	// Write first, as in PutCursors. One statement counts and mutes: concurrent mutes cannot pass the limit.
-	res, err := tx.ExecContext(ctx, `UPDATE pattern SET muted_at = coalesce(muted_at, ?),
-		silent = iif(notified_at IS NULL, 1, silent) WHERE id = ? AND
-		(muted_at IS NOT NULL OR (SELECT count(*) FROM pattern WHERE muted_at IS NOT NULL) < ?)`,
-		now.Unix(), id, MaxMutedPatterns)
-	err = oneRow(res, err, ErrTooManyMuted)
-	if errors.Is(err, ErrTooManyMuted) {
-		var known bool
-		if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM pattern WHERE id = ?)`, id).Scan(&known); err != nil {
-			return err
-		}
-		if !known {
-			return ErrNoPattern
-		}
-	}
-	if err != nil {
-		return err
-	}
-	return tx.Commit()
-}
-
 // DeleteUnmutedPatterns deletes the patterns with these ids that are not muted, all or none, and returns the ids it
 // deleted.
 func (s *Store) DeleteUnmutedPatterns(ctx context.Context, ids []string) ([]string, error) {
@@ -213,12 +181,16 @@ func (s *Store) queryPatterns(ctx context.Context, query string, args ...any) ([
 			firstSeen int64
 			muted     sql.NullInt64
 			notified  sql.NullInt64
+			known     sql.NullInt64
+			done      sql.NullInt64
+			returned  sql.NullInt64
 		)
 		if err := rows.Scan(&p.ID, &p.App, &p.Level, &p.Template, &p.Raw, &firstSeen, &muted, &p.Silent,
-			&notified); err != nil {
+			&notified, &known, &done, &returned); err != nil {
 			return nil, err
 		}
 		p.FirstSeen, p.MutedAt, p.NotifiedAt = time.Unix(firstSeen, 0).UTC(), unixOrNil(muted), unixOrNil(notified)
+		p.KnownAt, p.DoneAt, p.ReturnedAt = unixOrNil(known), unixOrNil(done), unixOrNil(returned)
 		out = append(out, p)
 	}
 	return out, rows.Err()

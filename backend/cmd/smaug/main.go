@@ -348,7 +348,7 @@ func serve(log *slog.Logger) error {
 	srv := httpx.NewServer(cfg.Addr, httpapi.New(httpapi.Deps{Log: log, Dist: web.Dist(), Store: st,
 		PingLogDB: logs.Ping, InsertLogs: logs.Insert, QueryLogs: logs.Query, LogStreamValues: logs.StreamValues,
 		LogFieldValues: logs.FieldValues, Patterns: patterns, SilentPatterns: silentPatterns, HelloFailed: helloFailed,
-		PatternCounts: logs.PatternCounts, PatternHits: logs.PatternHits, LogHistogram: logs.Histogram, LogAppStats: logs.AppStats,
+		PatternCounts: logs.PatternCounts, PatternHits: logs.PatternHits, PatternLatest: logs.PatternLatest, LogHistogram: logs.Histogram, LogAppStats: logs.AppStats,
 		LogHasLines: logs.HasLines, LogAppTotals: logs.AppTotals, LogHostTotals: logs.HostTotals, Meter: counts,
 		StoreInfo: storeInfo, Started: started, Notify: notifications(cfg), AdminToken: cfg.AdminToken,
 		AuthDisabled: cfg.AuthDisabled, TrustedHops: hops, OIDC: browserSignIn(ctx, cfg, log, &background), Stopping: ctx.Done()}))

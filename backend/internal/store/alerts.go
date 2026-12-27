@@ -22,42 +22,29 @@ func (s *Store) SetReminded(ctx context.Context, at time.Time) error {
 	return err
 }
 
-// PendingPatterns lists the warnings and errors to be announced, the oldest first.
+// PendingPatterns lists the new problems to be announced, the oldest first: those never announced, and those that came
+// back since. Of the latter the silent ones too: who calls a problem done wants to hear of it again.
 func (s *Store) PendingPatterns(ctx context.Context) ([]Pattern, error) {
-	return s.queryPatterns(ctx, `SELECT `+patternCols+` FROM pattern WHERE silent = 0 AND notified_at IS NULL AND
-		muted_at IS NULL AND level IN ('warn', 'error') ORDER BY first_seen, id`)
+	return s.queryPatterns(ctx, `SELECT `+patternCols+` FROM pattern WHERE `+newProblem+` AND
+		((returned_at IS NULL AND silent = 0 AND notified_at IS NULL) OR
+		(returned_at IS NOT NULL AND coalesce(notified_at, 0) < returned_at))
+		ORDER BY coalesce(returned_at, first_seen), id`)
 }
 
-// NotifiedPatterns lists the announced patterns that are not muted by id.
+// NotifiedPatterns lists the announced patterns that are neither ignored nor done by id.
 func (s *Store) NotifiedPatterns(ctx context.Context) ([]Pattern, error) {
 	return s.queryPatterns(ctx, `SELECT `+patternCols+` FROM pattern WHERE notified_at IS NOT NULL AND muted_at IS NULL
-		ORDER BY id`)
+		AND (done_at IS NULL OR returned_at IS NOT NULL) ORDER BY id`)
 }
 
 // SetPatternsNotified records that the patterns with these ids were announced at, all or none.
 func (s *Store) SetPatternsNotified(ctx context.Context, ids []string, at time.Time) error {
-	tx, err := s.db.BeginTx(ctx, nil)
-	if err != nil {
-		return err
-	}
-	defer func() { _ = tx.Rollback() }()
-	err = eachIDChunk(ids, `UPDATE pattern SET notified_at = ? WHERE id IN (?)`, func(query string, args []any) error {
-		_, err := tx.ExecContext(ctx, query, append([]any{at.Unix()}, args...)...)
-		return err
-	})
-	if err != nil {
-		return err
-	}
-	return tx.Commit()
+	return s.stampPatterns(ctx, `UPDATE pattern SET notified_at = ? WHERE id IN (?)`, ids, at)
 }
 
 // SetSilentNotified records that the host's silence was announced at, or with nil that its return was. A host removed
 // meanwhile is no error.
 func (s *Store) SetSilentNotified(ctx context.Context, hostID int64, at *time.Time) error {
-	var unix any
-	if at != nil {
-		unix = at.Unix()
-	}
-	_, err := s.db.ExecContext(ctx, `UPDATE host SET silent_notified_at = ? WHERE id = ?`, unix, hostID)
+	_, err := s.db.ExecContext(ctx, `UPDATE host SET silent_notified_at = ? WHERE id = ?`, unixOf(at), hostID)
 	return err
 }
