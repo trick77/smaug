@@ -59,7 +59,7 @@ function changeOf(app: AppStat, previous: boolean) {
 // useLoad loads on mount, whenever load or trigger changes, and on retry. The
 // previous data stays until the next is there; an answer to an earlier request
 // is dropped.
-function useLoad<T>(load: () => Promise<T>, trigger: unknown) {
+export function useLoad<T>(load: () => Promise<T>, trigger: unknown) {
   const [attempt, setAttempt] = useState(0);
   // Its identity tells one request from any other.
   const request = useMemo(
