@@ -108,20 +108,19 @@ Every app that logged in the range, most errors first, in at most 30 steps.
 
 ### `GET /api/v1/stats/messages`
 
-The most frequent messages of level warn and error, in at most 30 steps. Messages that differ only in numbers and ids
-are one: `<n>` stands for a number, `<ip>` for an IPv4 address, `<id>` for a UUID or a hex id of 8 digits and more.
+The patterns of level warn and error with the most lines in the range, in at most 30 steps: those of `/patterns`, without
+the muted ones. Lines stored before the hub gave each one a pattern have none and are not counted.
 
 | Parameter | Meaning |
 | --- | --- |
-| `app` | an app as `/stats/apps` names it, like the histogram's `ownapp`: each message's `app` is this one. Default: all |
-| `limit` | messages, 1 to 100. **Default 10** |
+| `app` | exact, the app a pattern belongs to, as in `/patterns`. Default: all |
+| `limit` | patterns, 1 to 100. **Default 10** |
 
-- `previous`: as in `/stats/apps`.
-- `truncated`: more than 5000 different messages in the range or in the previous period. The rarest were not counted,
-  and `new` may be wrong.
-- `messages`: `pattern`, `level` (`warn` or `error`), `app`, `count`, `lastSeen`, and
-  - `new`: the app did not log it in the previous period, at either level. Never true when `previous` is false.
-  - `firstSeen`: its first time in the range; null when the app logged it in the previous period already.
+- `previous`: as in `/stats/apps`, but the older line must have a pattern.
+- `messages`: `id`, `pattern` (its template), `level` (`warn` or `error`), `app`, `count`, `lastSeen`, and
+  - `new`: no line in the previous period. Never true when `previous` is false. In `/patterns` it means something else:
+    first seen in the range.
+  - `firstSeen`: the time of its first line in the range; null when it has lines in the previous period too.
   - `buckets`: only the count of each step.
 
 ## `GET /api/v1/hosts`, `GET /api/v1/version`

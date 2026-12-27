@@ -17,6 +17,7 @@ import { Histogram, rangeText } from "../components/Histogram";
 import { RelTime } from "../components/RelTime";
 import { Sparkline } from "../components/Sparkline";
 import { Link, navigate, setQuery, usePageTitle, useQuery } from "../router";
+import { Template } from "./Logs";
 
 // The values are ranges of the Logs page too, the links there rely on it.
 const ranges = [
@@ -112,24 +113,6 @@ function Skeleton() {
   );
 }
 
-// Pattern shows a message with its placeholders in the background.
-function Pattern({ text }: { text: string }) {
-  return (
-    <>
-      {text.split(/(<(?:n|ip|id)>)/).map((part, i) =>
-        // The odd parts are the matches.
-        i % 2 ? (
-          <span key={i} className="m-ph">
-            {part}
-          </span>
-        ) : (
-          part
-        ),
-      )}
-    </>
-  );
-}
-
 function MessageRow({
   message,
   range,
@@ -139,10 +122,13 @@ function MessageRow({
   range: Range;
   per: string;
 }) {
-  const { app, level, pattern } = message;
+  const { id, app, level, pattern } = message;
   return (
     <li className={`row lv-${level}`}>
-      <Link className="mline" to={logsUrl({ app, level, range: range.value })}>
+      <Link
+        className="mline"
+        to={logsUrl({ field: `pattern=${id}`, range: range.value })}
+      >
         <span className="num m-count">{fmt(message.count)}</span>
         <span className="r-level">{level}</span>
         <span className="m-app" title={app}>
@@ -150,7 +136,7 @@ function MessageRow({
         </span>
         <span className="r-msg" title={pattern}>
           {message.new && <span className="tag new">new</span>}
-          <Pattern text={pattern} />
+          <Template text={pattern} />
         </span>
         <Sparkline
           values={message.buckets}
@@ -189,20 +175,9 @@ function MessageList({ data, stale }: { data: Messages; stale: boolean }) {
         <span>First seen</span>
         <span>Last seen</span>
       </div>
-      {stats.truncated && (
-        <p className="more-note">
-          Too many different messages to count them all: the counts may be
-          incomplete.
-        </p>
-      )}
       <ul>
         {stats.messages.map((m) => (
-          <MessageRow
-            key={`${m.app} ${m.level} ${m.pattern}`}
-            message={m}
-            range={range}
-            per={per}
-          />
+          <MessageRow key={m.id} message={m} range={range} per={per} />
         ))}
       </ul>
     </div>

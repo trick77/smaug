@@ -43,7 +43,6 @@ beforeEach(() => {
     .mockResolvedValue({
       ...counted,
       previous: true,
-      truncated: false,
       messages: [],
     });
   vi.mocked(getLogHistogram)

@@ -10,11 +10,11 @@ import (
 	"time"
 )
 
-// PatternCount is how many lines have a pattern, and the newest one's time.
+// PatternCount is how many lines have a pattern, and the oldest and the newest one's time.
 type PatternCount struct {
-	ID    string
-	Count int64
-	Last  time.Time
+	ID          string
+	Count       int64
+	First, Last time.Time
 }
 
 // PatternBucket is how many lines have a pattern within one time step.
@@ -28,10 +28,14 @@ type PatternBucket struct {
 // f.Limit is ignored.
 func (c *Client) PatternCounts(ctx context.Context, f Filter) ([]PatternCount, error) {
 	counts, err := stats(ctx, c, f, quote(PatternField)+`:!""`,
-		"by ("+quote(PatternField)+") count() as hits, max(_time) as last",
+		"by ("+quote(PatternField)+") count() as hits, min(_time) as first, max(_time) as last",
 		func(line map[string]string) (PatternCount, error) {
 			id, hits, last, err := statsRow(line, "last")
-			return PatternCount{ID: id, Count: hits, Last: last}, err
+			if err != nil {
+				return PatternCount{}, err
+			}
+			first, err := time.Parse(time.RFC3339Nano, line["first"])
+			return PatternCount{ID: id, Count: hits, First: first, Last: last}, err
 		})
 	if err != nil {
 		return nil, err

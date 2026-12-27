@@ -161,8 +161,10 @@ export type AppStats = {
   apps: AppStat[];
 };
 
-// MessageStat is one message, whatever numbers and ids it held.
+// MessageStat is a pattern with lines in the range.
 export type MessageStat = {
+  id: string;
+  // The template, with <*> where the messages differ.
   pattern: string;
   level: "warn" | "error";
   app: string;
@@ -181,8 +183,6 @@ export type MessageStats = {
   stepSeconds: number;
   // Whether there is a period before to compare with.
   previous: boolean;
-  // Not every line of the range was counted.
-  truncated: boolean;
   messages: MessageStat[];
 };
 

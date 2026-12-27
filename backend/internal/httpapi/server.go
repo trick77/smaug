@@ -43,17 +43,14 @@ type Deps struct {
 	// Patterns gives each ingested line its pattern. Without it the agents' logs route answers 503, like without a log
 	// store.
 	Patterns *pattern.Registry
-	// PatternCounts and PatternHits count the log store's lines per pattern. Without them the patterns route answers
-	// 503.
+	// PatternCounts and PatternHits count the log store's lines per pattern. Without them the routes about patterns and
+	// messages answer 503.
 	PatternCounts func(ctx context.Context, f logdb.Filter) ([]logdb.PatternCount, error)
 	PatternHits   func(ctx context.Context, f logdb.Filter, ids []string, step time.Duration) ([]logdb.PatternBucket, error)
-	// LogHistogram, LogAppStats, LogMessages and LogHasLines count in the log store. Without them their routes answer
-	// 503.
+	// LogHistogram, LogAppStats and LogHasLines count in the log store. Without them their routes answer 503.
 	LogHistogram func(ctx context.Context, f logdb.Filter, step time.Duration) ([]logdb.Bucket, error)
 	LogAppStats  func(ctx context.Context, start, end time.Time, step time.Duration) ([]logdb.AppStat, error)
-	LogMessages  func(ctx context.Context, start, end time.Time, app string, step time.Duration) (
-		msgs []logdb.MessageStat, truncated bool, err error)
-	LogHasLines func(ctx context.Context, start, end time.Time) (bool, error)
+	LogHasLines  func(ctx context.Context, start, end time.Time, field string) (bool, error)
 	// LogQueryTimeout bounds each read of the log store; 0 is 30 s.
 	LogQueryTimeout time.Duration
 	// Now is the clock; nil is time.Now.

@@ -2,8 +2,10 @@ package httpapi
 
 import (
 	"bytes"
+	"cmp"
 	"context"
 	"errors"
+	"fmt"
 	"log/slog"
 	"net/http"
 	"net/url"
@@ -16,6 +18,7 @@ import (
 	"github.com/trick77/ship/kit/waittest"
 
 	"github.com/trick77/smaug/internal/logdb"
+	"github.com/trick77/smaug/internal/pattern"
 	"github.com/trick77/smaug/internal/store"
 )
 
@@ -30,15 +33,25 @@ type statsRead struct {
 
 // fakeCounts is a log store that counts. A read that begins before start is one of the previous period.
 type fakeCounts struct {
+	t                  *testing.T
 	start              time.Time
 	buckets            []logdb.Bucket
 	apps, prevApps     []logdb.AppStat
-	msgs, prevMsgs     []logdb.MessageStat
-	cut, prevCut       bool
+	msgs, prevMsgs     []logdb.PatternCount
+	hits               []logdb.PatternBucket
 	oldest             time.Time // the store's oldest line, zero without any
+	oldestPattern      time.Time // the same of those with a pattern
 	filters            []logdb.Filter
+	hitIDs             [][]string
 	reads              []statsRead
 	err, prevErr, hErr error
+	hitsErr            error
+}
+
+func (s *fakeCounts) bounded(ctx context.Context) {
+	if _, ok := ctx.Deadline(); !ok {
+		s.t.Error("a read of the log store without a deadline")
+	}
 }
 
 func (s *fakeCounts) deps(d *Deps) {
@@ -54,18 +67,29 @@ func (s *fakeCounts) deps(d *Deps) {
 		}
 		return s.apps, s.err
 	}
-	d.LogMessages = func(_ context.Context, start, end time.Time, app string, step time.Duration) (
-		[]logdb.MessageStat, bool, error,
-	) {
-		s.reads = append(s.reads, statsRead{start, end, step, app})
-		if start.Before(s.start) {
-			return s.prevMsgs, s.prevCut, errors.Join(s.err, s.prevErr)
+	d.PatternCounts = func(ctx context.Context, f logdb.Filter) ([]logdb.PatternCount, error) {
+		s.bounded(ctx)
+		s.filters = append(s.filters, f)
+		s.reads = append(s.reads, statsRead{f.Start, f.End, 0, ""})
+		if f.Start.Before(s.start) {
+			return s.prevMsgs, errors.Join(s.err, s.prevErr)
 		}
-		return s.msgs, s.cut, s.err
+		return s.msgs, s.err
 	}
-	d.LogHasLines = func(_ context.Context, start, end time.Time) (bool, error) {
-		s.reads = append(s.reads, statsRead{start, end, 0, "any"})
-		return !s.oldest.IsZero() && !s.oldest.Before(start) && s.oldest.Before(end), errors.Join(s.err, s.hErr)
+	d.PatternHits = func(ctx context.Context, f logdb.Filter, ids []string, step time.Duration) ([]logdb.PatternBucket, error) {
+		s.bounded(ctx)
+		s.filters, s.hitIDs = append(s.filters, f), append(s.hitIDs, ids)
+		s.reads = append(s.reads, statsRead{f.Start, f.End, step, ""})
+		return s.hits, s.hitsErr
+	}
+	d.LogHasLines = func(ctx context.Context, start, end time.Time, field string) (bool, error) {
+		s.bounded(ctx)
+		s.reads = append(s.reads, statsRead{start, end, 0, cmp.Or(field, "any")})
+		oldest := s.oldest
+		if field == logdb.PatternField {
+			oldest = s.oldestPattern
+		}
+		return !oldest.IsZero() && !oldest.Before(start) && oldest.Before(end), errors.Join(s.err, s.hErr)
 	}
 }
 
@@ -78,7 +102,7 @@ var (
 // statsFixture is a hub over a fakeCounts whose previous period lies before logStart.
 func statsFixture(t *testing.T, change ...func(*Deps)) (*fixture, *fakeCounts) {
 	t.Helper()
-	s := &fakeCounts{start: logStart}
+	s := &fakeCounts{t: t, start: logStart}
 	return newFixture(t, append([]func(*Deps){s.deps}, change...)...), s
 }
 
@@ -153,6 +177,9 @@ func TestStats_range(t *testing.T) {
 			if got != rangeOf(want[0], want[1], step) {
 				t.Errorf("%s?%s: %+v, want %v in steps of %s", path, query, got, want, step)
 			}
+			if path == statsPaths[2] {
+				step = 0 // it counts the whole range first
+			}
 			if r := s.reads[0]; !r.Start.Equal(want[0]) || !r.End.Equal(want[1]) || r.Step != step {
 				t.Errorf("%s?%s: the store was asked for %v", path, query, r)
 			}
@@ -226,10 +253,13 @@ func TestStats_unavailable(t *testing.T) {
 	down := errors.New("status 400: s3cret")
 	s.err = down
 	broken("every read", statsPaths...)
-	s.err, s.prevErr, s.oldest = nil, down, covered
+	s.err, s.prevErr, s.oldest, s.oldestPattern = nil, down, covered, covered
 	broken("the previous period", statsPaths[1:]...)
 	s.prevErr, s.hErr = nil, down
 	broken("the look for lines", statsPaths[1:]...)
+	s.hErr, s.hitsErr = nil, down
+	fx.message(t, s, "p", 1, 0)
+	broken("the steps", statsPaths[2])
 }
 
 func TestStats_timeout(t *testing.T) {
@@ -247,10 +277,8 @@ func TestStats_timeout(t *testing.T) {
 		d.LogAppStats = func(ctx context.Context, _, _ time.Time, _ time.Duration) ([]logdb.AppStat, error) {
 			return nil, block(ctx)
 		}
-		d.LogMessages = func(ctx context.Context, _, _ time.Time, _ string, _ time.Duration) (
-			[]logdb.MessageStat, bool, error,
-		) {
-			return nil, false, block(ctx)
+		d.PatternCounts = func(ctx context.Context, _ logdb.Filter) ([]logdb.PatternCount, error) {
+			return nil, block(ctx)
 		}
 	})
 	for _, path := range statsPaths {
@@ -391,89 +419,153 @@ func TestAppStats_order(t *testing.T) {
 	}
 }
 
-func message(app, pattern string, level logdb.Level, count int, last time.Duration) logdb.MessageStat {
-	return logdb.MessageStat{App: app, Pattern: pattern, Level: level, Count: count, First: logStart,
-		Last: logStart.Add(last), Buckets: []int{count, 0}}
+// lines are n lines of a pattern in the range, the first at its start.
+func lines(id string, n int64, last time.Duration) logdb.PatternCount {
+	return logdb.PatternCount{ID: id, Count: n, First: logStart, Last: logStart.Add(last)}
+}
+
+// message adds a warning of flow whose template is its id, with lines in the range.
+func (fx *fixture) message(t *testing.T, s *fakeCounts, id string, n int64, last time.Duration) {
+	t.Helper()
+	fx.addPattern(t, store.Pattern{ID: id, App: "flow", Level: "warn", Template: id})
+	s.msgs = append(s.msgs, lines(id, n, last))
+}
+
+// messages asks for the messages and returns their ids beside the answer.
+func (fx *fixture) messages(t *testing.T, query string) (messageStats, []string) {
+	t.Helper()
+	var got messageStats
+	fx.admin(t, statsPaths[2]+statsRange+query, &got)
+	ids := []string{}
+	for _, m := range got.Messages {
+		ids = append(ids, m.ID)
+	}
+	return got, ids
 }
 
 func TestMessageStats_answer(t *testing.T) {
 	const applied = `{"start":"2026-12-24T09:00:00Z","end":"2026-12-24T10:00:00Z","stepSeconds":120,`
 	fx, s := statsFixture(t)
-	want := applied + `"previous":false,"truncated":false,"messages":[]}` + "\n"
+	want := applied + `"previous":false,"messages":[]}` + "\n"
 	if rec := fx.adminGet(statsPaths[2] + statsRange); rec.Body.String() != want {
 		t.Errorf("no messages: %s", rec.Body)
 	}
-	s.oldest, s.reads = covered, nil
-	s.msgs = []logdb.MessageStat{message("flow", "job <n> failed", logdb.LevelError, 2, 1),
-		message("flow", "slow", logdb.LevelWarn, 3, 2)}
-	s.prevMsgs = []logdb.MessageStat{message("flow", "slow", logdb.LevelError, 1, 0), // another level counts too
-		message("trakk", "job <n> failed", logdb.LevelError, 1, 0)} // another app does not
-	want = applied + `"previous":true,"truncated":false,"messages":[` +
-		`{"pattern":"slow","level":"warn","app":"flow","count":3,"new":false,"firstSeen":null,` +
-		`"lastSeen":"2026-12-24T09:00:00.000000002Z","buckets":[3,0]},` +
-		`{"pattern":"job \u003cn\u003e failed","level":"error","app":"flow","count":2,"new":true,` +
-		`"firstSeen":"2026-12-24T09:00:00Z","lastSeen":"2026-12-24T09:00:00.000000001Z","buckets":[2,0]}]}` + "\n"
+	if len(s.hitIDs) != 0 {
+		t.Errorf("asked for the steps of nothing: %v", s.hitIDs)
+	}
+	fx.addPattern(t, store.Pattern{ID: "slow", App: "flow", Level: "warn", Template: "slow"})
+	fx.addPattern(t, store.Pattern{ID: "job", App: "flow", Level: "error", Template: "job <*> failed"})
+	s.msgs = []logdb.PatternCount{lines("job", 2, 1), lines("slow", 5000000000, 2)}
+	s.prevMsgs = []logdb.PatternCount{lines("other", 4, 0), lines("slow", 1, 0)}
+	s.hits = []logdb.PatternBucket{{ID: "job", Time: logStart.Add(58 * time.Minute), Count: 2},
+		{ID: "slow", Time: logStart, Count: 4999999999}, {ID: "slow", Time: logStart.Add(4 * time.Minute), Count: 1}}
+	s.oldestPattern, s.filters, s.reads = covered, nil, nil
+	want = applied + `"previous":true,"messages":[` +
+		`{"id":"slow","pattern":"slow","level":"warn","app":"flow","count":5000000000,"new":false,"firstSeen":null,` +
+		`"lastSeen":"2026-12-24T09:00:00.000000002Z","buckets":[4999999999,0,1` + strings.Repeat(",0", 27) + `]},` +
+		`{"id":"job","pattern":"job \u003c*\u003e failed","level":"error","app":"flow","count":2,"new":true,` +
+		`"firstSeen":"2026-12-24T09:00:00Z","lastSeen":"2026-12-24T09:00:00.000000001Z","buckets":[` +
+		strings.Repeat("0,", 29) + `2]}]}` + "\n"
 	if rec := fx.adminGet(statsPaths[2] + statsRange + "&app=flow"); rec.Body.String() != want {
 		t.Errorf("answer =\n%swant\n%s", rec.Body, want)
 	}
-	reads := []statsRead{{logStart, logStart.Add(time.Hour), 2 * time.Minute, "flow"},
-		{time.Time{}, prevStart, 0, "any"}, {prevStart, logStart, time.Hour, "flow"}}
+	reads := []statsRead{{logStart, fx.now, 0, ""}, {logStart, fx.now, 2 * time.Minute, ""},
+		{time.Time{}, prevStart, 0, "pattern"}, {prevStart, logStart, 0, ""}}
 	if !reflect.DeepEqual(s.reads, reads) {
 		t.Errorf("reads = %v, want %v", s.reads, reads)
 	}
+	// Nothing but the range: the app and the level are the pattern's.
+	in, before := logdb.Filter{Start: logStart, End: fx.now}, logdb.Filter{Start: prevStart, End: logStart}
+	if !reflect.DeepEqual(s.filters, []logdb.Filter{in, in, before}) {
+		t.Errorf("filters = %+v", s.filters)
+	}
+	if !reflect.DeepEqual(s.hitIDs, [][]string{{"slow", "job"}}) {
+		t.Errorf("asked for the steps of %v", s.hitIDs)
+	}
 }
 
-// Unless the store covers the previous period there is nothing to compare with, even if the period has lines: nothing
-// is new, everything has a first time.
-func TestMessageStats_partlyCovered(t *testing.T) {
+func TestMessageStats_filters(t *testing.T) {
 	fx, s := statsFixture(t)
-	s.msgs = []logdb.MessageStat{message("flow", "slow", logdb.LevelWarn, 3, 2)}
-	s.prevMsgs = []logdb.MessageStat{message("flow", "other", logdb.LevelWarn, 1, 0)}
-	for oldest, want := range map[time.Time]bool{{}: false, prevStart.Add(time.Minute): false, prevStart: false,
-		covered: true, prevStart.Add(-30 * day): true} {
-		s.oldest = oldest
-		var got messageStats
-		fx.admin(t, statsPaths[2]+statsRange, &got)
-		if m := got.Messages[0]; got.Previous != want || m.New != want || m.FirstSeen == nil ||
-			*m.FirstSeen != logTime(logStart) {
-			t.Errorf("oldest line at %s: previous = %v, message = %+v, want %v", oldest, got.Previous, m, want)
+	for i, p := range []store.Pattern{
+		{ID: "error", App: "flow", Level: "error"},
+		{ID: "warn", App: "flow", Level: "warn"},
+		{ID: "trakk", App: "trakk", Level: "warn"},
+		{ID: "info", App: "flow", Level: "info"},
+		{ID: "debug", App: "flow", Level: "debug"},
+		{ID: "none", App: "flow", Raw: true},
+		{ID: pattern.Overflow("flow"), App: "flow", Template: pattern.OverflowTemplate},
+		{ID: "muted", App: "flow", Level: "error"},
+	} {
+		fx.addPattern(t, p)
+		s.msgs = append(s.msgs, lines(p.ID, int64(10-i), 0))
+	}
+	fx.mute(t, "muted")
+	fx.addPattern(t, store.Pattern{ID: "silent", App: "flow", Level: "error"}) // no line in the range
+	s.msgs = append(s.msgs, lines("unknown", 99, 0))                           // no row in the database
+	for query, want := range map[string][]string{
+		"":           {"error", "warn", "trakk"},
+		"&app=flow":  {"error", "warn"},
+		"&app=trakk": {"trakk"},
+		"&app=tra":   {},
+	} {
+		if _, ids := fx.messages(t, query); !slices.Equal(ids, want) {
+			t.Errorf("%q: %v, want %v", query, ids, want)
 		}
 	}
 }
 
-func TestMessageStats_truncated(t *testing.T) {
-	for _, tc := range []struct{ cut, prevCut, hasPrev, want bool }{
-		{false, false, true, false}, {true, false, true, true}, {false, true, true, true}, {true, false, false, true},
-	} {
-		fx, s := statsFixture(t)
-		s.cut, s.prevCut = tc.cut, tc.prevCut
-		if tc.hasPrev {
-			s.oldest = covered
-		}
-		var got messageStats
-		if fx.admin(t, statsPaths[2]+statsRange, &got); got.Truncated != tc.want {
-			t.Errorf("%+v: truncated = %v", tc, got.Truncated)
+// Unless a line with a pattern is older than the previous period there is nothing to compare with, even if the period
+// has some or older lines have none: nothing is new, everything without one there has a first time.
+func TestMessageStats_partlyCovered(t *testing.T) {
+	fx, s := statsFixture(t)
+	fx.message(t, s, "slow", 3, 2)
+	s.prevMsgs = []logdb.PatternCount{lines("other", 1, 0)}
+	s.oldest = prevStart.Add(-30 * day)
+	for oldest, want := range map[time.Time]bool{{}: false, prevStart.Add(time.Minute): false, prevStart: false,
+		covered: true, prevStart.Add(-30 * day): true} {
+		s.oldestPattern = oldest
+		got, _ := fx.messages(t, "")
+		if m := got.Messages[0]; got.Previous != want || m.New != want || m.FirstSeen == nil ||
+			*m.FirstSeen != logTime(logStart) {
+			t.Errorf("oldest pattern at %s: previous = %v, message = %+v, want %v", oldest, got.Previous, m, want)
 		}
 	}
 }
 
 func TestMessageStats_orderAndLimit(t *testing.T) {
 	fx, s := statsFixture(t)
-	for i := range maxMessages + 1 {
-		s.msgs = append(s.msgs, message("z", strings.Repeat("x", i), logdb.LevelWarn, 1, 0))
+	for i := range maxMessages {
+		fx.message(t, s, fmt.Sprintf("z%03d", i), 1, 0)
 	}
-	s.msgs = append(s.msgs, message("a", "older", logdb.LevelWarn, 2, 1), message("a", "newer", logdb.LevelWarn, 2, 2),
-		message("a", "most", logdb.LevelWarn, 3, 0))
+	fx.addPattern(t, store.Pattern{ID: "same2", Level: "warn", Template: "a"})
+	fx.addPattern(t, store.Pattern{ID: "same1", Level: "error", Template: "a"})
+	s.msgs = append(s.msgs, lines("same2", 1, 0), lines("same1", 1, 0))
+	fx.message(t, s, "older", 2, 1)
+	fx.message(t, s, "newer", 2, 2)
+	fx.message(t, s, "most", 3, 0)
 	for query, n := range map[string]int{"": defaultMessages, "&limit=1": 1, "&limit=100": maxMessages} {
-		var got messageStats
-		fx.admin(t, statsPaths[2]+statsRange+query, &got)
-		if len(got.Messages) != n {
-			t.Errorf("%q: %d messages, want %d", query, len(got.Messages), n)
+		s.hitIDs = nil
+		_, ids := fx.messages(t, query)
+		first := []string{"most", "newer", "older", "same1", "same2", "z000"}
+		if first = first[:min(n, len(first))]; len(ids) != n || !slices.Equal(ids[:len(first)], first) {
+			t.Errorf("%q: %v, want %d from %v on", query, ids, n, first)
 		}
-		for i, want := range []string{"most", "newer", "older"}[:min(n, 3)] {
-			if p := got.Messages[i].Pattern; p != want {
-				t.Errorf("%q: message %d = %q, want %q", query, i, p, want)
-			}
+		if !reflect.DeepEqual(s.hitIDs, [][]string{ids}) {
+			t.Errorf("%q: asked for the steps of %v", query, s.hitIDs)
+		}
+	}
+}
+
+// A store that counts lines and no patterns, or the other way round, is not enough.
+func TestMessageStats_noStore(t *testing.T) {
+	for name, change := range map[string]func(*Deps){
+		"counts": func(d *Deps) { d.PatternCounts = nil },
+		"hits":   func(d *Deps) { d.PatternHits = nil },
+		"lines":  func(d *Deps) { d.LogHasLines = nil },
+	} {
+		fx, _ := statsFixture(t, change)
+		if rec := fx.adminGet(statsPaths[2]); rec.Code != http.StatusServiceUnavailable {
+			t.Errorf("without %s = %d, want 503", name, rec.Code)
 		}
 	}
 }

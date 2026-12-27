@@ -18,7 +18,7 @@ func statsArgs(query string) url.Values {
 }
 
 func TestPatternCounts(t *testing.T) {
-	const pipe = ` "pattern":!"" | stats by ("pattern") count() as hits, max(_time) as last`
+	const pipe = ` "pattern":!"" | stats by ("pattern") count() as hits, min(_time) as first, max(_time) as last`
 	for name, tc := range map[string]struct {
 		f    Filter
 		want string
@@ -30,13 +30,13 @@ func TestPatternCounts(t *testing.T) {
 	} {
 		t.Run(name, func(t *testing.T) {
 			c, got := answering(t, "/select/logsql/query",
-				`{"pattern":"b","hits":"1","last":"2026-12-24T10:00:01Z"}`+"\n"+
-					`{"pattern":"a","hits":"5000000000","last":"2026-12-24T10:00:02.123456789Z"}`+"\n")
+				`{"pattern":"b","hits":"1","first":"2026-12-24T10:00:01Z","last":"2026-12-24T10:00:01Z"}`+"\n"+
+					`{"pattern":"a","hits":"5000000000","first":"2026-12-24T10:00:00.5Z","last":"2026-12-24T10:00:02.123456789Z"}`+"\n")
 			tc.f.Start, tc.f.End = from, to
 			counts, err := c.PatternCounts(t.Context(), tc.f)
 			want := []PatternCount{
-				{ID: "a", Count: 5000000000, Last: time.Date(2026, 12, 24, 10, 0, 2, 123456789, time.UTC)},
-				{ID: "b", Count: 1, Last: time.Date(2026, 12, 24, 10, 0, 1, 0, time.UTC)},
+				{ID: "a", Count: 5000000000, First: from.Add(500 * time.Millisecond), Last: from.Add(2123456789)},
+				{ID: "b", Count: 1, First: from.Add(time.Second), Last: from.Add(time.Second)},
 			}
 			if err != nil || !reflect.DeepEqual(counts, want) {
 				t.Errorf("PatternCounts = %v, %v, want %v", counts, err, want)
@@ -192,14 +192,15 @@ func TestStats_refused(t *testing.T) {
 }
 
 func TestStats_garbled(t *testing.T) {
-	const good = `{"pattern":"a","hits":"1","last":"2026-12-24T10:00:00Z","_time":"2026-12-24T10:00:00Z"}` + "\n"
+	const good = `{"pattern":"a","hits":"1","first":"2026-12-24T10:00:00Z","last":"2026-12-24T10:00:00Z","_time":"2026-12-24T10:00:00Z"}` + "\n"
 	for _, line := range []string{
 		"oops",
 		`{"pattern":"a","hits":"1`,
-		`{"hits":"1","last":"2026-12-24T10:00:00Z","_time":"2026-12-24T10:00:00Z"}`,
-		`{"pattern":"a","hits":"many","last":"2026-12-24T10:00:00Z","_time":"2026-12-24T10:00:00Z"}`,
-		`{"pattern":"a","last":"2026-12-24T10:00:00Z","_time":"2026-12-24T10:00:00Z"}`,
-		`{"pattern":"a","hits":"1","last":"soon","_time":"soon"}`,
+		`{"hits":"1","first":"2026-12-24T10:00:00Z","last":"2026-12-24T10:00:00Z","_time":"2026-12-24T10:00:00Z"}`,
+		`{"pattern":"a","hits":"many","first":"2026-12-24T10:00:00Z","last":"2026-12-24T10:00:00Z","_time":"2026-12-24T10:00:00Z"}`,
+		`{"pattern":"a","first":"2026-12-24T10:00:00Z","last":"2026-12-24T10:00:00Z","_time":"2026-12-24T10:00:00Z"}`,
+		`{"pattern":"a","hits":"1","first":"2026-12-24T10:00:00Z","last":"soon","_time":"soon"}`,
+		`{"pattern":"a","hits":"1","first":"soon","last":"2026-12-24T10:00:00Z","_time":"soon"}`,
 		`{"pattern":"a","hits":"1"}`,
 	} {
 		c, _ := answering(t, "/select/logsql/query", good+line)

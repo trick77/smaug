@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"net/url"
 	"slices"
@@ -104,22 +105,23 @@ type appBucket struct {
 // messageStats is GET /api/v1/stats/messages' answer, the most frequent message first.
 type messageStats struct {
 	countedRange
-	Previous bool `json:"previous"` // as in appStats
-	// Truncated says that rare messages were not counted, in the range or in the period before it.
-	Truncated bool          `json:"truncated"`
-	Messages  []messageStat `json:"messages"`
+	// Previous is as in appStats, of the lines that have a pattern: older ones without say nothing about what is new.
+	Previous bool          `json:"previous"`
+	Messages []messageStat `json:"messages"`
 }
 
+// messageStat is a store.Pattern with its lines in the range.
 type messageStat struct {
-	Pattern string `json:"pattern"`
+	ID      string `json:"id"`
+	Pattern string `json:"pattern"` // the template
 	Level   string `json:"level"`
 	App     string `json:"app"`
-	Count   int    `json:"count"`
-	// New says that the app did not log it in the period before, which the store covers.
+	Count   int64  `json:"count"`
+	// New says that it has no line in the period before, which the store covers.
 	New       bool    `json:"new"`
-	FirstSeen *string `json:"firstSeen"` // nil when the app logged it in the period before
+	FirstSeen *string `json:"firstSeen"` // nil with a line in the period before
 	LastSeen  string  `json:"lastSeen"`
-	Buckets   []int   `json:"buckets"`
+	Buckets   []int64 `json:"buckets"`
 }
 
 func (a *api) getLogHistogram(w http.ResponseWriter, r *http.Request) {
@@ -172,7 +174,7 @@ func (a *api) getAppStats(w http.ResponseWriter, r *http.Request) {
 	apps, err := read(start, end, step)
 	previous := false
 	if err == nil {
-		previous, err = a.covers(r.Context(), start.Add(-span))
+		previous, err = a.covers(r.Context(), start.Add(-span), "")
 	}
 	var before []logdb.AppStat
 	if err == nil && previous {
@@ -225,7 +227,7 @@ func toAppStat(app logdb.AppStat, prevErrors int) appStat {
 }
 
 func (a *api) getMessageStats(w http.ResponseWriter, r *http.Request) {
-	if a.d.LogMessages == nil || a.d.LogHasLines == nil {
+	if a.d.PatternCounts == nil || a.d.PatternHits == nil || a.d.LogHasLines == nil {
 		httpx.WriteError(w, http.StatusServiceUnavailable, "no log store")
 		return
 	}
@@ -238,76 +240,101 @@ func (a *api) getMessageStats(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	span := end.Sub(start)
-	step := stepFor(span, maxStatsSteps)
-	p, err := a.messagePeriods(r.Context(), start, end, q.Get("app"), step)
+	// Without the app, as in getPatterns.
+	f := logdb.Filter{Start: start, End: end}
+	counts, err := a.patternCounts(r.Context(), f)
 	if err != nil {
 		a.logStoreDown(w, r, err)
 		return
 	}
-	slices.SortFunc(p.msgs, func(a, b logdb.MessageStat) int {
-		return cmp.Or(cmp.Compare(b.Count, a.Count), b.Last.Compare(a.Last), cmp.Compare(a.App, b.App),
-			cmp.Compare(a.Pattern, b.Pattern), cmp.Compare(b.Level, a.Level))
-	})
-	p.msgs = p.msgs[:min(len(p.msgs), limit)]
-	answer := messageStats{countedRange: rangeOf(start, end, step), Previous: p.previous, Truncated: p.truncated,
-		Messages: make([]messageStat, 0, len(p.msgs))}
-	for _, m := range p.msgs {
-		out := messageStat{Pattern: m.Pattern, Level: m.Level.String(), App: m.App, Count: m.Count,
-			LastSeen: logTime(m.Last), Buckets: append([]int{}, m.Buckets...)}
-		if !p.seen[appPattern{m.App, m.Pattern}] {
-			first := logTime(m.First)
-			out.New, out.FirstSeen = p.previous, &first
-		}
-		answer.Messages = append(answer.Messages, out)
-	}
-	httpx.WriteJSON(w, http.StatusOK, answer)
-}
-
-type appPattern struct{ app, pattern string }
-
-// messagePeriods is what a range's messages are and which of them the period before had.
-type messagePeriods struct {
-	msgs      []logdb.MessageStat
-	previous  bool // as in appStats
-	seen      map[appPattern]bool
-	truncated bool
-}
-
-func (a *api) messagePeriods(ctx context.Context, start, end time.Time, app string, step time.Duration) (
-	p messagePeriods, err error,
-) {
-	read := func(start, end time.Time, step time.Duration) ([]logdb.MessageStat, error) {
-		ctx, cancel := context.WithTimeout(ctx, a.d.LogQueryTimeout)
-		defer cancel()
-		msgs, truncated, err := a.d.LogMessages(ctx, start, end, app, step)
-		p.truncated = p.truncated || truncated
-		return msgs, err
-	}
-	if p.msgs, err = read(start, end, step); err != nil {
-		return p, err
+	msgs, err := a.topMessages(r.Context(), counts, q.Get("app"), limit)
+	if err != nil {
+		failed(w, r, err)
+		return
 	}
 	span := end.Sub(start)
-	if p.previous, err = a.covers(ctx, start.Add(-span)); err != nil || !p.previous {
-		return p, err
+	step := stepFor(span, maxStatsSteps)
+	err = a.addBuckets(r.Context(), f, msgs, step)
+	previous := false
+	if err == nil {
+		previous, err = a.covers(r.Context(), start.Add(-span), logdb.PatternField)
 	}
-	before, err := read(start.Add(-span), start, span)
+	var before map[string]logdb.PatternCount
+	if err == nil && previous {
+		before, err = a.patternCounts(r.Context(), logdb.Filter{Start: start.Add(-span), End: start})
+	}
 	if err != nil {
-		return p, err
+		a.logStoreDown(w, r, err)
+		return
 	}
-	p.seen = make(map[appPattern]bool, len(before))
-	for _, m := range before {
-		p.seen[appPattern{m.App, m.Pattern}] = true
+	for i := range msgs {
+		m := &msgs[i]
+		if _, seen := before[m.ID]; !seen {
+			first := logTime(counts[m.ID].First)
+			m.New, m.FirstSeen = previous, &first
+		}
 	}
-	return p, nil
+	httpx.WriteJSON(w, http.StatusOK, messageStats{countedRange: rangeOf(start, end, step), Previous: previous,
+		Messages: msgs})
 }
 
-// covers reports whether the log store holds all that was logged from start on: any line older than that proves it, as
-// the store drops the oldest first. Lines after start prove nothing, collecting may have begun among them.
-func (a *api) covers(ctx context.Context, start time.Time) (bool, error) {
+// topMessages is the limit most frequent warnings and errors among counts that are not muted, of app unless it is "",
+// without Buckets, New and FirstSeen; never nil. An id without a row in the database is left out.
+func (a *api) topMessages(ctx context.Context, counts map[string]logdb.PatternCount, app string, limit int) (
+	[]messageStat, error,
+) {
+	ps, err := a.d.Store.Patterns(ctx, slices.Collect(maps.Keys(counts)))
+	if err != nil {
+		return nil, err
+	}
+	msgs := []messageStat{}
+	for _, p := range ps {
+		level, _ := logdb.ParseLevel(p.Level)
+		if level < logdb.LevelWarn || p.MutedAt != nil || app != "" && p.App != app {
+			continue
+		}
+		msgs = append(msgs, messageStat{ID: p.ID, Pattern: p.Template, Level: p.Level, App: p.App,
+			Count: counts[p.ID].Count, LastSeen: logTime(counts[p.ID].Last)})
+	}
+	slices.SortFunc(msgs, func(a, b messageStat) int {
+		return cmp.Or(cmp.Compare(b.Count, a.Count), counts[b.ID].Last.Compare(counts[a.ID].Last),
+			cmp.Compare(a.Pattern, b.Pattern), cmp.Compare(a.ID, b.ID))
+	})
+	return msgs[:min(len(msgs), limit)], nil
+}
+
+// addBuckets fills in the messages' Buckets, one per step of f's range.
+func (a *api) addBuckets(ctx context.Context, f logdb.Filter, msgs []messageStat, step time.Duration) error {
+	if len(msgs) == 0 {
+		return nil
+	}
+	n := int((f.End.Sub(f.Start)-1)/step) + 1 // a last shorter one included
+	ids, buckets := make([]string, len(msgs)), make(map[string][]int64, len(msgs))
+	for i := range msgs {
+		msgs[i].Buckets = make([]int64, n)
+		ids[i], buckets[msgs[i].ID] = msgs[i].ID, msgs[i].Buckets
+	}
 	ctx, cancel := context.WithTimeout(ctx, a.d.LogQueryTimeout)
 	defer cancel()
-	return a.d.LogHasLines(ctx, time.Time{}, start)
+	hits, err := a.d.PatternHits(ctx, f, ids, step)
+	if err != nil {
+		return err
+	}
+	for _, h := range hits {
+		if i := int(h.Time.Sub(f.Start) / step); i >= 0 && i < len(buckets[h.ID]) {
+			buckets[h.ID][i] += h.Count
+		}
+	}
+	return nil
+}
+
+// covers reports whether the log store holds all that was logged from start on, unless field is "" of the lines with
+// this field: any such line older than that proves it, as the store drops the oldest first. Lines after start prove
+// nothing, collecting may have begun among them.
+func (a *api) covers(ctx context.Context, start time.Time, field string) (bool, error) {
+	ctx, cancel := context.WithTimeout(ctx, a.d.LogQueryTimeout)
+	defer cancel()
+	return a.d.LogHasLines(ctx, time.Time{}, start, field)
 }
 
 // histogramFilter reads GET /api/v1/logs/histogram's parameters: logFilter's without those of a page, and ownapp.
@@ -351,7 +378,7 @@ func statsParams(r *http.Request, now time.Time) (q url.Values, start, end time.
 
 // messagesParam reads GET /api/v1/stats/messages' limit and checks its app.
 func messagesParam(q url.Values) (limit int, err error) {
-	if 2*len(q.Get("app")) > maxExactBytes { // twice in the query, as ownapp in histogramFilter
+	if 2*len(q.Get("app")) > maxExactBytes { // as in readPatternQuery
 		return 0, fmt.Errorf("app is longer than %d bytes", maxExactBytes/2)
 	}
 	s := q.Get("limit")

@@ -252,8 +252,7 @@ func serve(log *slog.Logger) error {
 		PingLogDB: logs.Ping, InsertLogs: logs.Insert, QueryLogs: logs.Query, LogStreamValues: logs.StreamValues,
 		LogFieldValues: logs.FieldValues, Patterns: patterns, PatternCounts: logs.PatternCounts,
 		PatternHits: logs.PatternHits, LogHistogram: logs.Histogram, LogAppStats: logs.AppStats,
-		LogMessages: logs.Messages, LogHasLines: logs.HasLines,
-		AdminToken: cfg.AdminToken, AuthDisabled: cfg.AuthDisabled, TrustedHops: hops,
+		LogHasLines: logs.HasLines, AdminToken: cfg.AdminToken, AuthDisabled: cfg.AuthDisabled, TrustedHops: hops,
 		OIDC: browserSignIn(ctx, cfg, log, &background), Stopping: ctx.Done()}))
 	return httpx.ServeReady(ctx, srv, shutdownTimeout, func(net.Addr) {
 		log.Info("started", "addr", cfg.Addr)

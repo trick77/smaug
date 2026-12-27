@@ -75,6 +75,7 @@ function message(
   over: Partial<MessageStat> = {},
 ): MessageStat {
   return {
+    id: pattern,
     pattern,
     level: "error",
     app: "netra",
@@ -94,7 +95,6 @@ function messageStats(
   return {
     ...counted,
     previous: true,
-    truncated: false,
     messages: list,
     ...over,
   };
@@ -293,7 +293,9 @@ test("the chevron opens an app's histogram and messages under its row", async ()
 
   const panel = within(details("netra"));
   expect(await panel.findByText("12 lines")).toBeInTheDocument();
-  expect(await panel.findByText("netra is down")).toBeInTheDocument();
+  expect(
+    target((await panel.findByText("netra is down")).closest("a")!),
+  ).toEqual(["/", { field: "pattern=netra is down", range: "1h" }]);
   // Its own lines, as its row counts them.
   expect(histogram).toHaveBeenCalledExactlyOnceWith(
     {
@@ -399,46 +401,32 @@ test("an earlier request's answer never replaces a newer one's", async () => {
 test("top messages: placeholders, badge, first and last seen, link", async () => {
   messages.mockResolvedValue(
     messageStats([
-      message("dial <ip>:<n> refused", {
+      message("dial <*> refused", {
+        id: "p1",
         count: 1212,
         new: true,
         firstSeen: minutesAgo(30),
         lastSeen: minutesAgo(5),
       }),
-      message("probe <id> slow", { level: "warn", app: "trakk" }),
+      message("probe <*> slow", { id: "p2", level: "warn", app: "trakk" }),
     ]),
   );
   open("/overview?range=7d");
   const [first, second] = await within(section()).findAllByRole("link");
   expect(first).toHaveTextContent(
-    "1,212errornetranewdial <ip>:<n> refused30 min ago5 min ago",
+    "1,212errornetranewdial <*> refused30 min ago5 min ago",
   );
-  expect(within(first).getByText("<ip>")).toHaveClass("m-ph");
+  expect(within(first).getByText("<*>")).toHaveClass("ph");
   expect(within(first).getByText("new")).toHaveClass("tag");
-  expect(second).toHaveTextContent("1warntrakkprobe <id> slowearlier1 min ago");
+  expect(second).toHaveTextContent("1warntrakkprobe <*> slowearlier1 min ago");
   expect(within(second).queryByText("new")).toBeNull();
   expect(
     within(second).getByRole("img", { name: "Count per hour" }),
   ).toHaveClass("spark-warn");
-  expect(target(first)).toEqual([
-    "/",
-    { app: "netra", level: "error", range: "7d" },
-  ]);
-  expect(target(second)).toEqual([
-    "/",
-    { app: "trakk", level: "warn", range: "7d" },
-  ]);
-  expect(screen.queryByText(/may be incomplete/)).toBeNull();
+  expect(target(first)).toEqual(["/", { field: "pattern=p1", range: "7d" }]);
+  expect(target(second)).toEqual(["/", { field: "pattern=p2", range: "7d" }]);
   // Fewer than asked for: there are no more.
   expect(screen.queryByRole("button", { name: "Show more" })).toBeNull();
-});
-
-test("truncated counts say so", async () => {
-  messages.mockResolvedValue(
-    messageStats([message("one of many")], { truncated: true }),
-  );
-  open();
-  expect(await screen.findByText(/may be incomplete/)).toBeInTheDocument();
 });
 
 test("the app filter narrows the messages only", async () => {

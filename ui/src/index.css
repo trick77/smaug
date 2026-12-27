@@ -1588,10 +1588,6 @@ body {
     align-self: center;
     height: 18px;
   }
-  /* What stood where a number, an id or an address was. */
-  .m-ph {
-    color: var(--color-faint);
-  }
   @media (max-width: 1040px) {
     .ohead,
     .oline {
