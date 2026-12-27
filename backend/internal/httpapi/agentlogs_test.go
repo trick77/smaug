@@ -28,6 +28,7 @@ import (
 	"github.com/trick77/smaug/internal/enroll"
 	"github.com/trick77/smaug/internal/ingest"
 	"github.com/trick77/smaug/internal/logdb"
+	"github.com/trick77/smaug/internal/meter"
 	"github.com/trick77/smaug/internal/pattern"
 	"github.com/trick77/smaug/internal/store"
 )
@@ -847,6 +848,86 @@ func TestLogs_patternOverflow(t *testing.T) {
 		if r.Fields[logdb.PatternField] != pattern.Overflow("flow") {
 			t.Errorf("%q has pattern %s, want the overflow one", r.Msg, r.Fields[logdb.PatternField])
 		}
+	}
+}
+
+// noSaver is a database for a meter whose Run is not called.
+type noSaver struct{}
+
+func (noSaver) AddStatSample(context.Context, store.StatSample) error { return nil }
+
+// withMeter gives the hub a meter on its clock, and m to read it.
+func withMeter(m **meter.Meter) func(*Deps) {
+	return func(d *Deps) {
+		*m = meter.New(meter.Options{Store: noSaver{}, Now: d.Now, Log: d.Log})
+		d.Meter = *m
+	}
+}
+
+// wantCounted compares the meter's running interval, delays by bucket.
+func wantCounted(t *testing.T, when string, m *meter.Meter, want store.StatSample, delays map[int]int64) {
+	t.Helper()
+	got := m.Current()
+	want.Time, want.DelayCounts = got.Time, make([]int64, meter.Buckets)
+	for i, n := range delays {
+		want.DelayCounts[i] = n
+	}
+	if !reflect.DeepEqual(got, want) {
+		t.Errorf("%s: counted %+v, want %+v", when, got, want)
+	}
+}
+
+func TestLogs_counted(t *testing.T) {
+	var recs []logdb.Record
+	var m *meter.Meter
+	fx := newFixture(t, keep(&recs), withMeter(&m))
+	// It is 10:00:00: the raw lines are 1.9 s late, the ECS line 50 ms by its own time.
+	b := batch(line(0, "stdout", "a"), line(1, "stdout", ""),
+		line(2, "stdout", `{"@timestamp":"2026-12-24T09:59:59.950Z","message":"b"}`))
+	b.Masked = 2
+	wantResult(t, fx.post(hostToken, encode(t, b)), agentwire.BatchResult{Stored: 2})
+	want := store.StatSample{BatchesOK: 1, Lines: 2, ECS: 1, Raw: 1, Masked: 2}
+	wantCounted(t, "a new batch", m, want, map[int]int64{0: 1, 5: 1})
+
+	wantResult(t, fx.post(hostToken, encode(t, b)), agentwire.BatchResult{Duplicate: 3})
+	want.BatchesOK, want.Duplicates = 2, 3
+	wantCounted(t, "the same again", m, want, map[int]int64{0: 1, 5: 1})
+
+	b.Containers[0].Lines = append(b.Containers[0].Lines, line(3, "stdout", "c"))
+	wantResult(t, fx.post(hostToken, encode(t, b)), agentwire.BatchResult{Stored: 1, Duplicate: 3})
+	want = store.StatSample{BatchesOK: 3, Lines: 3, Duplicates: 6, ECS: 1, Raw: 2, Masked: 4}
+	wantCounted(t, "one more line", m, want, map[int]int64{0: 1, 5: 2})
+}
+
+// Only what the agent drops for good is refused; what it sends again counts then.
+func TestLogs_countedRefused(t *testing.T) {
+	var m *meter.Meter
+	down := errors.New("down")
+	fx := newFixture(t, withInsert(func(context.Context, []string, []logdb.Record) error { return down }), withMeter(&m))
+	fx.post("agt_other", []byte("garbage"))
+	wantRetry(t, "log store down", fx.post(hostToken, encode(t, batch())))
+	wantCounted(t, "no batch taken or refused", m, store.StatSample{}, nil)
+
+	wrong := batch()
+	wrong.Schema = 2
+	fx.post(hostToken, []byte("garbage"))
+	fx.post(hostToken, encode(t, wrong))
+	fx.do(http.MethodPost, agentwire.LogsPath, "{}", "Authorization", "Bearer "+hostToken) // not compressed
+	fx.post(hostToken, pack(t, make([]byte, agentwire.MaxLogsRaw+1), gzip.BestSpeed))
+	wantCounted(t, "four bad ones", m, store.StatSample{BatchesRefused: 4}, nil)
+}
+
+// BenchmarkTallyOf measures what counting adds to a full batch.
+func BenchmarkTallyOf(b *testing.B) {
+	res := ingest.Result{Records: make([]logdb.Record, agentwire.BatchLines), Stored: agentwire.BatchLines,
+		Patterns: make([]pattern.Candidate, agentwire.BatchLines)}
+	for i := range res.Records {
+		res.Records[i].Time, res.Patterns[i].Raw = lineTS.Add(time.Duration(i)*time.Millisecond), i%2 == 0
+	}
+	now := lineTS.Add(time.Minute)
+	b.ReportAllocs()
+	for b.Loop() {
+		tallyOf(res, 1, now)
 	}
 }
 

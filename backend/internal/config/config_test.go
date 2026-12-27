@@ -110,6 +110,16 @@ func TestLoad_notifyURLs(t *testing.T) {
 	}
 }
 
+// The list is shown in the browser: it holds nothing of a URL but its scheme.
+func TestLoad_channelList(t *testing.T) {
+	cfg, err := load(map[string]string{"BACKEND_NOTIFY_URLS": "ntfy://ntfy.example.com/s3cret !ntfy://ntfy.example.com/b " +
+		"!s3cret smtp://user:s3cret@mail.example.com:587/?from=a@example.com&to=b@example.com"})
+	want := []Channel{{"ntfy", "ntfy", true}, {"ntfy", "ntfy 2", false}, {"no scheme", "no scheme", false}, {"smtp", "smtp", true}}
+	if err != nil || !reflect.DeepEqual(cfg.ChannelList, want) {
+		t.Errorf("list = %+v (%v), want %+v", cfg.ChannelList, err, want)
+	}
+}
+
 func TestLoad_authDisabledIgnoresCredentials(t *testing.T) {
 	cfg, err := load(map[string]string{"BACKEND_AUTH_DISABLED": "true", "BACKEND_OIDC_ISSUER": "https://i"})
 	if err != nil {
