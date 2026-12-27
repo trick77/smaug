@@ -1495,7 +1495,8 @@ body {
     font-size: 13px;
   }
 
-  @media (max-width: 1040px) {
+  /* The columns above need 1072px, the page's edges and a scrollbar the rest. */
+  @media (max-width: 1140px) {
     .ohead,
     .oline {
       grid-template-columns:

@@ -29,5 +29,6 @@ export const problemList = (over: Partial<ProblemList> = {}): ProblemList => ({
   ignored: [],
   asked: null,
   truncated: false,
+  incomplete: false,
   ...over,
 });

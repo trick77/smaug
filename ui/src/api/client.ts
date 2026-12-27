@@ -120,6 +120,8 @@ export type ProblemList = {
   asked: Problem | null;
   // There are more than the hub lists.
   truncated: boolean;
+  // The log store was too slow: some lack their line, hosts and hits.
+  incomplete: boolean;
 };
 
 // HistogramBucket is one step's lines by level, none those without a known one.
@@ -258,14 +260,17 @@ export async function getProblemCount(): Promise<number> {
   return (await get<{ new: number }>("/problems/count")).new;
 }
 
+// setProblemState decides on a problem. returned makes a new one again one that
+// was done and came back.
 export async function setProblemState(
   id: string,
   state: ProblemState,
+  returned?: { doneAt: string; returnedAt: string },
 ): Promise<void> {
   await send(`/problems/${encodeURIComponent(id)}/state`, {
     method: "PUT",
     headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ state }),
+    body: JSON.stringify({ state, ...returned }),
   });
 }
 
