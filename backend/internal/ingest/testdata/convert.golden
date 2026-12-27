@@ -187,13 +187,13 @@
 # full size with escapes
 {"time":"2026-12-24T10:00:00Z","msg":"m","fields":{"fields":"308","sha256":"95676501294664a0a0261111c716532d1ef3396e0824b193761b16bfa95f65a9"}}
 # most fields
-{"time":"2026-12-24T10:00:00Z","msg":"m","fields":{"fields":"998","sha256":"c9d1993b67c802d33534bb623c3eeef184673ad0b225fa2d6c5113d27e0427d3"}}
+{"time":"2026-12-24T10:00:00Z","msg":"m","fields":{"fields":"997","sha256":"352eb07bac263cfb669109d92e4f1dd4d6df9aa292fdc218fbd5cf124067206c"}}
 # too many fields
-{"time":"2026-12-24T10:00:01.000000005Z","msg":{"bytes":"8988","head":"\"{\\\"@timestamp\\\":\\\"2026-\"","sha256":"ac115218d8ac190c2a11c5869b2753428ba998d7fec57544b1687b14de688a2b","tail":"\"1,\\\"0991\\\":1,\\\"0992\\\":1}\""},"fields":{"container":"name-c1","container_id":"c1","format":"raw","host":"web1","image":"img","stream":"stdout"}}
+{"time":"2026-12-24T10:00:01.000000005Z","msg":{"bytes":"8979","head":"\"{\\\"@timestamp\\\":\\\"2026-\"","sha256":"0e8250936cfea947303a67623f2d71a4732d16819b82ebe5120ea828d8adb962","tail":"\"1,\\\"0990\\\":1,\\\"0991\\\":1}\""},"fields":{"container":"name-c1","container_id":"c1","format":"raw","host":"web1","image":"img","stream":"stdout"}}
 # most fields, one twice
-{"time":"2026-12-24T10:00:00Z","msg":"m","fields":{"fields":"998","sha256":"c9d1993b67c802d33534bb623c3eeef184673ad0b225fa2d6c5113d27e0427d3"}}
+{"time":"2026-12-24T10:00:00Z","msg":"m","fields":{"fields":"997","sha256":"352eb07bac263cfb669109d92e4f1dd4d6df9aa292fdc218fbd5cf124067206c"}}
 # most fields with null
-{"time":"2026-12-24T10:00:00Z","msg":"m","fields":{"fields":"998","sha256":"c9d1993b67c802d33534bb623c3eeef184673ad0b225fa2d6c5113d27e0427d3"}}
+{"time":"2026-12-24T10:00:00Z","msg":"m","fields":{"fields":"997","sha256":"352eb07bac263cfb669109d92e4f1dd4d6df9aa292fdc218fbd5cf124067206c"}}
 # nested as deep as a name goes
 {"time":"2026-12-24T10:00:00Z","msg":"m","fields":{"a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.a.ab":"1","container":"name-c1","container_id":"c1","format":"ecs","host":"web1","image":"img","stream":"stdout"}}
 # nested deeper
