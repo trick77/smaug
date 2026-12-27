@@ -16,6 +16,10 @@ const pruneGrace = time.Hour
 // returnGrace is how long after a problem was called done its lines still belong to it: the fix is being rolled out.
 const returnGrace = time.Hour
 
+// decisionKept is how long a problem called done or known is remembered without lines, however short the log store's
+// retention. Not for ever: each one counts for MaxPerApp.
+const decisionKept = 90 * 24 * time.Hour
+
 // Candidate is what makes up a line's pattern before it has an ID.
 type Candidate struct {
 	App, Level, Template string
@@ -35,9 +39,11 @@ type Store interface {
 	AllPatterns(ctx context.Context) ([]store.Pattern, error)
 	// AddPatterns stores all or none and leaves known ones as they are.
 	AddPatterns(ctx context.Context, ps []store.Pattern) error
-	// DeleteUnmutedPatterns deletes all or none of the unmuted ones and returns the ids it deleted.
-	DeleteUnmutedPatterns(ctx context.Context, ids []string) ([]string, error)
+	// DeletePatterns deletes all or none but the muted ones and those done or known since decided, and returns the ids
+	// it deleted.
+	DeletePatterns(ctx context.Context, ids []string, decided time.Time) ([]string, error)
 	SetPatternState(ctx context.Context, id string, state store.PatternState, now time.Time) error
+	RestoreReturned(ctx context.Context, id string, done, returned time.Time) error
 	// SetPatternsReturned records all or none.
 	SetPatternsReturned(ctx context.Context, ids []string, at time.Time) error
 }
@@ -63,7 +69,8 @@ type share struct {
 type entry struct {
 	share
 	assigned time.Time // when a line last got this ID
-	// returnsAfter is the time after which a line means that the problem is back, zero for one that is not done.
+	// returnsAfter is the time after which a line means that the problem is back, zero for one that is not done. It
+	// holds for the hub's clock too: an app's may run hours ahead.
 	returnsAfter time.Time
 }
 
@@ -113,7 +120,7 @@ func (r *Registry) Assign(ctx context.Context, cands []Candidate, how Arrival) (
 	// seen reports whether id, the one of a line at a time, needs no new row.
 	seen := func(id string, at time.Time) bool {
 		if e, ok := r.known[id]; ok {
-			if !e.returnsAfter.IsZero() && at.After(e.returnsAfter) {
+			if !e.returnsAfter.IsZero() && at.After(e.returnsAfter) && now.After(e.returnsAfter) {
 				returned = append(returned, id)
 			}
 			e.assigned = now
@@ -181,6 +188,17 @@ func (r *Registry) SetState(ctx context.Context, id string, state store.PatternS
 	return nil
 }
 
+// RestoreReturned takes back a decision about a problem that was done and had come back, with the Store's errors.
+func (r *Registry) RestoreReturned(ctx context.Context, id string, done, returned time.Time) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	if err := r.st.RestoreReturned(ctx, id, done, returned); err != nil {
+		return err
+	}
+	r.setReturnsAfter(id, time.Time{})
+	return nil
+}
+
 func (r *Registry) setReturnsAfter(id string, at time.Time) {
 	if e, ok := r.known[id]; ok {
 		e.returnsAfter = at
@@ -190,7 +208,7 @@ func (r *Registry) setReturnsAfter(id string, at time.Time) {
 
 // Prune deletes the patterns without lines and returns how many. alive lists the IDs that still have lines in the log
 // store; it runs while lines are ingested, so what was assigned since it started stays, and so does what was assigned
-// within pruneGrace. Muted and overflow patterns stay too.
+// within pruneGrace. Muted and overflow patterns stay too, those done or known for decisionKept.
 func (r *Registry) Prune(ctx context.Context, alive func(context.Context) ([]string, error)) (int, error) {
 	started := r.now()
 	ids, err := alive(ctx)
@@ -214,7 +232,7 @@ func (r *Registry) Prune(ctx context.Context, alive func(context.Context) ([]str
 	if len(dead) == 0 {
 		return 0, nil
 	}
-	deleted, err := r.st.DeleteUnmutedPatterns(ctx, dead)
+	deleted, err := r.st.DeletePatterns(ctx, dead, r.now().Add(-decisionKept))
 	if err != nil {
 		return 0, err
 	}

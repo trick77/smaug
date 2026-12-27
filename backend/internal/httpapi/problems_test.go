@@ -222,6 +222,41 @@ func TestProblems_state(t *testing.T) {
 	}
 }
 
+// A decision about a problem that had come back is taken back with its two times.
+func TestProblems_undoReturned(t *testing.T) {
+	fx, _, _ := problemFixture(t)
+	fx.addPattern(t, store.Pattern{ID: "p1", FirstSeen: logStart.Add(-time.Hour)}) // only its return makes it a problem
+	put := func(id, body string) int {
+		return fx.do(http.MethodPut, problemsPath+"/"+id+"/state", body, "Authorization", "Bearer "+adminToken,
+			"Content-Type", "application/json").Code
+	}
+	done, back := `"doneAt":"2026-12-24T08:10:00Z"`, `"returnedAt":"2026-12-24T08:40:00Z"`
+	for _, body := range []string{
+		`{"state":"new",` + done + `}`,
+		`{"state":"new",` + back + `}`,
+		`{"state":"known",` + done + `,` + back + `}`,
+		`{"state":"new","doneAt":"2026-12-24T08:41:00Z",` + back + `}`,
+		`{"state":"new",` + done + `,"returnedAt":"2027-12-24T08:40:00Z"}`,
+	} {
+		if code := put("p1", body); code != http.StatusBadRequest {
+			t.Errorf("%s = %d, want 400", body, code)
+		}
+	}
+	whole := `{"state":"new",` + done + `,` + back + `}`
+	if code := put("nope", whole); code != http.StatusNotFound {
+		t.Errorf("unknown = %d, want 404", code)
+	}
+	fx.mustSet(t, "p1", "known")
+	if code := put("p1", whole); code != http.StatusNoContent {
+		t.Fatalf("undo = %d, want 204", code)
+	}
+	var page problemPage
+	fx.admin(t, problemsPath, &page)
+	if len(page.New) != 1 || page.New[0].Since != "2026-12-24T08:40:00Z" || *page.New[0].DoneAt != "2026-12-24T08:10:00Z" {
+		t.Errorf("new = %+v, want it back as before", page.New)
+	}
+}
+
 // All of it is closed to API tokens.
 func TestProblems_apiToken(t *testing.T) {
 	fx, _, _ := problemFixture(t)
@@ -240,10 +275,17 @@ func TestProblems_apiToken(t *testing.T) {
 func TestProblems_fails(t *testing.T) {
 	fx, stats, latest := problemFixture(t)
 	fx.addPattern(t, store.Pattern{ID: "p1", Level: "warn"})
-	for what, fail := range map[string]*error{"counts": &stats.countsErr, "hits": &stats.hitsErr, "lines": &latest.err} {
+	stats.countsErr = errors.New("down")
+	if rec := fx.adminGet(problemsPath); rec.Code != http.StatusServiceUnavailable {
+		t.Errorf("counts fail = %d, want 503", rec.Code)
+	}
+	stats.countsErr = nil
+	// Without the lines there is still something to decide on.
+	for what, fail := range map[string]*error{"hits": &stats.hitsErr, "lines": &latest.err, "nothing": new(error)} {
 		*fail = errors.New("down")
-		if rec := fx.adminGet(problemsPath); rec.Code != http.StatusServiceUnavailable {
-			t.Errorf("%s fail = %d, want 503", what, rec.Code)
+		var page problemPage
+		if fx.admin(t, problemsPath, &page); len(page.New) != 1 || page.Incomplete != (what != "nothing") {
+			t.Errorf("%s fail = %+v", what, page)
 		}
 		*fail = nil
 	}

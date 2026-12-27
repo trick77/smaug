@@ -245,7 +245,35 @@ func TestSetPatternState_ignoredconcurrentAtLimit(t *testing.T) {
 	}
 }
 
-func TestDeleteUnmutedPatterns(t *testing.T) {
+func TestDeletePatterns_decided(t *testing.T) {
+	s, before := open(t), now.Add(-time.Second)
+	p := func(id, level string) Pattern { return Pattern{ID: id, Level: level, FirstSeen: before} }
+	born := p("born-known", "error")
+	born.KnownAt = &born.FirstSeen
+	addPatterns(t, s, p("done", "error"), p("done-before", "error"), p("done-nolevel", ""), p("returned", "error"),
+		p("known", "warn"), p("known-before", "warn"), p("known-info", "info"), born, p("new", "error"))
+	for id, set := range map[string]struct {
+		state PatternState
+		at    time.Time
+	}{"done": {StateDone, now}, "done-before": {StateDone, before.Add(-time.Hour)}, "done-nolevel": {StateDone, now},
+		"returned": {StateDone, now}, "known": {StateKnown, now}, "known-before": {StateKnown, before.Add(-time.Hour)},
+		"known-info": {StateKnown, now}} {
+		if err := s.SetPatternState(t.Context(), id, set.state, set.at); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := s.SetPatternsReturned(t.Context(), []string{"returned"}, now); err != nil {
+		t.Fatal(err)
+	}
+	got, err := s.DeletePatterns(t.Context(), []string{"done", "done-before", "done-nolevel", "returned", "known",
+		"known-before", "known-info", "born-known", "new"}, before)
+	slices.Sort(got)
+	if want := []string{"born-known", "done-before", "known-before", "known-info", "new", "returned"}; err != nil || !slices.Equal(got, want) {
+		t.Errorf("DeletePatterns = %q, %v, want %q", got, err, want)
+	}
+}
+
+func TestDeletePatterns(t *testing.T) {
 	s := open(t)
 	ps := testPatterns(2*idChunk + 10)
 	addPatterns(t, s, ps...)
@@ -253,18 +281,18 @@ func TestDeleteUnmutedPatterns(t *testing.T) {
 	setMuted(t, s, muted.ID, true, now)
 	muted.MutedAt = &now
 	want := patternIDs(ps[2:])
-	got, err := s.DeleteUnmutedPatterns(t.Context(), append([]string{"unknown", muted.ID, want[0]}, want...))
+	got, err := s.DeletePatterns(t.Context(), append([]string{"unknown", muted.ID, want[0]}, want...), now)
 	if err != nil {
-		t.Fatalf("DeleteUnmutedPatterns: %v", err)
+		t.Fatalf("DeletePatterns: %v", err)
 	}
 	slices.Sort(got)
 	if !slices.Equal(got, want) {
-		t.Errorf("DeleteUnmutedPatterns = %d ids, want the %d unmuted known ones", len(got), len(want))
+		t.Errorf("DeletePatterns = %d ids, want the %d unmuted known ones", len(got), len(want))
 	}
 	wantAllPatterns(t, s, muted, notAsked)
 	for _, ids := range [][]string{nil, {"unknown", muted.ID, want[0]}} {
-		if got, err := s.DeleteUnmutedPatterns(t.Context(), ids); err != nil || len(got) != 0 {
-			t.Errorf("DeleteUnmutedPatterns(%q) = %q, %v, want none", ids, got, err)
+		if got, err := s.DeletePatterns(t.Context(), ids, now); err != nil || len(got) != 0 {
+			t.Errorf("DeletePatterns(%q) = %q, %v, want none", ids, got, err)
 		}
 	}
 	wantAllPatterns(t, s, muted, notAsked)

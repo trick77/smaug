@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/trick77/ship/kit/httpx"
+	"github.com/trick77/ship/kit/logging"
 
 	"github.com/trick77/smaug/internal/logdb"
 	"github.com/trick77/smaug/internal/store"
@@ -25,6 +26,8 @@ const (
 	maxProblemLine = 1000
 	// maxNoLevel is how many patterns without a level the answer has: a proxy's access log alone makes hundreds.
 	maxNoLevel = 100
+	// problemLinesTimeout ends the reads of the lines: the lists stand in SQLite and must not wait long for them.
+	problemLinesTimeout = 10 * time.Second
 	// maxStateBody is far above any body of the state route.
 	maxStateBody = 1 << 10
 )
@@ -62,6 +65,23 @@ type problemPage struct {
 	Asked *problemRow `json:"asked"`
 	// Truncated says that a list was cut.
 	Truncated bool `json:"truncated"`
+	// Incomplete says that the log store was too slow or failed: some rows lack their line, hosts and hits.
+	Incomplete bool `json:"incomplete"`
+}
+
+// ids is every row's, once, in the order they matter in.
+func (p *problemPage) ids() []string {
+	var ids []string
+	seen := map[string]bool{}
+	for _, list := range [][]*problemRow{p.New, {p.Asked}, p.Known, p.NoLevel, p.Ignored} {
+		for _, row := range list {
+			if row != nil && !seen[row.ID] {
+				seen[row.ID] = true
+				ids = append(ids, row.ID)
+			}
+		}
+	}
+	return ids
 }
 
 // getProblems lists what the apps log at warn and error and what the owner made of it.
@@ -82,9 +102,10 @@ func (a *api) getProblems(w http.ResponseWriter, r *http.Request) {
 		failed(w, r, err)
 		return
 	}
-	if err := a.addLines(r.Context(), f, rows); err != nil {
-		a.logStoreDown(w, r, err)
-		return
+	// Nobody could decide on anything without the lists: they are answered in any case.
+	if err := a.addLines(r.Context(), f, page.ids(), rows); err != nil {
+		a.d.Log.WarnContext(r.Context(), "lines of the problems not read", logging.Err(err))
+		page.Incomplete = true
 	}
 	httpx.WriteJSON(w, http.StatusOK, page)
 }
@@ -175,14 +196,10 @@ func newProblemRow(p store.Pattern, count int64) *problemRow {
 	return row
 }
 
-// addLines fills in what f's log store knows of the rows: their hits in f's range and their newest line.
-func (a *api) addLines(ctx context.Context, f logdb.Filter, rows map[string]*problemRow) error {
-	ids := make([]string, 0, len(rows))
-	for id := range rows {
-		ids = append(ids, id)
-	}
-	slices.Sort(ids)
-	ctx, cancel := context.WithTimeout(ctx, a.d.LogQueryTimeout)
+// addLines fills in what the log store knows of the rows with these ids: their hits in f's range and their newest line.
+// On an error the first ids may have theirs.
+func (a *api) addLines(ctx context.Context, f logdb.Filter, ids []string, rows map[string]*problemRow) error {
+	ctx, cancel := context.WithTimeout(ctx, min(a.d.LogQueryTimeout, problemLinesTimeout))
 	defer cancel()
 	long := logdb.Filter{Start: f.End.Add(-problemLineRange), End: f.End}
 	for chunk := range slices.Chunk(ids, maxPatternRows) { // see there
@@ -230,6 +247,10 @@ func (a *api) putProblemState(w http.ResponseWriter, r *http.Request) {
 	}
 	var in struct {
 		State store.PatternState `json:"state"`
+		// Both with the state new only: when it had been done and when it came back, as a row's doneAt and since have it.
+		// They restore what a decision taken back had cleared.
+		DoneAt     *time.Time `json:"doneAt"`
+		ReturnedAt *time.Time `json:"returnedAt"`
 	}
 	if !httpx.DecodeJSONWith(w, r, &in, maxStateBody, httpx.DecodeOptions{Strict: true}) {
 		return
@@ -240,7 +261,18 @@ func (a *api) putProblemState(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, http.StatusBadRequest, "state must be new, known, done or ignored")
 		return
 	}
-	err := a.d.Patterns.SetState(r.Context(), r.PathValue("id"), in.State)
+	set := func() error { return a.d.Patterns.SetState(r.Context(), r.PathValue("id"), in.State) }
+	if in.DoneAt != nil || in.ReturnedAt != nil {
+		if in.State != store.StateNew || in.DoneAt == nil || in.ReturnedAt == nil || in.ReturnedAt.Before(*in.DoneAt) ||
+			in.ReturnedAt.After(a.d.Now()) || in.DoneAt.Unix() <= 0 {
+			httpx.WriteError(w, http.StatusBadRequest, "doneAt and a later returnedAt go together, with the state new")
+			return
+		}
+		set = func() error {
+			return a.d.Patterns.RestoreReturned(r.Context(), r.PathValue("id"), *in.DoneAt, *in.ReturnedAt)
+		}
+	}
+	err := set()
 	switch {
 	case errors.Is(err, store.ErrNoPattern):
 		httpx.WriteError(w, http.StatusNotFound, "no such problem")
