@@ -114,9 +114,10 @@ func (s *Store) NewPatternsHourly(ctx context.Context, from time.Time, hours int
 	return out, rows.Err()
 }
 
-// DeleteUnmutedPatterns deletes the patterns with these ids that are not muted, all or none, and returns the ids it
-// deleted.
-func (s *Store) DeleteUnmutedPatterns(ctx context.Context, ids []string) ([]string, error) {
+// DeletePatterns deletes the patterns with these ids, all or none, and returns the ids it deleted. It leaves the muted
+// ones, and the problems called done or known since decided: forgotten, they would be news when they are logged again.
+// One born known, at its first line, was nobody's decision.
+func (s *Store) DeletePatterns(ctx context.Context, ids []string, decided time.Time) ([]string, error) {
 	if len(ids) == 0 {
 		return nil, nil
 	}
@@ -126,9 +127,12 @@ func (s *Store) DeleteUnmutedPatterns(ctx context.Context, ids []string) ([]stri
 	}
 	defer func() { _ = tx.Rollback() }()
 	var out []string
-	err = eachIDChunk(ids, `DELETE FROM pattern WHERE id IN (?) AND muted_at IS NULL RETURNING id`,
+	err = eachIDChunk(ids, `DELETE FROM pattern WHERE muted_at IS NULL
+		AND NOT (done_at IS NOT NULL AND returned_at IS NULL AND done_at >= ?1)
+		AND NOT (known_at IS NOT NULL AND known_at != first_seen AND level IN ('warn', 'error') AND known_at >= ?1)
+		AND id IN (?) RETURNING id`,
 		func(query string, args []any) error {
-			rows, err := tx.QueryContext(ctx, query, args...)
+			rows, err := tx.QueryContext(ctx, query, append([]any{decided.Unix()}, args...)...)
 			if err != nil {
 				return err
 			}

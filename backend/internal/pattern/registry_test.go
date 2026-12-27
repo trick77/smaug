@@ -36,11 +36,11 @@ func (s *spyStore) AddPatterns(ctx context.Context, ps []store.Pattern) error {
 	return s.Store.AddPatterns(ctx, ps)
 }
 
-func (s *spyStore) DeleteUnmutedPatterns(ctx context.Context, ids []string) ([]string, error) {
+func (s *spyStore) DeletePatterns(ctx context.Context, ids []string, decided time.Time) ([]string, error) {
 	if s.delErr != nil {
 		return nil, s.delErr
 	}
-	return s.Store.DeleteUnmutedPatterns(ctx, ids)
+	return s.Store.DeletePatterns(ctx, ids, decided)
 }
 
 type registryFixture struct {

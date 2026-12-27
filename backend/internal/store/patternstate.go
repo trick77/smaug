@@ -83,6 +83,14 @@ func (s *Store) SetPatternState(ctx context.Context, id string, state PatternSta
 	}
 }
 
+// RestoreReturned makes a pattern again one that was done at done and came back at returned: what a decision about it
+// taken back needs, else it would read as never done. ErrNoPattern when it is unknown.
+func (s *Store) RestoreReturned(ctx context.Context, id string, done, returned time.Time) error {
+	res, err := s.db.ExecContext(ctx, `UPDATE pattern SET muted_at = NULL, known_at = NULL, done_at = ?,
+		returned_at = ? WHERE id = ?`, done.Unix(), returned.Unix(), id)
+	return oneRow(res, err, ErrNoPattern)
+}
+
 func (s *Store) mutePattern(ctx context.Context, id string, now time.Time) error {
 	tx, err := s.db.BeginTx(ctx, nil)
 	if err != nil {

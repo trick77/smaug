@@ -37,15 +37,37 @@ func TestRegistry_returns(t *testing.T) {
 		fx.load()
 	}
 	late := at(returnGrace + time.Second)
+	now := fx.now
+	fx.now = done.Add(returnGrace)
+	if fx.assign(late); state() != store.StateDone {
+		t.Error("an app whose clock is ahead brought it back within the grace")
+	}
+	fx.now = now
 	fx.assign(late, late)
 	if p := fx.rows()[c.id()]; p.State() != store.StateNew || p.ReturnedAt == nil || !p.ReturnedAt.Equal(fx.now) {
 		t.Errorf("after a later line = %+v, want it back at %v", p, fx.now)
 	}
+	back := *fx.rows()[c.id()].ReturnedAt
+	set(store.StateDone)
+	if err := fx.reg.RestoreReturned(t.Context(), c.id(), done, back); err != nil {
+		t.Fatal(err)
+	}
+	if p := fx.rows()[c.id()]; p.State() != store.StateNew || !p.DoneAt.Equal(done) || !p.ReturnedAt.Equal(back) {
+		t.Errorf("restored = %+v", p)
+	}
+	fx.now = fx.now.Add(24 * time.Hour)
+	if fx.assign(at(48 * time.Hour)); !fx.rows()[c.id()].ReturnedAt.Equal(back) {
+		t.Error("a restored one came back again")
+	}
+	if err := fx.reg.RestoreReturned(t.Context(), "unknown", done, back); !errors.Is(err, store.ErrNoPattern) {
+		t.Errorf("RestoreReturned of an unknown one = %v", err)
+	}
 	for _, s := range []store.PatternState{store.StateKnown, store.StateIgnored, store.StateNew} {
 		set(store.StateDone)
 		set(s)
+		fx.now = fx.now.Add(24 * time.Hour)
 		later := c
-		later.Time = fx.now.Add(24 * time.Hour)
+		later.Time = fx.now
 		fx.assign(later)
 		if state() != s {
 			t.Errorf("a line made a %s one %s", s, state())
@@ -63,7 +85,8 @@ func TestRegistry_returnNotSaved(t *testing.T) {
 	if err := fx.reg.SetState(t.Context(), c.id(), store.StateDone); err != nil {
 		t.Fatal(err)
 	}
-	c.Time = fx.now.Add(2 * returnGrace)
+	fx.now = fx.now.Add(2 * returnGrace)
+	c.Time = fx.now
 	fx.st.returnErr = errors.New("disk full")
 	if ids, err := fx.reg.Assign(t.Context(), []Candidate{c, cand("flow", 1)}, Arrival{}); !errors.Is(err, fx.st.returnErr) || ids != nil {
 		t.Errorf("Assign = %v, %v, want the store's error", ids, err)
