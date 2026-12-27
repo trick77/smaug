@@ -70,7 +70,7 @@ func (fx *registryFixture) load() {
 
 func (fx *registryFixture) assign(cands ...Candidate) []string {
 	fx.t.Helper()
-	ids, err := fx.reg.Assign(fx.t.Context(), cands)
+	ids, err := fx.reg.Assign(fx.t.Context(), cands, false)
 	if err != nil || len(ids) != len(cands) {
 		fx.t.Fatalf("Assign = %d ids, %v, want %d", len(ids), err, len(cands))
 	}
@@ -103,13 +103,13 @@ func (fx *registryFixture) rows() map[string]store.Pattern {
 // wantConsistent checks that the known ids are the rows, and that the counters fit.
 func (fx *registryFixture) wantConsistent() {
 	fx.t.Helper()
-	rows, count := fx.rows(), map[string]int{}
+	rows, count := fx.rows(), map[share]int{}
 	for id, e := range fx.reg.known {
 		if rows[id].App != e.app {
 			fx.t.Errorf("id %s of %q is known, its row is %+v", id, e.app, rows[id])
 		}
 		if id != Overflow(e.app) {
-			count[e.app]++
+			count[share{e.app, rows[id].Level != ""}]++
 		}
 	}
 	if len(rows) != len(fx.reg.known) {
@@ -175,7 +175,7 @@ func TestRegistry_cap(t *testing.T) {
 	if fx.st.adds != 1 {
 		t.Errorf("%d AddPatterns, want 1", fx.st.adds)
 	}
-	wantRow := store.Pattern{ID: Overflow("flow"), App: "flow", Template: OverflowTemplate, FirstSeen: fx.now}
+	wantRow := store.Pattern{ID: Overflow("flow"), App: "flow", Template: OverflowTemplate, FirstSeen: fx.now, Silent: true}
 	if got := fx.rows()[Overflow("flow")]; got != wantRow {
 		t.Errorf("overflow row = %+v, want %+v", got, wantRow)
 	}
@@ -183,11 +183,53 @@ func TestRegistry_cap(t *testing.T) {
 		if got := fx.assign(over, last); got[0] != Overflow("flow") || got[1] != last.id() {
 			t.Errorf("ids at the cap = %v", got)
 		}
-		if fx.st.adds != 1 || fx.reg.count["flow"] != MaxPerApp {
-			t.Errorf("%d AddPatterns, %d patterns counted, want 1 and %d", fx.st.adds, fx.reg.count["flow"], MaxPerApp)
+		if n := fx.reg.count[share{"flow", true}]; fx.st.adds != 1 || n != MaxPerApp {
+			t.Errorf("%d AddPatterns, %d patterns counted, want 1 and %d", fx.st.adds, n, MaxPerApp)
 		}
 		fx.wantConsistent()
 		fx.load()
+	}
+}
+
+// An app full of patterns without a level, as its raw lines all were before their level was read, still gets its errors
+// told apart. Its patterns without a level stay limited.
+func TestRegistry_capWithoutLevel(t *testing.T) {
+	old := make([]store.Pattern, MaxPerApp)
+	for i := range old {
+		c := Candidate{App: "pg", Template: fmt.Sprintf("t%d", i), Raw: true}
+		old[i] = store.Pattern{ID: c.id(), App: c.App, Template: c.Template, Raw: true, Silent: true}
+	}
+	fx := newRegistryFixture(t, old...)
+	leveled := Candidate{App: "pg", Level: "error", Template: "t0", Raw: true}
+	for range 2 { // the second time after a restart
+		got := fx.assign(leveled, Candidate{App: "pg", Template: "new", Raw: true})
+		if want := []string{leveled.id(), Overflow("pg")}; !slices.Equal(got, want) {
+			t.Errorf("ids = %v, want %v", got, want)
+		}
+		fx.wantConsistent()
+		fx.load()
+	}
+	fx.now = fx.now.Add(2 * pruneGrace)
+	fx.prune(MaxPerApp + 1)
+	fx.wantConsistent()
+}
+
+// The first line decides for good: a pattern first seen silently is known, whoever logs it next.
+func TestRegistry_silent(t *testing.T) {
+	fx := newRegistryFixture(t)
+	quiet, loud := cand("flow", 0), cand("flow", 1)
+	for _, silent := range []bool{true, false} {
+		if _, err := fx.reg.Assign(t.Context(), []Candidate{quiet}, silent); err != nil {
+			t.Fatal(err)
+		}
+	}
+	for _, silent := range []bool{false, true} {
+		if _, err := fx.reg.Assign(t.Context(), []Candidate{loud, quiet}, silent); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if rows := fx.rows(); !rows[quiet.id()].Silent || rows[loud.id()].Silent {
+		t.Errorf("rows = %+v, want only %s silent", rows, quiet.id())
 	}
 }
 
@@ -197,7 +239,7 @@ func TestRegistry_storeFails(t *testing.T) {
 	fx.assign(known)
 	fx.st.addErr = errors.New("disk full")
 	for range 2 {
-		if ids, err := fx.reg.Assign(t.Context(), []Candidate{known, fresh}); !errors.Is(err, fx.st.addErr) || ids != nil {
+		if ids, err := fx.reg.Assign(t.Context(), []Candidate{known, fresh}, false); !errors.Is(err, fx.st.addErr) || ids != nil {
 			t.Errorf("Assign = %v, %v, want the store's error", ids, err)
 		}
 		fx.wantConsistent()
@@ -319,7 +361,7 @@ func TestRegistry_concurrent(t *testing.T) {
 		wg.Go(func() {
 			for i := range rounds {
 				cs := []Candidate{cand("flow", i%5), cand("netra", w)}
-				ids, err := reg.Assign(t.Context(), cs)
+				ids, err := reg.Assign(t.Context(), cs, false)
 				if err != nil || !slices.Equal(ids, []string{cs[0].id(), cs[1].id()}) {
 					t.Errorf("Assign = %v, %v", ids, err)
 				}

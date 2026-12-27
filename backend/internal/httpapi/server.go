@@ -43,6 +43,10 @@ type Deps struct {
 	// Patterns gives each ingested line its pattern. Without it the agents' logs route answers 503, like without a log
 	// store.
 	Patterns *pattern.Registry
+	// SilentPatterns reports whether the new patterns of a host enrolled at a time are never announced; nil is always.
+	SilentPatterns func(enrolled time.Time) bool
+	// HelloFailed is called when the database's fault lost a hello; nil is nobody.
+	HelloFailed func()
 	// PatternCounts and PatternHits count the log store's lines per pattern. Without them the routes about patterns and
 	// messages answer 503.
 	PatternCounts func(ctx context.Context, f logdb.Filter) ([]logdb.PatternCount, error)

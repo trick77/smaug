@@ -36,11 +36,18 @@ type Registry struct {
 
 	mu    sync.Mutex // held across the Store's writes, so memory and rows change as one
 	known map[string]entry
-	count map[string]int // patterns per app, the overflow one left out
+	count map[share]int // patterns, the overflow ones left out
+}
+
+// share is what MaxPerApp holds for: an app's patterns with a level and those without one. Only the first are announced,
+// so the others, however many, must not send them to the overflow pattern, which never is.
+type share struct {
+	app     string
+	leveled bool
 }
 
 type entry struct {
-	app      string
+	share
 	assigned time.Time // when a line last got this ID
 }
 
@@ -50,10 +57,10 @@ func NewRegistry(ctx context.Context, st Store, now func() time.Time) (*Registry
 	if err != nil {
 		return nil, err
 	}
-	r := &Registry{st: st, now: now, known: make(map[string]entry, len(rows)), count: map[string]int{}}
+	r := &Registry{st: st, now: now, known: make(map[string]entry, len(rows)), count: map[share]int{}}
 	at := now()
 	for _, p := range rows {
-		r.add(p.ID, entry{app: p.App, assigned: at})
+		r.add(p.ID, entry{share{p.App, p.Level != ""}, at})
 	}
 	return r, nil
 }
@@ -62,13 +69,14 @@ func NewRegistry(ctx context.Context, st Store, now func() time.Time) (*Registry
 func (r *Registry) add(id string, e entry) {
 	r.known[id] = e
 	if id != Overflow(e.app) {
-		r.count[e.app]++
+		r.count[e.share]++
 	}
 }
 
 // Assign returns the ID of each candidate, in order. New patterns are stored first; on an error none of them is known
-// and no ID may be used. Past MaxPerApp an app's new patterns share its overflow ID.
-func (r *Registry) Assign(ctx context.Context, cands []Candidate) ([]string, error) {
+// and no ID may be used. Past MaxPerApp an app's new patterns get its overflow ID. New ones are never announced when
+// silent is set; the overflow one never is, it says nothing about what is new.
+func (r *Registry) Assign(ctx context.Context, cands []Candidate, silent bool) ([]string, error) {
 	ids := make([]string, len(cands))
 	for i, c := range cands {
 		ids[i] = ID(c.App, c.Level, c.Template, c.Raw)
@@ -78,8 +86,8 @@ func (r *Registry) Assign(ctx context.Context, cands []Candidate) ([]string, err
 	defer r.mu.Unlock()
 	now := r.now()
 	var rows []store.Pattern
-	added := map[string]bool{}   // the ids in rows
-	addedPer := map[string]int{} // of them per app, the overflow one left out
+	added := map[string]bool{}  // the ids in rows
+	addedPer := map[share]int{} // the overflow ones left out
 	// seen reports whether id needs no new row.
 	seen := func(id string) bool {
 		if e, ok := r.known[id]; ok {
@@ -93,15 +101,17 @@ func (r *Registry) Assign(ctx context.Context, cands []Candidate) ([]string, err
 		if seen(ids[i]) {
 			continue
 		}
-		row := store.Pattern{ID: ids[i], App: c.App, Level: c.Level, Template: c.Template, Raw: c.Raw, FirstSeen: now}
-		if r.count[c.App]+addedPer[c.App] >= MaxPerApp {
+		row := store.Pattern{ID: ids[i], App: c.App, Level: c.Level, Template: c.Template, Raw: c.Raw, FirstSeen: now,
+			Silent: silent}
+		of := share{c.App, c.Level != ""}
+		if r.count[of]+addedPer[of] >= MaxPerApp {
 			ids[i] = Overflow(c.App)
 			if seen(ids[i]) {
 				continue
 			}
-			row = store.Pattern{ID: ids[i], App: c.App, Template: OverflowTemplate, FirstSeen: now}
+			row = store.Pattern{ID: ids[i], App: c.App, Template: OverflowTemplate, FirstSeen: now, Silent: true}
 		} else {
-			addedPer[c.App]++
+			addedPer[of]++
 		}
 		added[row.ID] = true
 		rows = append(rows, row)
@@ -113,7 +123,7 @@ func (r *Registry) Assign(ctx context.Context, cands []Candidate) ([]string, err
 		return nil, err
 	}
 	for _, p := range rows {
-		r.add(p.ID, entry{app: p.App, assigned: now})
+		r.add(p.ID, entry{share{p.App, p.Level != ""}, now})
 	}
 	return ids, nil
 }
@@ -149,10 +159,10 @@ func (r *Registry) Prune(ctx context.Context, alive func(context.Context) ([]str
 		return 0, err
 	}
 	for _, id := range deleted {
-		app := r.known[id].app
+		of := r.known[id].share
 		delete(r.known, id)
-		if r.count[app]--; r.count[app] == 0 {
-			delete(r.count, app)
+		if r.count[of]--; r.count[of] == 0 {
+			delete(r.count, of)
 		}
 	}
 	return len(deleted), nil

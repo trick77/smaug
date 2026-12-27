@@ -3,11 +3,13 @@ package main
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -18,6 +20,7 @@ import (
 	"github.com/trick77/ship/kit/run"
 	"github.com/trick77/ship/kit/version"
 
+	"github.com/trick77/smaug/internal/alert"
 	"github.com/trick77/smaug/internal/config"
 	"github.com/trick77/smaug/internal/enroll"
 	"github.com/trick77/smaug/internal/httpapi"
@@ -42,6 +45,13 @@ func main() {
 	if len(os.Args) > 1 && os.Args[1] == "host" {
 		if err := hostCmd(os.Args[2:]); err != nil {
 			fmt.Fprintf(os.Stderr, "smaug host: %v\n", err)
+			os.Exit(1)
+		}
+		return
+	}
+	if len(os.Args) > 1 && os.Args[1] == "notify-test" {
+		if err := notifyTest(); err != nil {
+			fmt.Fprintf(os.Stderr, "smaug notify-test: %v\n", err)
 			os.Exit(1)
 		}
 		return
@@ -81,6 +91,30 @@ func hostCmd(args []string) error {
 	}
 	defer func() { _ = st.Close() }()
 	return enroll.Run(ctx, st, args, os.Stdout, time.Now())
+}
+
+// notifyTest sends a test message to every channel that is on.
+func notifyTest() error {
+	cfg, err := config.Load(os.Getenv)
+	if err != nil {
+		return err
+	}
+	if cfg.Channels == nil {
+		return errors.New(noChannel(cfg))
+	}
+	if err := cfg.Channels.Send("Smaug", "Test message, sent by smaug notify-test."); err != nil {
+		return err
+	}
+	fmt.Println("sent to", strings.Join(cfg.Channels.Labels(), ", "))
+	return nil
+}
+
+// noChannel says why there are no notifications.
+func noChannel(cfg config.Config) string {
+	if len(cfg.ChannelsOff) > 0 {
+		return "every channel in BACKEND_NOTIFY_URLS is switched off"
+	}
+	return "BACKEND_NOTIFY_URLS is empty"
 }
 
 // oidcDiscoveryTimeout bounds one discovery attempt: an issuer that drops packets would otherwise hang it forever.
@@ -243,6 +277,19 @@ func serve(log *slog.Logger) error {
 	}()
 	background.Go(func() { pruneCursors(ctx, st, log) })
 	background.Go(func() { prunePatterns(ctx, patterns, logs, log) })
+	var silentPatterns func(time.Time) bool
+	var helloFailed func()
+	if cfg.Channels != nil {
+		notifier, err := alert.New(ctx, st, logs.PatternCounts, cfg.Channels, cfg.PublicURL, log)
+		if err != nil {
+			return err
+		}
+		silentPatterns, helloFailed = notifier.SilentPatterns, notifier.HelloFailed
+		log.Info("notifications", "channels", cfg.Channels.Labels(), "off", cfg.ChannelsOff)
+		background.Go(func() { notifier.Run(ctx) })
+	} else {
+		log.Info("no notifications: " + noChannel(cfg))
+	}
 	// A public URL means Traefik in front, one proxy.
 	hops := 0
 	if cfg.PublicURL != "" {
@@ -250,8 +297,8 @@ func serve(log *slog.Logger) error {
 	}
 	srv := httpx.NewServer(cfg.Addr, httpapi.New(httpapi.Deps{Log: log, Dist: web.Dist(), Store: st,
 		PingLogDB: logs.Ping, InsertLogs: logs.Insert, QueryLogs: logs.Query, LogStreamValues: logs.StreamValues,
-		LogFieldValues: logs.FieldValues, Patterns: patterns, PatternCounts: logs.PatternCounts,
-		PatternHits: logs.PatternHits, LogHistogram: logs.Histogram, LogAppStats: logs.AppStats,
+		LogFieldValues: logs.FieldValues, Patterns: patterns, SilentPatterns: silentPatterns, HelloFailed: helloFailed,
+		PatternCounts: logs.PatternCounts, PatternHits: logs.PatternHits, LogHistogram: logs.Histogram, LogAppStats: logs.AppStats,
 		LogHasLines: logs.HasLines, AdminToken: cfg.AdminToken, AuthDisabled: cfg.AuthDisabled, TrustedHops: hops,
 		OIDC: browserSignIn(ctx, cfg, log, &background), Stopping: ctx.Done()}))
 	return httpx.ServeReady(ctx, srv, shutdownTimeout, func(net.Addr) {

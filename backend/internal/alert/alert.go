@@ -1,0 +1,327 @@
+// Package alert sends a message when a new pattern of warnings or errors appears, when a host falls silent and when it
+// is back, and once a day a reminder of the announced patterns that go on.
+//
+// What was said is in the database, marked only after a channel took the message: a failed one is tried again, less and
+// less often, and a restart neither repeats nor forgets any.
+package alert
+
+import (
+	"cmp"
+	"context"
+	"errors"
+	"log/slog"
+	"slices"
+	"strings"
+	"sync/atomic"
+	"time"
+
+	"github.com/trick77/ship/kit/logging"
+	"github.com/trick77/toolkit/notify"
+
+	"github.com/trick77/smaug/internal/logdb"
+	"github.com/trick77/smaug/internal/store"
+)
+
+const (
+	interval = time.Minute
+	// learning is how long the patterns of a hub that has just begun to notify, or of a host just enrolled, are taken for
+	// known: at first every one is new.
+	learning = 24 * time.Hour
+	// hostSilence is how long after its last hello a host counts as silent. A hub that was down itself waits as long.
+	hostSilence = 10 * time.Minute
+	remindEvery = 24 * time.Hour
+	// countRange is how far back a message's line counts reach, clockAhead how far apps' clocks may be ahead.
+	countRange   = 24 * time.Hour
+	clockAhead   = 24 * time.Hour
+	countTimeout = 30 * time.Second
+	// maxRetry is the longest wait after a failed send, it begins with interval and doubles.
+	maxRetry = time.Hour
+)
+
+// What is wrong with a step of a pass, in Notifier.trouble.
+const (
+	stateFailed  = "failed"
+	statePartial = "failed on some channels"
+)
+
+// Sender delivers a message to every channel; *notify.Channels is one.
+type Sender interface {
+	DeliverMessage(ctx context.Context, m notify.Message) ([]notify.Delivery, <-chan struct{})
+}
+
+// CountFunc counts the lines per pattern, as logdb's PatternCounts.
+type CountFunc func(ctx context.Context, f logdb.Filter) ([]logdb.PatternCount, error)
+
+// Notifier looks once a minute for what is to be said.
+type Notifier struct {
+	st            *store.Store
+	count         CountFunc
+	sender        Sender
+	publicURL     string
+	log           *slog.Logger
+	started       time.Time
+	learningUntil time.Time
+	helloFailed   atomic.Int64 // when a hello last could not be stored, in unix nanoseconds; 0 = never
+
+	// The rest belongs to Run.
+
+	reminded time.Time
+	// unsaved are the marks of sent messages the database did not take. Nothing more is said before it does: a full disk
+	// would repeat the same message every minute.
+	unsaved []func(context.Context) error
+	// trouble is what does not work at the moment, and how: it is logged when that changes, not in every pass.
+	trouble map[string]string
+	// retries holds the steps whose last send failed.
+	retries map[string]retry
+}
+
+// retry is when a step may send again, and how long it had to wait for that.
+type retry struct {
+	at    time.Time
+	delay time.Duration
+}
+
+// New returns the notifier of a hub that starts now. The first one ever begins the learning time. Without a publicURL
+// the messages have no links.
+func New(ctx context.Context, st *store.Store, count CountFunc, sender Sender, publicURL string, log *slog.Logger) (*Notifier, error) {
+	now := time.Now()
+	state, err := st.StartAlerts(ctx, now.Add(learning))
+	if err != nil {
+		return nil, err
+	}
+	return &Notifier{st: st, count: count, sender: sender, publicURL: publicURL, log: log.With("area", "alert"),
+		started: now, learningUntil: state.LearningUntil, reminded: state.RemindedAt, trouble: map[string]string{},
+		retries: map[string]retry{}}, nil
+}
+
+// HelloFailed notes that the hub could not store a hello: how long the hosts have been silent is not known then. Safe for
+// concurrent use.
+func (n *Notifier) HelloFailed() { n.helloFailed.Store(time.Now().UnixNano()) }
+
+// SilentPatterns reports whether the patterns a host enrolled at a time brings now are taken for known. Safe for
+// concurrent use.
+func (n *Notifier) SilentPatterns(enrolled time.Time) bool {
+	now := time.Now()
+	return now.Before(n.learningUntil) || now.Before(enrolled.Add(learning))
+}
+
+// Run looks every minute until ctx ends.
+func (n *Notifier) Run(ctx context.Context) {
+	ticker := time.NewTicker(interval)
+	defer ticker.Stop()
+	for {
+		select {
+		case <-ctx.Done():
+			return
+		case <-ticker.C:
+			n.pass(ctx)
+		}
+	}
+}
+
+func (n *Notifier) pass(ctx context.Context) {
+	if !n.save(ctx) {
+		return
+	}
+	for _, step := range []func(context.Context){n.hosts, n.newPatterns, n.remind} {
+		if ctx.Err() != nil {
+			return
+		}
+		step(ctx)
+	}
+}
+
+func (n *Notifier) hosts(ctx context.Context) {
+	hosts, err := n.st.Hosts(ctx)
+	if n.failed(ctx, "read hosts", err) {
+		return
+	}
+	now := time.Now()
+	// Only a hub that could take every hello of that time knows who was silent.
+	listened := now.Sub(n.started) >= hostSilence && now.Sub(time.Unix(0, n.helloFailed.Load())) >= hostSilence
+	var silent, back []store.Host
+	for _, h := range hosts {
+		if h.LastSeen == nil {
+			continue
+		}
+		quiet := now.Sub(*h.LastSeen) >= hostSilence
+		switch {
+		case quiet && h.SilentNotifiedAt == nil && listened:
+			silent = append(silent, h)
+		case !quiet && h.SilentNotifiedAt != nil:
+			back = append(back, h)
+		}
+	}
+	mark := func(hosts []store.Host, at *time.Time) func(context.Context) error {
+		return func(ctx context.Context) error {
+			for _, h := range hosts {
+				if err := n.st.SetSilentNotified(ctx, h.ID, at); err != nil {
+					return err
+				}
+			}
+			return nil
+		}
+	}
+	n.say(ctx, "send silent hosts", len(silent), func() notify.Message { return silentMessage(silent) }, mark(silent, &now))
+	n.say(ctx, "send returned hosts", len(back), func() notify.Message { return backMessage(back) }, mark(back, nil))
+}
+
+func (n *Notifier) newPatterns(ctx context.Context) {
+	const what = "send new patterns"
+	ps, err := n.st.PendingPatterns(ctx)
+	if n.failed(ctx, "read new patterns", err) {
+		return
+	}
+	found := make([]finding, len(ps))
+	ids := make([]string, len(ps))
+	for i, p := range ps {
+		found[i], ids[i] = finding{Pattern: p}, p.ID
+	}
+	if len(ps) > 0 {
+		if !n.due(what) {
+			return
+		}
+		// Without the log store the news goes out without its counts.
+		counts, err := n.counts(ctx)
+		n.failed(ctx, "count new patterns", err)
+		for i := range found {
+			found[i].lines = counts[found[i].ID].Count
+		}
+	}
+	n.say(ctx, what, len(found), func() notify.Message { return newMessage(found, n.publicURL) },
+		func(ctx context.Context) error { return n.st.SetPatternsNotified(ctx, ids, time.Now()) })
+}
+
+// remind is due once a day, whether there is something to say or not.
+func (n *Notifier) remind(ctx context.Context) {
+	const what = "send reminder"
+	now := time.Now()
+	if now.Sub(n.reminded) < remindEvery || !n.due(what) {
+		return
+	}
+	ps, err := n.st.NotifiedPatterns(ctx)
+	if n.failed(ctx, "read announced patterns", err) {
+		return
+	}
+	var found []finding
+	if len(ps) > 0 {
+		counts, err := n.counts(ctx)
+		if n.failed(ctx, "count announced patterns", err) {
+			return
+		}
+		for _, p := range ps {
+			if c := counts[p.ID]; c.Last.After(*p.NotifiedAt) {
+				found = append(found, finding{p, c.Count})
+			}
+		}
+		slices.SortStableFunc(found, func(a, b finding) int { return cmp.Compare(b.lines, a.lines) })
+	}
+	mark := func(ctx context.Context) error {
+		n.reminded = now
+		return n.st.SetReminded(ctx, now)
+	}
+	if !n.say(ctx, what, len(found), func() notify.Message { return reminderMessage(found, n.publicURL) }, mark) {
+		n.unsaved = append(n.unsaved, mark)
+		n.save(ctx)
+	}
+}
+
+// counts is the lines per pattern in countRange, by id.
+func (n *Notifier) counts(ctx context.Context) (map[string]logdb.PatternCount, error) {
+	ctx, cancel := context.WithTimeout(ctx, countTimeout)
+	defer cancel()
+	now := time.Now()
+	list, err := n.count(ctx, logdb.Filter{Start: now.Add(-countRange), End: now.Add(clockAhead)})
+	counts := make(map[string]logdb.PatternCount, len(list))
+	for _, c := range list {
+		counts[c.ID] = c
+	}
+	return counts, err
+}
+
+// say sends the message about count things and then saves its mark. It reports false when there was nothing to say; what
+// names the sending, in the log too. The end of ctx cuts the sending off: what a channel has taken by then is sent.
+func (n *Notifier) say(ctx context.Context, what string, count int, message func() notify.Message, mark func(context.Context) error) bool {
+	if count == 0 {
+		if n.trouble[what] == stateFailed { // what was not sent is moot by now: the next failure is a new one
+			delete(n.trouble, what)
+		}
+		delete(n.retries, what)
+		return false
+	}
+	if ctx.Err() != nil || !n.due(what) {
+		return true
+	}
+	tried := time.Now()
+	deliveries, _ := n.sender.DeliverMessage(ctx, message())
+	err := sendError(deliveries)
+	n.failed(ctx, what, err)
+	if err != nil && !partial(err) {
+		delay := min(max(2*n.retries[what].delay, interval), maxRetry)
+		n.retries[what] = retry{tried.Add(delay), delay}
+		return true
+	}
+	clear(n.retries) // the channels work, for the other steps too
+	n.unsaved = append(n.unsaved, mark)
+	n.save(ctx)
+	return true
+}
+
+// due reports whether a step may send, after a failure it has to wait.
+func (n *Notifier) due(what string) bool { return !time.Now().Before(n.retries[what].at) }
+
+// sendError is what notify's SendMessage makes of the deliveries, nil when every channel took the message.
+func sendError(deliveries []notify.Delivery) error {
+	var failed, texts []string
+	for _, d := range deliveries {
+		if d.Err != nil {
+			failed = append(failed, d.Channel)
+			texts = append(texts, d.Channel+": "+d.Err.Error())
+		}
+	}
+	if len(failed) == 0 {
+		return nil
+	}
+	return &notify.SendError{Failed: failed, Partial: len(failed) < len(deliveries), Err: errors.New(strings.Join(texts, "; "))}
+}
+
+// partial reports whether some channel took the message. It counts as sent: the next try would repeat it there.
+func partial(err error) bool {
+	var se *notify.SendError
+	return errors.As(err, &se) && se.Partial
+}
+
+// save writes the marks of what was said, false when the database still does not take them. A hub about to stop saves
+// them too.
+func (n *Notifier) save(ctx context.Context) bool {
+	for len(n.unsaved) > 0 {
+		if n.failed(ctx, "save what was sent", n.unsaved[0](context.WithoutCancel(ctx))) {
+			return false
+		}
+		n.unsaved = n.unsaved[1:]
+	}
+	return true
+}
+
+// failed reports whether err is one. It logs the first failure of what, a failure of another kind and the first success
+// again.
+func (n *Notifier) failed(ctx context.Context, what string, err error) bool {
+	state := ""
+	switch {
+	case partial(err):
+		state = statePartial
+	case err != nil:
+		state = stateFailed
+	}
+	before := n.trouble[what]
+	switch {
+	case state == before || ctx.Err() != nil:
+	case state == "":
+		delete(n.trouble, what)
+		n.log.Info("notifications work again", "step", what)
+	default:
+		n.trouble[what] = state
+		n.log.Warn("notifications do not work", "step", what, "state", state, logging.Err(err))
+	}
+	return err != nil
+}

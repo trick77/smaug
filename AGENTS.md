@@ -13,6 +13,7 @@ Collects the app logs of self-hosted services (netra, ipverse-core, trakk, flow,
 
 - Agents follow every container live and ship lines in batches, the hub stores them in VictoriaLogs. The Logs page searches a time range by app, host, container, level, stream, exact fields and whole words; no live tail, refresh by hand.
 - Each line gets a pattern at ingest; the "Patterns" page lists them (new, count, mute).
+- Notifications (`internal/alert`, `BACKEND_NOTIFY_URLS`, `smaug notify-test`): new warn/error patterns, a daily reminder of those that go on, hosts silent for 10 minutes and back.
 - Read API for scripts and agents: `docs/api.md`, opened by API tokens (`api_…`, made on the "API tokens" page).
 - Common log format: ECS Logging as `kit/logging`'s `ECS` writes it (kit's `ecs.go` holds the field names), app fields under `labels`; other containers' lines stay raw, of them the hub reads only the level.
 - ipverse-core runs as `docker compose run --rm`: such a container's logs are gone when it ends, so the agent must follow containers live, never collect afterwards; hence also one read on `die`. Under ~20 ms of life it is lost: Docker answers 409 while removing it.
@@ -60,9 +61,15 @@ Collects the app logs of self-hosted services (netra, ipverse-core, trakk, flow,
 - ANSI codes are dropped before masking: a colour code's `m` glued to the timestamp made a new pattern every hour.
 - A one-off container's `-run-<hex>` suffix is cut from the pattern's app (new on every `compose run`, no mute would last), not from the line's `container`. So `/patterns?app=` compares the pattern's row, never the lines.
 - Mute only hides, lines stay stored and searchable (owner).
-- 2000 patterns per app, the rest share one catch-all (memory, list length). 300 muted: all their ids go into one query, the store refuses above 16 KiB (~860 ids measured).
+- 2000 patterns with a level per app and as many without, the rest share one catch-all (memory, list length). Apart, because the catch-all is never announced: raw lines without a level must not push an app's errors into it. 300 muted: all their ids go into one query, the store refuses above 16 KiB (~860 ids measured).
 - Pattern row before its line. Prune spares what was assigned in the last hour: such a line may not be visible in the store yet.
 - `new` = hub's clock at first arrival, not the line's timestamp.
 - Patterns without a level show at every level filter, unlike lines in the search: errors of foreign containers whose level the hub cannot read must not go under (owner).
+- No alert flood: a pattern first seen in the first 24 h of notifications or of its host is `silent`, for good. At first everything is new. Same for the overflow pattern (says nothing about what is new) and one muted before it was announced.
+- Notifications go out as in the owner's other apps: `toolkit/notify`, `BACKEND_NOTIFY_URLS` read the same way, so one URL line serves them all. No rules or hints per channel type (owner's choice).
+- Announced = marked in SQLite after the send, never before: a failed send is retried (1 min doubling to 1 h: each try scans a day's lines in the log store), a restart repeats nothing. A mark the database refuses is kept in memory and holds all further messages back: a full disk also stops the hellos, every host would be "silent" every minute.
+- No host is called silent within 10 minutes of a hello the database refused: `last_seen` is stale then, healthy hosts look silent.
+- A message has at most 1000 characters: toolkit passes too long ones on, the service refuses them, and the same one would fail for ever. Pushover's 1024 is the lowest limit, so no rule per channel.
+- A message never holds a log line, only the template through `notify.Plain`: whoever makes an app log something picks the words, a mention or link among them.
 - `BACKEND_AUTH_DISABLED` is refused with a public URL: one leftover env line would otherwise put every log on the internet.
 - Sign-in: `BACKEND_ADMIN_TOKEN` is the fallback login, the `/api/v1` Bearer and the session-cookie key (rotation signs everyone out; API tokens outlive it, revoke them apart). OIDC issuer kept byte for byte (go-oidc compares exactly, Authentik's ends in `/`). An IdP down at start must not stop Smaug: token-only until discovery succeeds in the background.

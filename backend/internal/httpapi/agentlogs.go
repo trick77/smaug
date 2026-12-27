@@ -209,7 +209,8 @@ func (a *api) postLogs(w http.ResponseWriter, r *http.Request) {
 	// pattern id is unknown.
 	// Insert, then move the cursors: a crash in between stores one batch twice, the other order would lose it.
 	if len(res.Records) > 0 {
-		ids, err := a.d.Patterns.Assign(r.Context(), res.Patterns)
+		silent := a.d.SilentPatterns == nil || a.d.SilentPatterns(h.CreatedAt)
+		ids, err := a.d.Patterns.Assign(r.Context(), res.Patterns, silent)
 		if err != nil {
 			failed(w, r, err) // the agent keeps the batch and sends it again
 			return

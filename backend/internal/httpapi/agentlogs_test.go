@@ -652,11 +652,11 @@ func TestLogs_bodyDeadline(t *testing.T) {
 // readOnlyFixture is a fixture whose database refuses every cursor until writable is called.
 func readOnlyFixture(t *testing.T, change ...func(*Deps)) (fx *fixture, writable func()) {
 	t.Helper()
-	return refusingFixture(t, "log_cursor", change...)
+	return refusingFixture(t, "INSERT ON log_cursor", change...)
 }
 
-// refusingFixture is a fixture whose database takes no new row in table until writable is called.
-func refusingFixture(t *testing.T, table string, change ...func(*Deps)) (fx *fixture, writable func()) {
+// refusingFixture is a fixture whose database refuses a kind of write, as in "INSERT ON host", until writable is called.
+func refusingFixture(t *testing.T, write string, change ...func(*Deps)) (fx *fixture, writable func()) {
 	t.Helper()
 	path := filepath.Join(t.TempDir(), "app.db")
 	st, err := store.Open(t.Context(), path)
@@ -678,7 +678,7 @@ func refusingFixture(t *testing.T, table string, change ...func(*Deps)) (fx *fix
 			t.Fatal(err)
 		}
 	}
-	exec(`CREATE TRIGGER full BEFORE INSERT ON ` + table + ` BEGIN SELECT RAISE(ABORT, 'disk full'); END`)
+	exec(`CREATE TRIGGER full BEFORE ` + write + ` BEGIN SELECT RAISE(ABORT, 'disk full'); END`)
 	return fx, func() { t.Helper(); exec(`DROP TRIGGER full`) }
 }
 
@@ -792,9 +792,30 @@ func TestLogs_patterns(t *testing.T) {
 		post(hostToken, encode(t, batch())))
 }
 
+// Whether a new pattern is silent depends on when its line's host was enrolled; without notifications it always is.
+func TestLogs_silentPatterns(t *testing.T) {
+	var recs []logdb.Record
+	for _, on := range []bool{false, true} {
+		var enrolled time.Time
+		fx := newFixture(t, keep(&recs), func(d *Deps) {
+			if on {
+				d.SilentPatterns = func(at time.Time) bool { enrolled = at; return false }
+			}
+		})
+		wantResult(t, fx.post(hostToken, encode(t, batch(line(0, "stdout", "a")))), agentwire.BatchResult{Stored: 1})
+		ps, err := fx.store.AllPatterns(t.Context())
+		if err != nil || len(ps) != 1 || ps[0].Silent == on {
+			t.Errorf("notifications %v: patterns = %+v, %v", on, ps, err)
+		}
+		if on && !enrolled.Equal(fx.now) {
+			t.Errorf("asked for a host enrolled %v, want %v", enrolled, fx.now)
+		}
+	}
+}
+
 func TestLogs_patternsNotSaved(t *testing.T) {
 	var recs []logdb.Record
-	fx, writable := refusingFixture(t, "pattern", keep(&recs))
+	fx, writable := refusingFixture(t, "INSERT ON pattern", keep(&recs))
 	for range 2 {
 		if rec := fx.post(hostToken, encode(t, batch())); rec.Code != http.StatusInternalServerError {
 			t.Errorf("patterns not saved = %d, want 500", rec.Code)

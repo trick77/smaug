@@ -17,6 +17,8 @@ type Host struct {
 	ReportedName string
 	Containers   []Container
 	CollectError string
+	// SilentNotifiedAt is when the host's silence was announced, nil when it was not or the host is back.
+	SilentNotifiedAt *time.Time
 }
 
 // APIToken is a read-only API token; the token itself is never stored, only its hash.
@@ -66,4 +68,18 @@ type Pattern struct {
 	FirstSeen time.Time
 	// MutedAt is nil when the pattern is not muted.
 	MutedAt *time.Time
+	// Silent is set for a pattern that is never announced as new.
+	Silent bool
+	// NotifiedAt is when the pattern was announced, nil when it was not.
+	NotifiedAt *time.Time
+}
+
+// AlertState is what the notifications know besides the patterns and hosts, the only row.
+//
+// Table: alert_state
+type AlertState struct {
+	// LearningUntil ends the time in which every new pattern is silent.
+	LearningUntil time.Time
+	// RemindedAt is when the last daily reminder was due, sent or not; at first LearningUntil.
+	RemindedAt time.Time
 }

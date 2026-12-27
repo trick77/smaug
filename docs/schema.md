@@ -2,7 +2,23 @@
 
 # Database schema
 
-4 tables; the diagram is at the end. Go types are the `model.go` structs whose rows they hold.
+5 tables; the diagram is at the end. Go types are the `model.go` structs whose rows they hold.
+
+## alert_state
+
+Go types:
+
+- `store.AlertState` (internal/store): AlertState is what the notifications know besides the patterns and hosts, the only row.
+
+| Column | Type | Null | Default | PK |
+| --- | --- | --- | --- | --- |
+| `id` | INTEGER | no |  | 1 |
+| `learning_until` | INTEGER | no |  |  |
+| `reminded_at` | INTEGER | no |  |  |
+
+Checks:
+
+- `CHECK (id = 1)`
 
 ## api_token
 
@@ -41,6 +57,7 @@ Go types:
 | `reported_name` | TEXT | no | `''` |  |
 | `containers` | TEXT | no | `'[]'` |  |
 | `collect_error` | TEXT | no | `''` |  |
+| `silent_notified_at` | INTEGER | yes |  |  |
 
 Indexes:
 
@@ -89,15 +106,23 @@ Go types:
 | `raw` | INTEGER | no |  |  |
 | `first_seen` | INTEGER | no |  |  |
 | `muted_at` | INTEGER | yes |  |  |
+| `silent` | INTEGER | no | `1` |  |
+| `notified_at` | INTEGER | yes |  |  |
 
 Checks:
 
 - `CHECK (raw IN (0, 1))`
+- `CHECK (silent IN (0, 1))`
 
 ## Diagram
 
 ```mermaid
 erDiagram
+    alert_state {
+        INTEGER id PK
+        INTEGER learning_until
+        INTEGER reminded_at
+    }
     api_token {
         INTEGER id PK
         TEXT name
@@ -117,6 +142,7 @@ erDiagram
         TEXT reported_name
         TEXT containers
         TEXT collect_error
+        INTEGER silent_notified_at
     }
     log_cursor {
         INTEGER host_id PK, FK
@@ -134,6 +160,8 @@ erDiagram
         INTEGER raw
         INTEGER first_seen
         INTEGER muted_at
+        INTEGER silent
+        INTEGER notified_at
     }
     log_cursor }o--|| host : "host_id"
 ```
