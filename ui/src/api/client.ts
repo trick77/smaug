@@ -35,7 +35,7 @@ export type LogLine = {
   // RFC 3339 with up to nanoseconds.
   time: string;
   msg: string;
-  // "" for a line without a known level, every raw one among them.
+  // "" for a line without a known level, as many raw ones are.
   level: Level | "";
   fields: Record<string, string>;
 };

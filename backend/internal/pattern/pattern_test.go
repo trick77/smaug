@@ -131,10 +131,10 @@ func TestMask_control(t *testing.T) {
 
 func TestPrintable_clean(t *testing.T) {
 	const s = "2026-12-24 [32m é\tup\n"
-	if got := printable(s); got != s {
-		t.Errorf("printable(%q) = %q", s, got)
+	if got := Printable(s); got != s {
+		t.Errorf("Printable(%q) = %q", s, got)
 	}
-	if n := testing.AllocsPerRun(100, func() { printable(s) }); n != 0 {
+	if n := testing.AllocsPerRun(100, func() { Printable(s) }); n != 0 {
 		t.Errorf("%v allocations for a message without escapes", n)
 	}
 }

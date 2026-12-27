@@ -195,8 +195,8 @@ func (pq patternQuery) wants(p patternRow) bool {
 	if pq.show == showNew && (!p.New || p.Muted) {
 		return false
 	}
-	// One without a level shows at every level, unlike in the log search: a foreign container's errors carry none and
-	// must not go under.
+	// One without a level shows at every level, unlike in the log search: a foreign container's errors may name
+	// none the hub can read and must not go under.
 	return p.Level == "" || logdb.LevelOf(p.Level) >= pq.minLevel
 }
 

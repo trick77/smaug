@@ -175,9 +175,17 @@ func (p *parser) parse(l agentwire.Line) logdb.Record {
 		rec.Fields["format"] = formatECS
 		return rec
 	}
-	return logdb.Record{
+	rec := logdb.Record{
 		Time: l.TS, Msg: cut(l.Text, agentwire.MaxLineBytes), Fields: map[string]string{"format": formatRaw},
 	}
+	// Behind another line of the same time it is most likely the rest of one the runtime cut: it begins anywhere, in a
+	// URL too. Whether the line before was a full piece cannot be seen here, the agent's masking changes its length.
+	if l.N == 0 {
+		if level := rawLevel(l.Text); level != "" {
+			rec.Fields["log.level"] = level
+		}
+	}
+	return rec
 }
 
 // parseECS reads an ECS Logging line: a JSON object with a message and an RFC 3339 @timestamp. Not ok also when the

@@ -33,7 +33,8 @@ Newest line first. Filters combine.
 | `muted` | `hide` leaves out the lines of muted patterns |
 | `before` | the next page: the previous answer's `next` |
 
-A line without a level (a plain text log: Postgres, Traefik) shows only with `level=all`.
+The hub reads the level of a plain text line where the line names one at its beginning (`level=warn`, `[Info]`, `ERROR:`).
+A line without a level (an access log, a stack trace) shows only with `level=all`.
 
 The answer:
 
