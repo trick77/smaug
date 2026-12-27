@@ -18,7 +18,8 @@ const (
 	Placeholder = "<*>"
 	// MaxTemplate is the longest template in bytes.
 	MaxTemplate = 512
-	// MaxPerApp is how many patterns one app may have, the rest goes to its overflow pattern.
+	// MaxPerApp is how many patterns with a level one app may have, and how many without. The rest goes to its overflow
+	// pattern.
 	MaxPerApp = 2000
 	// OverflowTemplate is the text of an app's overflow pattern.
 	OverflowTemplate = "(more than 2,000 patterns, not told apart)"

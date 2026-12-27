@@ -2,9 +2,11 @@
 package config
 
 import (
+	"errors"
 	"strings"
 
 	"github.com/trick77/ship/kit/env"
+	"github.com/trick77/toolkit/notify"
 )
 
 // MaxAdminTokenBytes bounds BACKEND_ADMIN_TOKEN. The login form caps its body at four times this, so a token this
@@ -46,6 +48,10 @@ type Config struct {
 	AuthDisabled bool
 	// OIDC is the optional browser sign-in; zero value = the admin token is the only credential.
 	OIDC OIDCConfig
+	// Channels take the notifications; nil = none, the feature is off.
+	Channels *notify.Channels
+	// ChannelsOff are the channels switched off with a leading "!", by scheme.
+	ChannelsOff []string
 }
 
 // Load reads the configuration through lookup (os.Getenv in production, a map in tests) and reports every fault at
@@ -64,6 +70,10 @@ func Load(lookup func(string) string) (Config, error) {
 			ClientID:     r.String("BACKEND_OIDC_CLIENT_ID", ""),
 			ClientSecret: r.String("BACKEND_OIDC_CLIENT_SECRET", ""),
 		},
+	}
+	var err error
+	if cfg.Channels, cfg.ChannelsOff, err = channels(r.String("BACKEND_NOTIFY_URLS", "")); err != nil {
+		r.Fail("BACKEND_NOTIFY_URLS: %w", err) // names a channel by position and scheme, never its URL
 	}
 	public := r.String("BACKEND_PUBLIC_URL", "") != ""
 	if cfg.AuthDisabled {
@@ -101,6 +111,29 @@ func Load(lookup func(string) string) (Config, error) {
 // RedirectURL is the OIDC redirect URI, derived from PublicURL. It must match the redirect URI registered for this
 // client at the provider exactly.
 func (c Config) RedirectURL() string { return c.PublicURL + "/auth/callback" }
+
+// channels builds the channels of BACKEND_NOTIFY_URLS, nil when none is on, and lists the schemes of those switched off
+// with a leading "!". The URLs are separated by white space, one may hold a comma. A lone "!" ("! smtp://…") is
+// refused: it would leave the channel on that was meant to be off.
+func channels(s string) (on *notify.Channels, off []string, err error) {
+	var urls []string
+	for _, u := range strings.Fields(s) {
+		rest, isOff := strings.CutPrefix(u, "!")
+		switch {
+		case !isOff:
+			urls = append(urls, u)
+		case rest == "":
+			return nil, nil, errors.New(`a lone "!": write it right before the URL, as in !smtp://…`)
+		default:
+			off = append(off, notify.Scheme(rest))
+		}
+	}
+	if len(urls) == 0 {
+		return nil, off, nil
+	}
+	on, err = notify.NewChannels(urls)
+	return on, off, err
+}
 
 // baseURL reads an absolute http(s) URL without a path, query or fragment; a trailing slash is dropped.
 func baseURL(r *env.Reader, name, def string) string {

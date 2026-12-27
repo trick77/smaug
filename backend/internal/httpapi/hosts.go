@@ -30,7 +30,7 @@ func (a *api) agentHost(w http.ResponseWriter, r *http.Request) (store.Host, boo
 	}
 	h, found, err := a.d.Store.HostByToken(r.Context(), enroll.Hash(token))
 	if err != nil {
-		failed(w, r, err)
+		a.agentFailed(w, r, err)
 		return store.Host{}, false
 	}
 	if !found {
@@ -60,10 +60,19 @@ func (a *api) postHello(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if err != nil {
-		failed(w, r, err)
+		a.agentFailed(w, r, err)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// agentFailed is failed for a database that did not take an agent's hello, or its token.
+func (a *api) agentFailed(w http.ResponseWriter, r *http.Request, err error) {
+	// Not when the agent hung up: one with a bad connection would keep every other host's silence unnoticed.
+	if a.d.HelloFailed != nil && r.Context().Err() == nil {
+		a.d.HelloFailed()
+	}
+	failed(w, r, err)
 }
 
 // invalid says what is wrong with a hello, "" when nothing is.

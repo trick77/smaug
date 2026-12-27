@@ -76,6 +76,40 @@ func TestLoad_faults(t *testing.T) {
 	}
 }
 
+func TestLoad_notifyURLs(t *testing.T) {
+	const mail, topic = "smtp://user:s3cret@mail.example.com:587/?from=logs@example.com&to=a@example.com,b@example.com", "ntfy://ntfy.example.com/s3cret"
+	for name, tc := range map[string]struct {
+		urls, on, off, fault string
+	}{
+		"none":         {urls: " \t"},
+		"two":          {urls: mail + "  " + topic, on: "channel 1 (smtp), channel 2 (ntfy)"},
+		"one off":      {urls: "!" + mail + "\n" + topic, on: "channel 1 (ntfy)", off: "smtp"},
+		"all off":      {urls: "!" + mail + " !s3cret", off: "smtp, no scheme"},
+		"a lone !":     {urls: "! " + mail, fault: `a lone "!"`},
+		"not a URL":    {urls: topic + " s3cret", fault: "channel 2 (no scheme): "},
+		"unsupported":  {urls: "carrier://s3cret@pigeon", fault: "channel 1 (carrier): unsupported service"},
+		"bad for smtp": {urls: "smtp://user:s3cret@mail.example.com:587/?to=s3cret", fault: "channel 1 (smtp): invalid URL"},
+	} {
+		t.Run(name, func(t *testing.T) {
+			for _, auth := range []string{"", "true"} {
+				cfg, err := load(map[string]string{"BACKEND_NOTIFY_URLS": tc.urls, "BACKEND_AUTH_DISABLED": auth})
+				if tc.fault != "" {
+					if err == nil || !strings.Contains(err.Error(), "BACKEND_NOTIFY_URLS: "+tc.fault) || strings.Contains(err.Error(), "s3cret") {
+						t.Errorf("err = %v, want one containing %q and no secret", err, tc.fault)
+					}
+					continue
+				}
+				if on := strings.Join(cfg.Channels.Labels(), ", "); err != nil || on != tc.on || (cfg.Channels == nil) != (tc.on == "") {
+					t.Errorf("channels %q, %v, want %q", on, err, tc.on)
+				}
+				if off := strings.Join(cfg.ChannelsOff, ", "); off != tc.off {
+					t.Errorf("off %q, want %q", off, tc.off)
+				}
+			}
+		})
+	}
+}
+
 func TestLoad_authDisabledIgnoresCredentials(t *testing.T) {
 	cfg, err := load(map[string]string{"BACKEND_AUTH_DISABLED": "true", "BACKEND_OIDC_ISSUER": "https://i"})
 	if err != nil {

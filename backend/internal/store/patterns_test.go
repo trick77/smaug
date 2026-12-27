@@ -9,11 +9,12 @@ import (
 	"time"
 )
 
-// testPatterns are n patterns in id order.
+// testPatterns are n silent patterns in id order.
 func testPatterns(n int) []Pattern {
 	ps := make([]Pattern, n)
 	for i := range ps {
-		ps[i] = Pattern{ID: fmt.Sprintf("%016x", i), App: "flow", Level: "warn", Template: fmt.Sprintf("t%d <n>", i), FirstSeen: now}
+		ps[i] = Pattern{ID: fmt.Sprintf("%016x", i), App: "flow", Level: "warn", Template: fmt.Sprintf("t%d <n>", i),
+			FirstSeen: now, Silent: true}
 	}
 	return ps
 }
@@ -69,16 +70,17 @@ func TestAddPatterns(t *testing.T) {
 	a := Pattern{ID: "a", App: "flow", Level: "error", Template: "failed <n>", FirstSeen: now}
 	b := Pattern{ID: "b", App: "netra", Template: "raw <ip>", Raw: true, FirstSeen: now}
 	asMuted := b
-	asMuted.MutedAt = &later // does not count
+	asMuted.MutedAt, asMuted.NotifiedAt = &later, &later // do not count
 	addPatterns(t, s, asMuted, a)
 	wantAllPatterns(t, s, a, b)
 
-	// A known id keeps its first time and its mute, also twice in one call; the new one beside it is stored.
+	// A known id keeps its first time, its mute and whether it is silent, also twice in one call; the new one beside it is
+	// stored.
 	setMuted(t, s, "a", true, now)
-	a.MutedAt = &now
-	c := Pattern{ID: "c", App: "flow", Template: "new", FirstSeen: later}
+	a.MutedAt, a.Silent = &now, true
+	c := Pattern{ID: "c", App: "flow", Template: "new", FirstSeen: later, Silent: true}
 	againA, againB := a, b
-	againA.FirstSeen, againA.MutedAt, againB.FirstSeen = later, nil, later
+	againA.FirstSeen, againA.MutedAt, againB.FirstSeen, againB.Silent = later, nil, later, true
 	addPatterns(t, s, againA, againB, c, c)
 	wantAllPatterns(t, s, a, b, c)
 }

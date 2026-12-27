@@ -1,6 +1,7 @@
 package httpapi
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -135,6 +136,31 @@ func TestHello_refused(t *testing.T) {
 	}
 	if rec := fx.do(http.MethodPost, agentwire.Path, "{", "Authorization", "Bearer "+hostToken); rec.Code != http.StatusBadRequest {
 		t.Errorf("not JSON = %d, want 400", rec.Code)
+	}
+}
+
+// A hello the database loses is reported, one its agent gave up is not.
+func TestHello_failed(t *testing.T) {
+	lost := 0
+	fx, writable := refusingFixture(t, "UPDATE ON host", func(d *Deps) { d.HelloFailed = func() { lost++ } })
+	want := func(when string, code, n int) {
+		t.Helper()
+		if rec := fx.hello(t, hostToken, validHello()); rec.Code != code || lost != n {
+			t.Errorf("%s: hello = %d with %d reported, want %d and %d", when, rec.Code, lost, code, n)
+		}
+	}
+	want("not written", http.StatusInternalServerError, 1)
+	writable()
+	want("written", http.StatusNoContent, 1)
+	_ = fx.store.Close()
+	want("token not read", http.StatusInternalServerError, 2)
+
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	req := httptest.NewRequestWithContext(ctx, http.MethodPost, agentwire.Path, strings.NewReader("{}"))
+	req.Header.Set("Authorization", "Bearer "+hostToken)
+	if fx.h.ServeHTTP(httptest.NewRecorder(), req); lost != 2 {
+		t.Error("the agent hung up: reported")
 	}
 }
 

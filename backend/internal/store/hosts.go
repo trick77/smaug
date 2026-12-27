@@ -35,7 +35,8 @@ type Hello struct {
 	Containers []Container
 }
 
-const hostCols = `id, name, token_hash, created_at, last_seen, agent_version, reported_name, containers, collect_error`
+const hostCols = `id, name, token_hash, created_at, last_seen, agent_version, reported_name, containers, collect_error,
+	silent_notified_at`
 
 // scanHost reads a row of hostCols.
 func scanHost(row interface{ Scan(dest ...any) error }) (Host, error) {
@@ -43,17 +44,14 @@ func scanHost(row interface{ Scan(dest ...any) error }) (Host, error) {
 		h          Host
 		created    int64
 		lastSeen   sql.NullInt64
+		silent     sql.NullInt64
 		containers string
 	)
 	if err := row.Scan(&h.ID, &h.Name, &h.TokenHash, &created, &lastSeen, &h.AgentVersion, &h.ReportedName,
-		&containers, &h.CollectError); err != nil {
+		&containers, &h.CollectError, &silent); err != nil {
 		return Host{}, err
 	}
-	h.CreatedAt = time.Unix(created, 0).UTC()
-	if lastSeen.Valid {
-		t := time.Unix(lastSeen.Int64, 0).UTC()
-		h.LastSeen = &t
-	}
+	h.CreatedAt, h.LastSeen, h.SilentNotifiedAt = time.Unix(created, 0).UTC(), unixOrNil(lastSeen), unixOrNil(silent)
 	if err := json.Unmarshal([]byte(containers), &h.Containers); err != nil {
 		return Host{}, fmt.Errorf("host %s: containers: %w", h.Name, err)
 	}
