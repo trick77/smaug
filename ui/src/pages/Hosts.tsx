@@ -1,7 +1,7 @@
 // Hosts: every enrolled host on one line, whether its agent still reports and
 // how fresh its containers' logs are. A host opens to list the containers: the
 // ones that need a look first, then all of them by project.
-import { useId, useState, type CSSProperties } from "react";
+import { useId, useState, type CSSProperties, type MouseEvent } from "react";
 
 import { getHosts, type Container, type Host } from "../api/client";
 import { Cell } from "../components/Cell";
@@ -421,13 +421,23 @@ function HostRow({
       {h.name}
     </span>
   );
+
+  // A click that ends a text selection is not one on the row; the button has no
+  // text to select.
+  function onRowClick(e: MouseEvent) {
+    const onButton = (e.target as Element).closest("button") !== null;
+    const selection = window.getSelection();
+    if (!onButton && selection && !selection.isCollapsed) return;
+    onToggle();
+  }
+
   return (
     <>
       {/* The whole row opens the host; the button in it, whose click arrives
           here too, is for the keyboard and screen readers. */}
       <tr
         className={`hrow${canOpen ? " can" : ""}${open ? " open" : ""}`}
-        onClick={canOpen ? onToggle : undefined}
+        onClick={canOpen ? onRowClick : undefined}
       >
         <Cell className="cell-head">
           {canOpen ? (
@@ -481,7 +491,13 @@ function HostRow({
           )}
         </Cell>
         <Cell label="Agent">
-          {h.agentVersion ? <span className="ver">{h.agentVersion}</span> : "—"}
+          {h.agentVersion ? (
+            <span className="ver" title={h.agentVersion}>
+              {h.agentVersion}
+            </span>
+          ) : (
+            "—"
+          )}
         </Cell>
         <Cell label="Containers" className="cell-list">
           {h.lastSeen ? (
@@ -498,20 +514,34 @@ function HostRow({
   );
 }
 
-// openHosts is which hosts the URL opens. It says nothing: the only host with
-// containers is open. An empty "open" is all closed.
-function openHosts(params: URLSearchParams, hosts: Host[]): string[] {
-  const names = hosts.filter((h) => h.containers.length > 0).map((h) => h.name);
-  if (!params.has("open")) return names.length === 1 ? names : [];
-  const open = params.getAll("open");
-  return names.filter((name) => open.includes(name));
+const withContainers = (hosts: Host[]) =>
+  hosts.filter((h) => h.containers.length > 0).map((h) => h.name);
+
+// defaultOpen is which hosts are open while the URL says nothing: the only one
+// with containers.
+function defaultOpen(hosts: Host[]): string[] {
+  const names = withContainers(hosts);
+  return names.length === 1 ? names : [];
+}
+
+// openHosts is which hosts the URL opens, else those of byDefault. An empty
+// "open" is all closed.
+function openHosts(
+  params: URLSearchParams,
+  hosts: Host[],
+  byDefault: string[],
+): string[] {
+  const open = params.has("open") ? params.getAll("open") : byDefault;
+  return withContainers(hosts).filter((name) => open.includes(name));
 }
 
 function HostRows({ hosts, now }: { hosts: Host[]; now: number }) {
   const params = useQuery();
   // Per host name, here and not in its detail: closing a host keeps it.
   const [views, setViews] = useState<ReadonlyMap<string, View>>(new Map());
-  const open = openHosts(params, hosts);
+  // Settled on the first answer: a refresh must not close an open host.
+  const [byDefault] = useState(() => defaultOpen(hosts));
+  const open = openHosts(params, hosts, byDefault);
 
   function toggle(name: string) {
     const next = open.includes(name)

@@ -350,6 +350,12 @@ body {
   .col-agent {
     width: 90px;
   }
+  /* A development build's version is longer than its column. */
+  .hosts .ver {
+    display: block;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
 
   /* A host's row opens its containers. */
   .hrow.can,

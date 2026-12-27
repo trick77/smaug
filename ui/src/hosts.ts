@@ -122,12 +122,12 @@ export function groupContainers(
   }));
 }
 
-// logsRange is the Logs page's range to look for a container's last log in: one
-// larger than needed, as that page counts back from when it loads.
+// logsRange is the Logs page's range to look for a container's last log in.
+// lastLog is when the hub stored the line, that page goes by the line's own
+// time: a day earlier at most, as far back as an agent catches up.
 export function logsRange(lastLog: string | null, now: number): string {
   if (lastLog === null) return defaultRange;
-  const age = now - Date.parse(lastLog);
-  const smallest = ranges.findIndex((r) => age <= r.ms);
-  const largest = ranges[ranges.length - 1];
-  return smallest < 0 ? largest.value : (ranges[smallest + 1] ?? largest).value;
+  const age = now - Date.parse(lastLog) + day;
+  const smallest = ranges.find((r) => age <= r.ms);
+  return (smallest ?? ranges[ranges.length - 1]).value;
 }
