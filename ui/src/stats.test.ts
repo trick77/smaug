@@ -4,8 +4,10 @@ import {
   commonVersion,
   compact,
   durationText,
+  foldHours,
   foldLocalDays,
   foldWeekHour,
+  hoursToday,
   linesToday,
   median,
   movingAverage,
@@ -141,6 +143,34 @@ test("lines today compare with yesterday's same hours", () => {
     today: 0,
     yesterdaySameHour: 0,
   });
+});
+
+test("half hours fold into whole ones, a gap stays one", () => {
+  const start = new Date("2026-12-26T23:00:00Z");
+  const folded = foldHours(
+    [
+      { ...bucket("2026-12-26T23:00:00Z", 1), error: 2 },
+      { ...bucket("2026-12-26T23:30:00Z", 10), error: 3 },
+      bucket("2026-12-27T01:30:00Z", 7),
+    ],
+    start,
+  );
+  expect(folded).toEqual([
+    { ...bucket("2026-12-26T23:00:00.000Z", 11), error: 5 },
+    bucket("2026-12-27T01:00:00.000Z", 7),
+  ]);
+  const hourly = hours("2026-12-26T23:00:00Z", [1, 2, 3]);
+  expect(foldHours(hourly, start).map((b) => b.info)).toEqual([1, 2, 3]);
+  expect(foldHours([], start)).toEqual([]);
+});
+
+test("today's hours leave out yesterday's and the running one", () => {
+  const hourly = hours("2026-12-26T21:00:00Z", [9, 9, 1, 2, 3]);
+  expect(hoursToday(hourly, new Date("2026-12-27T01:59:00Z"))).toEqual([1, 2]);
+  expect(hoursToday(hourly, new Date("2026-12-27T02:00:00Z"))).toEqual([
+    1, 2, 3,
+  ]);
+  expect(hoursToday(hourly, new Date("2026-12-26T23:10:00Z"))).toEqual([]);
 });
 
 test("the rest is one more row", () => {

@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen } from "@testing-library/react";
 
 import {
   Link,
+  movedTo,
   navigate,
   parseRoute,
   sep,
@@ -17,9 +18,8 @@ afterEach(() => {
 });
 
 test("parses every route", () => {
-  expect(parseRoute("/")).toBe("logs");
-  expect(parseRoute("/overview")).toBe("overview");
-  expect(parseRoute("/patterns")).toBe("patterns");
+  expect(parseRoute("/")).toBe("overview");
+  expect(parseRoute("/logs")).toBe("logs");
   expect(parseRoute("/hosts/")).toBe("hosts");
   expect(parseRoute("/statistics")).toBe("statistics");
   expect(parseRoute("/settings")).toBe("settings");
@@ -28,6 +28,24 @@ test("parses every route", () => {
   expect(parseRoute("/tokens")).toBe("settings");
   expect(parseRoute("/settings/x")).toBe("notfound");
   expect(parseRoute("/hosts/x")).toBe("notfound");
+});
+
+test.each([
+  ["/", undefined],
+  ["/?range=7d&app=netra&problem=x&open=netra", undefined],
+  ["/logs?q=x", undefined],
+  ["/hosts", undefined],
+  ["/?q=a+b&field=x%3D1&field=y%3D2", "/logs?q=a+b&field=x%3D1&field=y%3D2"],
+  ["/?level=error&range=7d", "/logs?level=error&range=7d"],
+  ["/?host=web1", "/logs?host=web1"],
+  ["/?ownapp=flow&start=a&end=b", "/logs?ownapp=flow&start=a&end=b"],
+  ["/overview", "/"],
+  ["/overview?range=7d&open=x", "/?range=7d&open=x"],
+  ["/patterns", "/"],
+  ["/patterns/?show=muted&app=a+b", "/?app=a+b"],
+])("the old address %s leads to %s", (from, to) => {
+  const url = new URL(from, "http://hub");
+  expect(movedTo(url.pathname, url.searchParams)).toBe(to);
 });
 
 function Path() {
@@ -91,7 +109,7 @@ test("the query is read from the URL and set without leaving the page", () => {
   act(() => setQuery(new URLSearchParams("q=d")));
   fireEvent.click(screen.getByRole("link", { name: "home" }));
   expect(shown).toBeEmptyDOMElement();
-  expect(screen.getByText("logs")).toBeInTheDocument();
+  expect(screen.getByText("overview")).toBeInTheDocument();
 });
 
 test("plain clicks and the back button move the route; the title follows", () => {
@@ -101,7 +119,7 @@ test("plain clicks and the back button move the route; the title follows", () =>
       <Link to="/hosts">go</Link>
     </>,
   );
-  expect(document.title).toBe(`Smaug${sep}logs`);
+  expect(document.title).toBe(`Smaug${sep}overview`);
   const a = screen.getByRole("link", { name: "go" });
   // A new tab stays the browser's.
   a.addEventListener("click", (e) => e.preventDefault(), { once: true });
@@ -114,5 +132,5 @@ test("plain clicks and the back button move the route; the title follows", () =>
     window.history.replaceState(null, "", "/");
     window.dispatchEvent(new PopStateEvent("popstate"));
   });
-  expect(screen.getByText("logs")).toBeInTheDocument();
+  expect(screen.getByText("overview")).toBeInTheDocument();
 });

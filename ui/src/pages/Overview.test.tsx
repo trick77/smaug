@@ -10,24 +10,28 @@ import {
 import {
   getAppStats,
   getLogHistogram,
-  getMessageStats,
+  getProblems,
+  getSystemStats,
+  setProblemState,
   type AppStat,
   type AppStats,
   type LogHistogram,
-  type MessageStat,
-  type MessageStats,
 } from "../api/client";
+import { minutesAgo, problem, problemList } from "../test/problems";
 import { OverviewPage } from "./Overview";
 
 vi.mock("../api/client", () => ({
   getAppStats: vi.fn(),
   getLogHistogram: vi.fn(),
-  getMessageStats: vi.fn(),
+  getProblems: vi.fn(),
+  getSystemStats: vi.fn(),
+  setProblemState: vi.fn(),
 }));
 
 const apps = vi.mocked(getAppStats);
-const messages = vi.mocked(getMessageStats);
+const problems = vi.mocked(getProblems);
 const histogram = vi.mocked(getLogHistogram);
+const system = vi.mocked(getSystemStats);
 
 const counted = {
   start: "2026-12-25T13:00:00Z",
@@ -37,16 +41,16 @@ const counted = {
 
 beforeEach(() => {
   apps.mockReset().mockResolvedValue(appStats([app("netra")]));
-  messages.mockReset().mockResolvedValue(messageStats([]));
+  problems.mockReset().mockResolvedValue(problemList());
   histogram.mockReset().mockResolvedValue(volume());
+  // The tiles have their own tests.
+  system.mockReset().mockRejectedValue(new Error("not here"));
+  vi.mocked(setProblemState).mockReset().mockResolvedValue(undefined);
 });
 
 afterEach(() => {
   window.history.replaceState(null, "", "/");
 });
-
-const minutesAgo = (n: number) =>
-  new Date(Date.now() - (n + 0.5) * 60_000).toISOString();
 
 function app(name: string, over: Partial<AppStat> = {}): AppStat {
   return {
@@ -70,78 +74,31 @@ function appStats(list: AppStat[], over: Partial<AppStats> = {}): AppStats {
   return { ...counted, previous: true, apps: list, ...over };
 }
 
-function message(
-  pattern: string,
-  over: Partial<MessageStat> = {},
-): MessageStat {
-  return {
-    id: pattern,
-    pattern,
-    level: "error",
-    app: "netra",
-    count: 1,
-    new: false,
-    firstSeen: null,
-    lastSeen: minutesAgo(1),
-    buckets: [0, 1],
-    ...over,
-  };
-}
-
-function messageStats(
-  list: MessageStat[],
-  over: Partial<MessageStats> = {},
-): MessageStats {
-  return {
-    ...counted,
-    previous: true,
-    messages: list,
-    muted: 0,
-    ...over,
-  };
-}
-
 function volume(): LogHistogram {
+  const none = { error: 0, warn: 0, info: 0, debug: 0, none: 0 };
   return {
     ...counted,
     buckets: [
-      { time: counted.start, error: 3, warn: 0, info: 7, debug: 0, none: 0 },
-      {
-        time: "2026-12-25T14:00:00Z",
-        error: 0,
-        warn: 0,
-        info: 2,
-        debug: 0,
-        none: 0,
-      },
+      { ...none, time: counted.start, error: 3, info: 7 },
+      { ...none, time: "2026-12-25T14:00:00Z", info: 2 },
     ],
   };
 }
 
-const manyMessages = (n: number) =>
-  messageStats(Array.from({ length: n }, (_, i) => message(`message ${i}`)));
-
-function open(url = "/overview") {
+function open(url = "/") {
   window.history.replaceState(null, "", url);
   render(<OverviewPage />);
-}
-
-// A promise the test settles by hand.
-function deferred<T>() {
-  let resolve!: (value: T) => void;
-  const promise = new Promise<T>((res) => {
-    resolve = res;
-  });
-  return { promise, resolve };
 }
 
 const button = (name: string) => screen.getByRole("button", { name });
 const url = () => new URLSearchParams(window.location.search);
 const appLink = (name: string) => screen.findByRole("link", { name });
 const rowOf = async (name: string) => (await appLink(name)).closest("li")!;
-const section = () => screen.getByRole("region", { name: "Top messages" });
+const section = () => screen.getByRole("region", { name: "Apps" });
 const details = (name: string) =>
   screen.getByRole("region", { name: `Details of ${name}` });
+// The app table's calls: the tile of today's lines asks for no app.
+const volumes = () => histogram.mock.calls.filter(([q]) => q.ownapp);
 // A link's path and query.
 const target = (link: HTMLElement) => {
   const to = new URL(link.getAttribute("href")!, "http://hub");
@@ -164,9 +121,11 @@ test("lists the apps in the hub's order with their numbers", async () => {
     ]),
   );
   open();
-  expect(screen.getAllByText("Loading…")).toHaveLength(1);
-  expect(await screen.findByText("3 apps")).toBeInTheDocument();
-  expect(screen.queryByText("Loading…")).toBeNull();
+  expect(within(section()).getByText("Loading…")).toBeInTheDocument();
+  await rowOf("netra");
+  expect(section()).toHaveTextContent(
+    /3 apps, most errors first.*25 Dec 14:00 – 26 Dec 14:00/,
+  );
   const rows = screen
     .getAllByRole("button", { name: /^Details of/ })
     .map((b) => b.closest("li")!);
@@ -183,16 +142,10 @@ test("lists the apps in the hub's order with their numbers", async () => {
     within(rows[0]).getByRole("img", { name: "Errors per hour" }),
   ).toHaveClass("spark-bad");
   expect(screen.getByText("vs. previous 24 h")).toBeInTheDocument();
-  expect(
-    screen.getByText("25 Dec 14:00 – 26 Dec 14:00", { exact: false }),
-  ).toBeInTheDocument();
   expect(screen.queryByText(/no earlier period/)).toBeNull();
   expect(document.title).toMatch(/Overview$/);
-  expect(screen.getByRole("heading", { name: "Overview" })).toHaveClass(
-    "sr-only",
-  );
   expect(target(await appLink("netra"))).toEqual([
-    "/",
+    "/logs",
     { ownapp: "netra", range: "24h", level: "warn" },
   ]);
 });
@@ -228,15 +181,9 @@ test.each([
   "steps of $stepSeconds s are headed Per $per",
   async ({ stepSeconds, per }) => {
     apps.mockResolvedValue(appStats([app("netra")], { stepSeconds }));
-    messages.mockResolvedValue(
-      messageStats([message("down")], { stepSeconds }),
-    );
     open();
     const row = await rowOf("netra");
-    await screen.findByText("down");
-    expect(
-      screen.getAllByText(/^Per /).map((heading) => heading.textContent),
-    ).toEqual([`Per ${per}`, `Per ${per}`]);
+    expect(screen.getByText(`Per ${per}`)).toBeInTheDocument();
     expect(
       within(row).getByRole("img", { name: `Errors per ${per}` }),
     ).toBeInTheDocument();
@@ -247,14 +194,11 @@ test("without an earlier period nothing is compared", async () => {
   apps.mockResolvedValue(
     appStats([app("netra", { errors: 50 })], { previous: false }),
   );
-  messages.mockResolvedValue(messageStats([], { previous: false }));
   open();
   const row = await rowOf("netra");
   expect(row.querySelector(".o-change")).toHaveTextContent("—");
   expect(row).not.toHaveClass("loud");
-  expect(screen.getAllByText(/no earlier period to compare with/)).toHaveLength(
-    1,
-  );
+  expect(section()).toHaveTextContent("no earlier period to compare with");
 });
 
 test("a raw app shows its volume and no 0 for what it cannot tell", async () => {
@@ -266,27 +210,23 @@ test("a raw app shows its volume and no 0 for what it cannot tell", async () => 
   expect(within(row).getByText("no levels (raw)")).toBeInTheDocument();
   expect(within(row).getByText("2,914")).toBeInTheDocument();
   expect(within(row).queryByText("0")).toBeNull();
-  expect(within(row).getAllByText("—")).toHaveLength(2);
   expect(within(row).getByRole("img", { name: "Lines per hour" })).toHaveClass(
     "spark-muted",
   );
   // A level would find nothing.
   expect(target(await appLink("postgres"))).toEqual([
-    "/",
+    "/logs",
     { ownapp: "postgres", range: "24h" },
   ]);
 });
 
-test("the chevron opens an app's histogram and messages under its row", async () => {
+test("the chevron opens an app's histogram under its row", async () => {
   apps.mockResolvedValue(appStats([app("netra"), app("flow")]));
-  messages.mockImplementation((_, { app: of } = {}) =>
-    Promise.resolve(messageStats(of ? [message(`${of} is down`)] : [])),
-  );
-  open("/overview?range=1h");
+  open("/?range=1h");
   await rowOf("netra");
-  expect(histogram).not.toHaveBeenCalled();
+  expect(volumes()).toEqual([]);
   fireEvent.click(button("Details of netra"));
-  expect(window.location.pathname).toBe("/overview");
+  expect(window.location.pathname).toBe("/");
   expect(url().get("open")).toBe("netra");
   expect(url().get("range")).toBe("1h");
   expect(button("Details of netra")).toHaveAttribute("aria-expanded", "true");
@@ -294,32 +234,31 @@ test("the chevron opens an app's histogram and messages under its row", async ()
 
   const panel = within(details("netra"));
   expect(await panel.findByText("12 lines")).toBeInTheDocument();
-  expect(
-    target((await panel.findByText("netra is down")).closest("a")!),
-  ).toEqual(["/", { field: "pattern=netra is down", range: "1h" }]);
   // Its own lines, as its row counts them.
-  expect(histogram).toHaveBeenCalledExactlyOnceWith({
-    start: counted.start,
-    end: counted.end,
-    q: "",
-    app: "",
-    ownapp: "netra",
-    host: "",
-    container: "",
-    stream: "",
-    level: "",
-    fields: [],
-    muted: false,
-  });
-  expect(messages).toHaveBeenLastCalledWith("1h", { app: "netra", limit: 6 });
+  expect(volumes()).toEqual([
+    [
+      {
+        start: counted.start,
+        end: counted.end,
+        q: "",
+        app: "",
+        ownapp: "netra",
+        host: "",
+        container: "",
+        stream: "",
+        level: "",
+        fields: [],
+        muted: false,
+      },
+    ],
+  ]);
   expect(target(panel.getByRole("link", { name: "Open in Logs" }))).toEqual([
-    "/",
+    "/logs",
     { ownapp: "netra", range: "1h" },
   ]);
 
   // One at a time.
   fireEvent.click(button("Details of flow"));
-  expect(await screen.findByText("flow is down")).toBeInTheDocument();
   expect(screen.queryByRole("region", { name: "Details of netra" })).toBeNull();
   fireEvent.click(button("Details of flow"));
   expect(url().has("open")).toBe(false);
@@ -327,9 +266,9 @@ test("the chevron opens an app's histogram and messages under its row", async ()
 });
 
 test("a bar of the open app leads to its lines in the logs", async () => {
-  open("/overview?open=netra");
+  open("/?open=netra");
   fireEvent.click(await screen.findByRole("button", { name: /3 error/ }));
-  expect(window.location.pathname).toBe("/");
+  expect(window.location.pathname).toBe("/logs");
   expect(Object.fromEntries(url())).toEqual({
     ownapp: "netra",
     start: "2026-12-25T13:00:00.000Z",
@@ -337,18 +276,16 @@ test("a bar of the open app leads to its lines in the logs", async () => {
   });
 });
 
-test("the range switch loads everything for that range", async () => {
-  open("/overview?open=netra");
+test("the range switch loads the apps for that range, not the problems", async () => {
+  open("/?open=netra");
   await screen.findByText("12 lines");
   expect(apps).toHaveBeenLastCalledWith("24h");
   expect(button("24 h")).toHaveAttribute("aria-pressed", "true");
 
   fireEvent.click(button("7 d"));
   expect(url().get("range")).toBe("7d");
-  await waitFor(() => expect(histogram).toHaveBeenCalledTimes(2));
+  await waitFor(() => expect(volumes()).toHaveLength(2));
   expect(apps).toHaveBeenLastCalledWith("168h");
-  expect(messages).toHaveBeenCalledWith("168h", { app: "", limit: 10 });
-  expect(messages).toHaveBeenLastCalledWith("168h", { app: "netra", limit: 6 });
   expect(screen.getByText("vs. previous 7 d")).toBeInTheDocument();
 
   fireEvent.click(button("1 h"));
@@ -361,212 +298,100 @@ test("the range switch loads everything for that range", async () => {
   // The one chosen already.
   fireEvent.click(button("24 h"));
   expect(apps).toHaveBeenCalledTimes(4);
+  expect(problems).toHaveBeenCalledTimes(1);
 });
 
-test("Refresh loads again and keeps the rows meanwhile", async () => {
+test("Refresh loads everything again and keeps the rows meanwhile", async () => {
   open();
   await rowOf("netra");
-  const next = deferred<AppStats>();
-  apps.mockReturnValueOnce(next.promise);
+  await waitFor(() => expect(button("Refresh")).toBeEnabled());
+  let answer!: (stats: AppStats) => void;
+  apps.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
   fireEvent.click(button("Refresh"));
-  expect(screen.getByText("Loading…")).toBeInTheDocument();
   expect((await rowOf("netra")).closest(".stale")).not.toBeNull();
-  expect(button("Refresh")).toBeDisabled();
-  await act(async () => next.resolve(appStats([app("flow")])));
+  await act(async () => answer(appStats([app("flow")])));
   expect((await rowOf("flow")).closest(".stale")).toBeNull();
   expect(screen.queryByRole("link", { name: "netra" })).toBeNull();
-  expect(messages).toHaveBeenCalledTimes(2);
+  expect(problems).toHaveBeenCalledTimes(2);
+  expect(system).toHaveBeenCalledTimes(2);
 });
 
 test("an earlier request's answer never replaces a newer one's", async () => {
-  const [slow, slowMessages] = [deferred<AppStats>(), deferred<MessageStats>()];
-  apps.mockReturnValueOnce(slow.promise);
-  messages.mockReturnValueOnce(slowMessages.promise);
-  messages.mockResolvedValue(messageStats([message("newer")]));
+  let answer!: (stats: AppStats) => void;
+  apps.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
   open();
   fireEvent.click(button("1 h"));
   await rowOf("netra");
-  await screen.findByText("newer");
-  await act(async () => {
-    slow.resolve(appStats([app("late")]));
-    slowMessages.resolve(messageStats([message("older")]));
-  });
+  await act(async () => answer(appStats([app("late")])));
   expect(await appLink("netra")).toBeInTheDocument();
   expect(screen.queryByRole("link", { name: "late" })).toBeNull();
-  expect(screen.getByText("newer")).toBeInTheDocument();
-  expect(screen.queryByText("older")).toBeNull();
 });
 
-test("top messages: placeholders, badge, first and last seen, link", async () => {
-  messages.mockResolvedValue(
-    messageStats([
-      message("dial <*> refused", {
-        id: "p1",
-        count: 1212,
-        new: true,
-        firstSeen: minutesAgo(30),
-        lastSeen: minutesAgo(5),
-      }),
-      message("probe <*> slow", { id: "p2", level: "warn", app: "trakk" }),
-    ]),
-  );
-  open("/overview?range=7d");
-  const [first, second] = await within(section()).findAllByRole("link");
-  expect(first).toHaveTextContent(
-    "1,212errornetranewdial <*> refused30 min ago5 min ago",
-  );
-  expect(within(first).getByText("<*>")).toHaveClass("ph");
-  expect(within(first).getByText("new")).toHaveClass("tag", "tag-new");
-  expect(second).toHaveTextContent("1warntrakkprobe <*> slowearlier1 min ago");
-  expect(within(second).queryByText("new")).toBeNull();
-  expect(
-    within(second).getByRole("img", { name: "Count per hour" }),
-  ).toHaveClass("spark-warn");
-  expect(target(first)).toEqual(["/", { field: "pattern=p1", range: "7d" }]);
-  expect(target(second)).toEqual(["/", { field: "pattern=p2", range: "7d" }]);
-  // Fewer than asked for: there are no more.
-  expect(screen.queryByRole("button", { name: "Show more" })).toBeNull();
-});
-
-test("an empty list says why, never that there are no errors", async () => {
-  apps.mockResolvedValue(
-    appStats([app("netra"), app("flow"), app("postgres", { raw: true })]),
-  );
-  messages.mockImplementation((_, { app: of } = {}) =>
-    Promise.resolve(
-      messageStats([], { muted: of === "netra" ? 2 : of ? 0 : 1200 }),
-    ),
-  );
-  open();
-  await rowOf("netra");
-  const text = (container: HTMLElement) =>
-    container.querySelector(".empty")?.textContent;
-  const muted = await screen.findByRole("link", { name: "1,200 muted" });
-  expect(text(section())).toBe(
-    "No unmuted warning or error patterns (1,200 muted)",
-  );
-  expect(target(muted)).toEqual(["/patterns", { show: "muted" }]);
-
-  for (const [name, reason] of [
-    ["netra", "No unmuted warning or error patterns (2 muted)"],
-    ["flow", "No warning or error patterns in this range"],
-    ["postgres", "No levels: this app's lines are raw"],
-  ]) {
-    fireEvent.click(button(`Details of ${name}`));
-    fireEvent.change(screen.getByRole("combobox", { name: "App" }), {
-      target: { value: name },
-    });
-    await waitFor(() => {
-      expect(text(details(name))).toBe(reason);
-      expect(text(section())).toBe(reason);
-    });
-    if (name === "netra")
-      expect(
-        target(within(section()).getByRole("link", { name: "2 muted" })),
-      ).toEqual(["/patterns", { show: "muted", app: "netra" }]);
-  }
-});
-
-test("the app filter narrows the messages only", async () => {
-  apps.mockResolvedValue(appStats([app("trakk"), app("flow")]));
-  open("/overview?app=gone");
-  const filter = screen.getByRole("combobox", { name: "App" });
-  await rowOf("trakk");
-  expect(filter).toHaveValue("gone");
-  expect([...filter.children].map((o) => o.textContent)).toEqual([
-    "All apps",
-    "flow",
-    "gone",
-    "trakk",
-  ]);
-  fireEvent.change(filter, { target: { value: "flow" } });
-  expect(url().get("app")).toBe("flow");
-  await waitFor(() =>
-    expect(messages).toHaveBeenLastCalledWith("24h", {
-      app: "flow",
-      limit: 10,
+test("the table counts each app's new problems and leads to them", async () => {
+  apps.mockResolvedValue(appStats([app("netra"), app("flow")]));
+  problems.mockResolvedValue(
+    problemList({
+      new: [problem("a"), problem("b"), problem("c", { app: "trakk" })],
+      known: [problem("k", { app: "flow", state: "known" })],
     }),
   );
-  expect(apps).toHaveBeenCalledTimes(1);
-});
-
-test("Show more asks for a longer list while the answer was full", async () => {
-  messages.mockImplementation((_, { limit = 0 } = {}) =>
-    Promise.resolve(manyMessages(limit)),
+  open("/?range=7d");
+  await screen.findByText("3 new problems");
+  expect((await rowOf("flow")).querySelector(".o-problems")).toBeNull();
+  fireEvent.click(
+    await screen.findByRole("button", { name: "2 new in netra" }),
   );
-  open();
-  for (const limit of [25, 50, 100]) {
-    const more = await screen.findByRole("button", { name: "Show more" });
-    await waitFor(() => expect(more).toBeEnabled());
-    fireEvent.click(more);
-    expect(messages).toHaveBeenLastCalledWith("24h", { app: "", limit });
-    expect(await screen.findByText(`message ${limit - 1}`)).toBeInTheDocument();
-  }
-  // The hub's maximum.
-  expect(screen.queryByRole("button", { name: "Show more" })).toBeNull();
-
-  // Another app starts over.
-  fireEvent.change(screen.getByRole("combobox"), {
-    target: { value: "netra" },
+  expect(Object.fromEntries(url())).toEqual({ range: "7d", app: "netra" });
+  expect(screen.getByText("2 new problems in netra")).toBeInTheDocument();
+  fireEvent.change(screen.getByRole("combobox", { name: "App" }), {
+    target: { value: "" },
   });
-  expect(messages).toHaveBeenLastCalledWith("24h", { app: "netra", limit: 10 });
-  await waitFor(() => expect(screen.queryByText("message 10")).toBeNull());
+  expect(url().has("app")).toBe(false);
 });
 
-test("failed messages leave the apps, and Retry loads only them", async () => {
-  messages.mockRejectedValueOnce(new Error("log store down"));
-  open();
+test("a decision reads only the problems again", async () => {
+  problems.mockResolvedValue(problemList({ new: [problem("a")] }));
+  open("/?problem=a");
   await rowOf("netra");
-  expect(await screen.findByRole("alert")).toHaveTextContent("log store down");
-  expect(section()).toContainElement(screen.getByRole("alert"));
-  fireEvent.click(button("Retry"));
-  expect(
-    await screen.findByText("No warning or error patterns in this range"),
-  ).toBeInTheDocument();
-  expect(screen.queryByRole("alert")).toBeNull();
+  fireEvent.click(await screen.findByRole("button", { name: "Done" }));
+  await waitFor(() => expect(problems).toHaveBeenCalledTimes(2));
+  expect(problems).toHaveBeenLastCalledWith("a");
   expect(apps).toHaveBeenCalledTimes(1);
+  expect(system).toHaveBeenCalledTimes(1);
 });
 
-test("failed apps leave the messages, later ones the last table", async () => {
+test("the parts fail apart", async () => {
   apps.mockRejectedValueOnce(new Error("log store down"));
-  messages.mockResolvedValue(messageStats([message("still here")]));
+  problems.mockResolvedValue(problemList({ new: [problem("a")] }));
   open();
-  expect(await screen.findByText("still here")).toBeInTheDocument();
-  expect(await screen.findByRole("alert")).toHaveTextContent("log store down");
-  expect(section()).not.toContainElement(screen.getByRole("alert"));
-  fireEvent.click(button("Retry"));
+  expect(await screen.findByText("a 42")).toBeInTheDocument();
+  const alert = await screen.findByRole("alert");
+  expect(alert).toHaveTextContent("Could not load the apps: log store down");
+  fireEvent.click(within(alert).getByRole("button", { name: "Retry" }));
   await rowOf("netra");
+  expect(problems).toHaveBeenCalledTimes(1);
 
-  apps.mockRejectedValueOnce("gone");
+  problems.mockRejectedValueOnce(new Error("too slow"));
+  await waitFor(() => expect(button("Refresh")).toBeEnabled());
   fireEvent.click(button("Refresh"));
-  expect(await screen.findByRole("alert")).toHaveTextContent(
-    "gone Showing the last data.",
-  );
+  expect(await screen.findByRole("alert")).toHaveTextContent("too slow");
   expect(await rowOf("netra")).toBeInTheDocument();
 });
 
-test("an open app's failed half leaves the other", async () => {
-  histogram.mockRejectedValueOnce(new Error("too slow"));
-  open("/overview?open=netra");
+test("an open app's histogram can be tried again", async () => {
+  histogram.mockImplementation((q) =>
+    q.ownapp
+      ? Promise.reject(new Error("too slow"))
+      : Promise.resolve(volume()),
+  );
+  open("/?open=netra");
   await rowOf("netra");
   const panel = within(details("netra"));
   expect(await panel.findByRole("alert")).toHaveTextContent("too slow");
-  expect(
-    await panel.findByText("No warning or error patterns in this range"),
-  ).toBeInTheDocument();
+  histogram.mockResolvedValue(volume());
   fireEvent.click(panel.getByRole("button", { name: "Retry" }));
   expect(await panel.findByText("12 lines")).toBeInTheDocument();
   expect(panel.queryByRole("alert")).toBeNull();
-
-  messages.mockImplementation((_, { app: of } = {}) =>
-    of
-      ? Promise.reject(new Error("no messages"))
-      : Promise.resolve(messageStats([])),
-  );
-  fireEvent.click(button("Refresh"));
-  expect(await panel.findByRole("alert")).toHaveTextContent("no messages");
-  expect(panel.getByText("12 lines")).toBeInTheDocument();
-  expect(within(section()).queryByRole("alert")).toBeNull();
 });
 
 test("no app logged", async () => {
@@ -575,5 +400,5 @@ test("no app logged", async () => {
   expect(
     await screen.findByText("No app logged in this range"),
   ).toBeInTheDocument();
-  expect(screen.getByText("0 apps")).toBeInTheDocument();
+  expect(section()).toHaveTextContent("0 apps");
 });

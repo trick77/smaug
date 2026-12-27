@@ -26,9 +26,9 @@
   font-display: swap;
 }
 
-/* Warm charcoal, dark only. Red and ochre are the only loud colours; orange
-   marks the active page, green is a small confirmation, everything else a warm
-   grey. The sign-in page copies some of it
+/* Warm charcoal, dark only. Red and ochre are the only loud colours; rust
+   underlines the active page, orange marks what is on, green is a small
+   confirmation, everything else a warm grey. The sign-in page copies some of it
    (backend/internal/httpapi/templates/layout.gohtml). */
 @theme {
   --color-bg: #1f1f1e;
@@ -43,6 +43,11 @@
   --color-bad: #d9534f;
   --color-warn: #e0b46a;
   --color-accent: #e8823a;
+  /* The header's, as in the owner's other apps. */
+  --color-rust: #c6613f;
+  --color-wordmark: #f4f0e8;
+  /* Red as small text. */
+  --color-bad-text: #ec7e7e;
   --color-ok: #5fa97a;
   --color-off: #55534d;
   /* The two quiet levels in a chart. */
@@ -106,7 +111,7 @@ body {
   }
   .wordmark {
     margin-right: 16px;
-    color: var(--color-ink);
+    color: var(--color-wordmark);
     font: 400 22px/32px var(--font-serif);
   }
   .wordmark:hover {
@@ -126,9 +131,16 @@ body {
     color: var(--color-ink);
     text-decoration: none;
   }
-  .nav a.on {
-    box-shadow: inset 0 -1px 0 var(--color-accent);
-    color: var(--color-accent);
+  .nav a.on,
+  .user-link.on {
+    box-shadow: inset 0 -2px 0 var(--color-rust);
+    color: var(--color-ink);
+  }
+  .nav-n {
+    margin-left: 2px;
+    color: var(--color-bad-text);
+    font-size: 12px;
+    font-variant-numeric: tabular-nums;
   }
   .user {
     display: flex;
@@ -266,6 +278,13 @@ body {
     border-color: var(--color-border);
     color: var(--color-faint);
     cursor: default;
+  }
+  /* Several beside each other. */
+  .btn-s {
+    min-height: 36px;
+    padding: 0 14px;
+    font-size: 14px;
+    white-space: nowrap;
   }
   .error-note {
     display: flex;
@@ -765,64 +784,19 @@ body {
     }
   }
 
-  /* A placeholder inside a pattern template. */
+  /* A placeholder inside a template. */
   .ph {
     color: var(--color-faint);
     opacity: 0.6;
   }
 
-  /* Tags: a pattern first seen inside the range, a muted one. */
+  /* An app without errors in the period before. */
   .tag-new {
     border-color: var(--color-accent);
     color: var(--color-accent);
   }
 
-  /* Show: New | All | Muted. */
-  .field-seg {
-    flex: 0 1 236px;
-    min-width: 220px;
-  }
-  .seg {
-    position: relative;
-    display: flex;
-    gap: 2px;
-    min-height: 44px;
-    padding: 3px;
-    border: 1px solid var(--color-border);
-    border-radius: 8px;
-    background: var(--color-bg);
-  }
-  .seg label {
-    display: flex;
-    flex: 1;
-    align-items: center;
-    justify-content: center;
-    padding: 0 12px;
-    border-radius: 6px;
-    color: var(--color-muted);
-    white-space: nowrap;
-    cursor: pointer;
-  }
-  .seg label:hover {
-    color: var(--color-ink);
-  }
-  .seg input {
-    position: absolute;
-    width: 1px;
-    height: 1px;
-    opacity: 0;
-  }
-  .seg label:has(:checked) {
-    background: var(--color-raised);
-    box-shadow: inset 0 0 0 1px var(--color-line);
-    color: var(--color-ink);
-  }
-  .seg label:has(:focus-visible) {
-    outline: 2px solid var(--color-ink);
-    outline-offset: 2px;
-  }
-
-  /* Hide muted patterns: a switch as high as the controls beside it. */
+  /* Hide ignored problems: a switch as high as the controls beside it. */
   .toggle {
     display: inline-flex;
     gap: 10px;
@@ -862,245 +836,209 @@ body {
     color: var(--color-ink);
   }
 
-  /* The pattern list: built like the line list, its own container. */
-  .plist {
-    overflow: hidden;
-    container-type: inline-size;
-  }
-  .phead,
-  .pline {
-    display: grid;
-    grid-template-columns: 76px 124px minmax(0, 1fr) 64px 96px 96px 96px 60px;
-    column-gap: 14px;
-    align-items: center;
-    padding: 7px 18px;
-  }
-  .phead {
-    padding-top: 10px;
-    padding-bottom: 10px;
-    border-bottom: 1px solid var(--color-border);
-    color: var(--color-faint);
-    font-size: 11.5px;
-    font-weight: 500;
-    letter-spacing: 0.1em;
-    text-transform: uppercase;
-    white-space: nowrap;
-  }
-  .phead .p-count {
-    color: inherit;
-    font: inherit;
-  }
-  .plist .stale {
-    opacity: 0.5;
-  }
-  .prow {
-    position: relative;
-  }
-  .pline {
-    width: 100%;
-    font-size: 13px;
-    line-height: 20px;
-    text-align: left;
-  }
-  button.pline {
-    cursor: pointer;
-  }
-  button.pline:hover {
-    background: rgb(255 255 255 / 0.025);
-  }
-  .pline[aria-expanded="true"] {
-    background: rgb(255 255 255 / 0.045);
-  }
-  .pline:focus-visible {
-    outline-offset: -2px;
-  }
-  .lv-error .pline {
-    box-shadow: inset 2px 0 0 var(--color-bad);
-  }
-  .lv-warn .pline {
-    box-shadow: inset 2px 0 0 var(--color-warn);
-  }
-  .p-level {
-    display: flex;
-    align-items: center;
-    color: var(--color-faint);
-    font: 12px/20px var(--font-mono);
-  }
-  .lv-error .p-level {
-    color: var(--color-bad);
-  }
-  .lv-warn .p-level {
-    color: var(--color-warn);
-  }
-  .p-app {
-    overflow: hidden;
-    color: var(--color-text);
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-  /* A raw container has no app: its name, quieter. */
-  .p-app.p-raw {
-    color: var(--color-muted);
-  }
-  .p-pat {
-    overflow: hidden;
-    color: var(--color-text);
-    font-family: var(--font-mono);
-    text-overflow: ellipsis;
-    white-space: nowrap;
-  }
-  .p-count {
-    color: var(--color-ink);
-    font: 12.5px/20px var(--font-mono);
-    font-variant-numeric: tabular-nums;
-    text-align: right;
-  }
-  .p-spark {
-    color: var(--color-muted);
-  }
-  .p-spark svg {
-    display: block;
-    width: 96px;
-    height: 20px;
-  }
-  .p-spark polyline {
-    fill: none;
-    stroke: currentColor;
-    stroke-width: 1.25;
-    stroke-linecap: round;
-    stroke-linejoin: round;
-  }
-  .p-first,
-  .p-last {
-    color: var(--color-muted);
-    white-space: nowrap;
-  }
-
-  /* A muted pattern: dimmed, its action stays readable. */
-  .is-muted .pline > * {
-    opacity: 0.45;
-  }
-  .pact {
-    position: absolute;
-    top: 50%;
-    right: 18px;
-    font-size: 13px;
-    transform: translateY(-50%);
-  }
-  .pact .act {
-    margin-right: 0;
-  }
   .act:disabled {
     opacity: 0.5;
     cursor: default;
   }
-  .pline > .skeleton {
-    margin: 4px 0;
-  }
-  /* A mute the hub refused, at its row. */
-  .perror {
-    padding: 10px 18px 0;
-  }
 
-  /* An open pattern: the template, sample lines, the actions. */
-  .samples-l {
-    display: block;
-    margin-bottom: 4px;
-  }
-  .samples li {
-    display: grid;
-    grid-template-columns: 148px 48px 100px minmax(0, 1fr);
-    column-gap: 14px;
-    align-items: baseline;
-    padding: 3px 0;
-    border-top: 1px solid var(--color-raised);
-    font-size: 13px;
-    line-height: 20px;
-  }
-  .s-msg {
-    color: var(--color-text);
-    font-family: var(--font-mono);
-    overflow-wrap: anywhere;
-  }
-  .pactions {
+  /* The problems: a headline, then a row per problem with what can be done
+     about it. */
+  .ov-head {
     display: flex;
     flex-wrap: wrap;
-    gap: 10px 18px;
-    align-items: center;
-    margin-top: 14px;
+    gap: 16px 24px;
+    align-items: flex-end;
+    justify-content: space-between;
+    margin: 28px 2px 18px;
   }
-  .pactions .act {
-    margin-right: 0;
+  .ov-title {
+    font: 500 30px/1.2 var(--font-serif);
+  }
+  .ov-sub {
+    max-width: 68ch;
+    margin-top: 6px;
+    color: var(--color-muted);
+  }
+  .ov-ctl {
+    display: flex;
+    gap: 12px;
+    align-items: flex-end;
+  }
+  .ov-ctl .field {
+    flex: 1 1 200px;
+  }
+  /* As wide as its switch, which ends at the table's edge. */
+  .ov-apps .sec-head .field {
+    flex: none;
+  }
+  .pb {
+    padding: 16px 18px;
+    border-bottom: 1px solid var(--color-raised);
+  }
+  .pb:last-child {
+    border-bottom: 0;
+  }
+  /* The one a link led to. */
+  .pb.marked {
+    background: rgb(255 255 255 / 0.045);
+    box-shadow: inset 2px 0 0 var(--color-rust);
+  }
+  .pb-line {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 132px auto;
+    gap: 6px 28px;
+    align-items: center;
+  }
+  .pb-line .spark {
+    height: 34px;
+  }
+  .pb-who {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 2px 10px;
+    align-items: center;
     font-size: 14px;
   }
-
-  /* A narrow list: level, app and count on one line, the whole template below,
-     then the sparkline and both times. */
-  @container (max-width: 900px) {
-    .phead {
+  .pb-who b {
+    color: var(--color-ink);
+    font-weight: 600;
+  }
+  .pb-level {
+    color: var(--color-muted);
+    font-size: 13px;
+  }
+  .pb-level .dot {
+    margin-right: 6px;
+  }
+  .tag-back {
+    border-color: var(--color-rust);
+    color: #e58a68;
+    font-size: 12px;
+  }
+  /* A stack trace shows its beginning. */
+  .pb-msg {
+    display: -webkit-box;
+    overflow: hidden;
+    margin: 6px 0;
+    color: var(--color-ink);
+    font: 13.5px/1.5 var(--font-mono);
+    overflow-wrap: anywhere;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 3;
+  }
+  .pb-facts {
+    color: var(--color-muted);
+    font-size: 13px;
+  }
+  .pb-facts .up {
+    color: var(--color-bad-text);
+  }
+  .pb-do {
+    display: flex;
+    gap: 10px;
+    align-items: center;
+    justify-content: flex-end;
+  }
+  .pb-do .act {
+    margin-right: 6px;
+    font-size: 14px;
+  }
+  .pb-error {
+    margin-top: 12px;
+  }
+  .pb-error .error-note {
+    margin: 0;
+  }
+  .pb-none {
+    padding: 34px 18px;
+    color: var(--color-muted);
+    text-align: center;
+  }
+  .pb-none b {
+    display: block;
+    color: var(--color-ink);
+    font: 500 20px/1.4 var(--font-serif);
+  }
+  .pb-single {
+    margin-bottom: 14px;
+  }
+  .pb-groups {
+    margin-top: 14px;
+  }
+  .pb-groups details + details {
+    border-top: 1px solid var(--color-raised);
+  }
+  .pb-groups summary {
+    display: flex;
+    gap: 2px 10px;
+    align-items: baseline;
+    padding: 13px 18px;
+    cursor: pointer;
+    list-style: none;
+  }
+  .pb-groups summary::-webkit-details-marker {
+    display: none;
+  }
+  .pb-groups summary::before {
+    content: "";
+    flex: none;
+    align-self: center;
+    width: 6px;
+    height: 6px;
+    border: solid var(--color-faint);
+    border-width: 0 1.5px 1.5px 0;
+    transform: rotate(-45deg);
+  }
+  .pb-groups details[open] > summary {
+    border-bottom: 1px solid var(--color-raised);
+  }
+  .pb-groups details[open] > summary::before {
+    transform: rotate(45deg);
+  }
+  .pb-groups summary:focus-visible {
+    outline-offset: -2px;
+  }
+  .pb-groups summary b {
+    color: var(--color-ink);
+    font-weight: 500;
+  }
+  .pb-groups summary span {
+    color: var(--color-muted);
+    font-size: 13px;
+  }
+  .toast {
+    position: fixed;
+    z-index: 3;
+    bottom: 24px;
+    left: 50%;
+    display: flex;
+    gap: 18px;
+    align-items: center;
+    width: max-content;
+    max-width: calc(100vw - 32px);
+    padding: 10px 18px;
+    transform: translateX(-50%);
+    border: 1px solid var(--color-line);
+    border-radius: 10px;
+    background: #363632;
+    box-shadow: 0 12px 30px rgb(0 0 0 / 0.5);
+    color: var(--color-ink);
+  }
+  .toast .act {
+    min-height: 32px;
+    margin-right: 0;
+  }
+  @media (max-width: 1000px) {
+    .pb-line {
+      grid-template-columns: minmax(0, 1fr);
+    }
+    .pb-line .spark {
       display: none;
     }
-    .pline {
-      grid-template-columns: auto minmax(0, 1fr) auto;
-      column-gap: 10px;
-      row-gap: 4px;
-      padding: 10px 14px;
-    }
-    .pline > .skeleton {
-      grid-column: 1 / -1;
-      margin: 26px 0;
-    }
-    .pline > .skeleton:not(:last-child) {
-      display: none;
-    }
-    .p-count {
-      grid-row: 1;
-      grid-column: 3;
-    }
-    .p-pat {
-      grid-row: 2;
-      grid-column: 1 / -1;
-      overflow-wrap: anywhere;
-      white-space: normal;
-    }
-    .p-spark {
-      grid-row: 3;
-      grid-column: 1;
-    }
-    .p-first {
-      grid-row: 3;
-      grid-column: 2;
-    }
-    .p-last {
-      grid-row: 3;
-      grid-column: 3;
-    }
-    .p-first::before {
-      content: "first ";
-      color: var(--color-faint);
-    }
-    .p-last::before {
-      content: "last ";
-      color: var(--color-faint);
-    }
-    .p-first,
-    .p-last {
-      font-size: 12.5px;
-    }
-    .p-spark svg {
-      width: 72px;
-    }
-    .pact {
-      position: static;
-      padding: 0 14px 10px;
-      transform: none;
-    }
-    .samples li {
-      grid-template-columns: auto auto minmax(0, 1fr);
-      column-gap: 10px;
-    }
-    .s-msg {
-      grid-column: 1 / -1;
+    .pb-do {
+      flex-wrap: wrap;
+      justify-content: flex-start;
+      margin-top: 6px;
     }
   }
 
@@ -1337,8 +1275,7 @@ body {
     fill: var(--color-border);
   }
 
-  /* Overview: the range switch, a row per app with its details, a row per
-     message. */
+  /* Overview's apps: the range switch, a row per app with its details. */
   .seg-ctl {
     display: inline-flex;
     align-self: flex-start;
@@ -1392,22 +1329,13 @@ body {
     display: grid;
     grid-template-columns:
       14px minmax(96px, 1.2fr) minmax(72px, 1fr) 76px 76px 78px
-      168px 150px 96px;
+      168px 150px 96px 84px;
     column-gap: 14px;
     align-items: center;
     padding: 9px 18px;
     font-size: 14px;
   }
-  .mhead,
-  .mline {
-    display: grid;
-    grid-template-columns: 52px 44px 112px minmax(0, 1fr) 120px 96px 96px;
-    column-gap: 14px;
-    align-items: baseline;
-    padding: 7px 18px;
-  }
-  .ohead,
-  .mhead {
+  .ohead {
     padding-top: 10px;
     padding-bottom: 10px;
     border-bottom: 1px solid var(--color-border);
@@ -1418,23 +1346,19 @@ body {
     text-transform: uppercase;
     white-space: nowrap;
   }
-  .ohead > span,
-  .mhead > span {
+  .ohead > span {
     overflow: hidden;
     text-overflow: ellipsis;
   }
-  .oline:hover,
-  .mline:hover {
+  .oline:hover {
     background: rgb(255 255 255 / 0.025);
-    text-decoration: none;
   }
   .orow.open > .oline {
     background: rgb(255 255 255 / 0.045);
   }
   .o-app,
   .o-hosts,
-  .o-last,
-  .m-app {
+  .o-last {
     overflow: hidden;
     text-overflow: ellipsis;
     white-space: nowrap;
@@ -1459,8 +1383,13 @@ body {
     outline: 2px solid var(--color-ink);
     outline-offset: -2px;
   }
-  .mline:focus-visible {
-    outline-offset: -2px;
+  /* Above the row's link, as the chevron. */
+  .o-problems {
+    position: relative;
+    z-index: 1;
+    justify-self: start;
+    margin-right: 0;
+    color: var(--color-ink);
   }
   .tog {
     position: relative;
@@ -1484,8 +1413,7 @@ body {
   }
   .o-hosts,
   .o-last,
-  .o-change,
-  .m-seen {
+  .o-change {
     color: var(--color-muted);
     white-space: nowrap;
   }
@@ -1529,12 +1457,6 @@ body {
     min-height: 268px;
     padding: 14px 18px 12px;
   }
-  .odetail-messages {
-    border-top: 1px solid var(--color-raised);
-  }
-  .odetail-error {
-    padding: 14px 18px 0;
-  }
   .odetail-foot {
     display: flex;
     justify-content: flex-end;
@@ -1573,48 +1495,20 @@ body {
     font-size: 13px;
   }
 
-  .mline {
-    font-size: 13px;
-    line-height: 20px;
-  }
-  .m-count {
-    color: var(--color-ink);
-    font-size: 14px;
-  }
-  .mline .r-msg {
-    display: -webkit-box;
-    overflow-wrap: anywhere;
-    white-space: normal;
-    -webkit-box-orient: vertical;
-    -webkit-line-clamp: 3;
-  }
-  .mline .spark {
-    align-self: center;
-    height: 18px;
-  }
   @media (max-width: 1040px) {
     .ohead,
     .oline {
       grid-template-columns:
         14px minmax(88px, 1.2fr) minmax(64px, 1fr) 72px 72px 76px
-        84px 140px 88px;
-      column-gap: 12px;
-    }
-    .mhead,
-    .mline {
-      grid-template-columns: 52px 44px 96px minmax(0, 1fr) 80px 88px 88px;
+        84px 140px 88px 76px;
       column-gap: 12px;
     }
   }
-  /* Below that the tables keep their width and scroll inside the panel. */
-  @media (max-width: 880px) {
+  /* Below that the table keeps its width and scrolls inside the panel. */
+  @media (max-width: 970px) {
     .ohead,
     .orow {
-      min-width: 830px;
-    }
-    .mhead,
-    .mline {
-      min-width: 760px;
+      min-width: 918px;
     }
   }
 
@@ -1629,10 +1523,6 @@ body {
   .user-link:hover {
     color: var(--color-ink);
     text-decoration: none;
-  }
-  .user-link.on {
-    box-shadow: inset 0 -1px 0 var(--color-accent);
-    color: var(--color-accent);
   }
   /* The sections' list on the left, the one shown on the right. */
   .set {
@@ -1742,8 +1632,7 @@ body {
   /* The tiles: one panel, lines between its cells. */
   .tiles {
     display: grid;
-    grid-template-columns: repeat(6, minmax(0, 1fr));
-    margin-top: 16px;
+    grid-template-columns: repeat(5, minmax(0, 1fr));
     overflow: hidden;
   }
   .tile {
@@ -1779,16 +1668,16 @@ body {
     color: var(--color-text);
     font-weight: 500;
   }
-  /* The sparkline takes the delta's line, its period named beside it. */
-  .tile-trend {
+  /* The figure left, its course right. */
+  .tile-row {
     display: flex;
     gap: 10px;
     align-items: center;
-    white-space: nowrap;
+    justify-content: space-between;
   }
   .tile-spark {
-    flex: none;
-    width: 84px;
+    flex: 0 1 84px;
+    min-width: 0;
     height: 20px;
     overflow: visible;
   }
@@ -2168,9 +2057,6 @@ body {
     .tile-v {
       font-size: 23px;
     }
-    .tile-spark {
-      width: 64px;
-    }
     .vstrip .act {
       margin-left: 0;
     }
@@ -2211,13 +2097,44 @@ body {
     flex: 1 1 140px;
   }
   .field-search,
-  .field-seg,
   .toggle {
     flex-basis: 100%;
   }
   .filters .btn {
     flex: 1 1 100%;
     justify-content: center;
+  }
+  /* Overview: the problems first, the figures below them. */
+  .ov {
+    display: flex;
+    flex-direction: column;
+  }
+  .ov > .tiles {
+    order: 1;
+    margin-top: 14px;
+  }
+  .ov > .ov-apps {
+    order: 2;
+  }
+  .ov-head {
+    margin-top: 12px;
+  }
+  .ov-ctl {
+    width: 100%;
+  }
+  .btn-s,
+  .pb-do .act,
+  .toast .act {
+    display: inline-flex;
+    align-items: center;
+    min-height: 44px;
+  }
+  .pb-groups summary {
+    flex-wrap: wrap;
+  }
+  .pb-groups summary span {
+    flex-basis: 100%;
+    padding-left: 16px;
   }
   .t thead {
     display: none;

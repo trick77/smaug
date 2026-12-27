@@ -30,17 +30,19 @@ import {
   pad,
   rangeText,
 } from "../components/Histogram";
+import { Template } from "../components/Template";
+import { toError } from "../load";
 import { setQuery, usePageTitle, useQuery } from "../router";
 
 const minute = 60_000;
 const defaultRange = "1h";
-export const ranges = [
+const ranges = [
   { value: "15m", label: "Last 15 minutes", ms: 15 * minute },
   { value: "1h", label: "Last hour", ms: 60 * minute },
   { value: "24h", label: "Last 24 hours", ms: 24 * 60 * minute },
   { value: "7d", label: "Last 7 days", ms: 7 * 24 * 60 * minute },
 ];
-export const levels: { value: Level; label: string }[] = [
+const levels: { value: Level; label: string }[] = [
   { value: "error", label: "Error" },
   { value: "warn", label: "Warn and above" },
   { value: "info", label: "Info and above" },
@@ -54,7 +56,7 @@ type Filters = Required<LogQuery> & { range: string };
 
 const noFixedRange = { start: "", end: "" };
 
-export const noFilters: Omit<Filters, "range" | "ownapp"> = {
+const noFilters: Omit<Filters, "range" | "ownapp"> = {
   ...noFixedRange,
   q: "",
   app: "",
@@ -157,19 +159,6 @@ function templateOf(templates: Templates, id: string): string {
   return known ? templates[id] : id;
 }
 
-// Template is a pattern's template, its placeholders dimmed.
-export function Template({ text }: { text: string }) {
-  return text.split(/(<\*>)/).map((part, i) =>
-    part === "<*>" ? (
-      <span key={i} className="ph">
-        {part}
-      </span>
-    ) : (
-      part
-    ),
-  );
-}
-
 const termsOf = (q: string) => q.split(/\s+/).filter(Boolean);
 
 // Request is one search asked for; its identity tells it from any other.
@@ -193,9 +182,6 @@ type Result = {
 type Volume = { request: Request; data?: LogHistogram };
 
 type Failure = { request: Request; error: Error; older: boolean };
-
-export const toError = (err: unknown) =>
-  err instanceof Error ? err : new Error(String(err));
 
 // useSearch runs a search whenever filters change and on reload. The previous
 // result stays until the next one is there.
@@ -305,7 +291,7 @@ function useSearch(filters: Filters) {
   };
 }
 
-export function Select({
+function Select({
   label,
   value,
   all,
@@ -340,7 +326,7 @@ export function Select({
 
 // named lists names as options, the selected one too when it did not log in
 // the range.
-export function named(names: string[], selected: string) {
+function named(names: string[], selected: string) {
   const all =
     selected && !names.includes(selected) ? [...names, selected].sort() : names;
   return all.map((n) => ({ value: n, label: n }));
@@ -442,7 +428,7 @@ function FilterBar({
             checked={filters.muted}
             onChange={(e) => set({ muted: e.target.checked })}
           />
-          Hide muted patterns
+          Hide ignored problems
         </label>
         {/* Not a submit button: disabled, it would also block Enter. */}
         <button type="button" className="btn" disabled={busy} onClick={search}>
@@ -574,9 +560,8 @@ function Highlight({ text, terms }: { text: string; terms: string[] }) {
   );
 }
 
-export { dayOf };
 // The browser's Date keeps milliseconds of the line's time.
-export const exactClockOf = (d: Date) =>
+const exactClockOf = (d: Date) =>
   `${clockOf(d)}.${pad(d.getMilliseconds(), 3)}`;
 
 // spanOf is the time lines cover, oldest first.

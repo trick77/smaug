@@ -78,45 +78,48 @@ export type LogQuery = {
   level: Level | "";
   // Exact field filters, each name=value.
   fields: string[];
-  // Leave out the lines of muted patterns.
+  // Leave out the lines of ignored problems.
   muted: boolean;
 };
 
-// Pattern is the log lines of one kind: an app, a level and a message with its
-// variables masked as <*>.
-export type Pattern = {
+// ProblemState is what the user made of a problem; new waits for a decision.
+export type ProblemState = "new" | "known" | "done" | "ignored";
+
+// Problem is the log lines of one kind: an app, a level and a message whose
+// variables do not count.
+export type Problem = {
   id: string;
-  // The container's name when raw, without a one-off run's suffix.
+  state: ProblemState;
+  // The container's name for a raw line, without a one-off run's suffix.
   app: string;
-  // Not in the common log format.
-  raw: boolean;
+  hosts: string[];
   level: Level | "";
+  // The message with <*> where its lines differ.
   template: string;
-  firstSeen: string;
-  // Its newest line in the range, null without one.
+  // Its newest line of the last 7 days and when that was, null without one.
+  line: string | null;
   lastSeen: string | null;
-  // Its lines in the range.
+  // When it began, or came back.
+  since: string;
+  // When it was called done, null when it was not. A new one with it is back.
+  doneAt: string | null;
+  // Its lines in the last 24 hours, and the same per half hour, oldest first.
   count: number;
-  // First seen in the range.
-  new: boolean;
-  muted: boolean;
-  // count over the range in 24 equal steps, oldest first.
   hits: number[];
 };
 
-export type PatternList = {
-  patterns: Pattern[];
+export type ProblemList = {
+  // Errors first, then the latest.
+  new: Problem[];
+  // With lines in the last 24 hours, most first.
+  known: Problem[];
+  // Nobody can tell whether these are errors.
+  noLevel: Problem[];
+  ignored: Problem[];
+  // The one asked for, whatever its state; null when there is none.
+  asked: Problem | null;
   // There are more than the hub lists.
   truncated: boolean;
-};
-
-export type PatternQuery = {
-  start: string;
-  end: string;
-  app: string;
-  // This level and above, "" for any. One without a level always shows.
-  level: Level | "";
-  show: "all" | "new" | "muted";
 };
 
 // HistogramBucket is one step's lines by level, none those without a known one.
@@ -162,33 +165,6 @@ export type AppStats = {
   // Whether there is a period before to compare with.
   previous: boolean;
   apps: AppStat[];
-};
-
-// MessageStat is a pattern with lines in the range.
-export type MessageStat = {
-  id: string;
-  // The template, with <*> where the messages differ.
-  pattern: string;
-  level: "warn" | "error";
-  app: string;
-  count: number;
-  // Not seen in the period before.
-  new: boolean;
-  firstSeen: string | null;
-  lastSeen: string;
-  // The count per step.
-  buckets: number[];
-};
-
-export type MessageStats = {
-  start: string;
-  end: string;
-  stepSeconds: number;
-  // Whether there is a period before to compare with.
-  previous: boolean;
-  messages: MessageStat[];
-  // How many more there would be, were they not muted.
-  muted?: number;
 };
 
 // ApiError is a non-2xx answer; message is the hub's {"error": …} when it sent
@@ -270,22 +246,27 @@ export function getLogs(
   return get<LogPage>(`/logs?${params}`);
 }
 
-export function getPatterns(query: PatternQuery): Promise<PatternList> {
-  const { app, level, ...rest } = query;
-  // Without a level the hub answers warn and above.
-  const params = new URLSearchParams({ ...rest, level: level || "all" });
-  if (app) params.set("app", app);
-  return get<PatternList>(`/patterns?${params}`);
+// getProblems lists the problems, and with an id that one too.
+export function getProblems(id: string): Promise<ProblemList> {
+  return get<ProblemList>(
+    `/problems${id && `?${new URLSearchParams({ id })}`}`,
+  );
 }
 
-const mutePath = (id: string) => `/patterns/${encodeURIComponent(id)}/mute`;
-
-export async function mutePattern(id: string): Promise<void> {
-  await send(mutePath(id), { method: "PUT" });
+// getProblemCount is how many wait for a decision.
+export async function getProblemCount(): Promise<number> {
+  return (await get<{ new: number }>("/problems/count")).new;
 }
 
-export async function unmutePattern(id: string): Promise<void> {
-  await send(mutePath(id), { method: "DELETE" });
+export async function setProblemState(
+  id: string,
+  state: ProblemState,
+): Promise<void> {
+  await send(`/problems/${encodeURIComponent(id)}/state`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ state }),
+  });
 }
 
 // getLogHistogram counts all lines of a search, over exactly its range.
@@ -296,18 +277,6 @@ export function getLogHistogram(query: LogQuery): Promise<LogHistogram> {
 // getAppStats counts every app's lines since a duration ago, such as "24h".
 export function getAppStats(since: string): Promise<AppStats> {
   return get<AppStats>(`/stats/apps?${new URLSearchParams({ since })}`);
-}
-
-// getMessageStats is the most frequent warnings and errors since a duration
-// ago, of all apps or of one.
-export function getMessageStats(
-  since: string,
-  { app, limit }: { app?: string; limit?: number } = {},
-): Promise<MessageStats> {
-  const params = new URLSearchParams({ since });
-  if (app) params.set("app", app);
-  if (limit) params.set("limit", String(limit));
-  return get<MessageStats>(`/stats/messages?${params}`);
 }
 
 // ApiToken is a read-only API token; its secret is only in CreatedToken.

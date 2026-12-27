@@ -1,0 +1,513 @@
+// Problems: what the apps log at warn and error, each waiting for a decision,
+// and below it what was decided before.
+import {
+  useCallback,
+  useEffect,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
+
+import {
+  setProblemState,
+  type Problem,
+  type ProblemList,
+  type ProblemState,
+} from "../api/client";
+import { toError, type useLoad } from "../load";
+import { problemsChanged } from "../problemCount";
+import { Link, logsUrl } from "../router";
+import { sum } from "../stats";
+import { Dot } from "./Dot";
+import { ErrorNote } from "./ErrorNote";
+import { RelTime, spanSince, useNow } from "./RelTime";
+import { Sparkline } from "./Sparkline";
+import { Template } from "./Template";
+
+const shownFirst = 5;
+const toastMs = 10_000;
+const slotMs = 30 * 60_000;
+
+// trendOf compares the two halves of the time since the problem began, of the
+// last 24 hours at most; "" when that is too short or too little to tell.
+export function trendOf(p: Problem, now: number): string {
+  const slots = Math.min(
+    p.hits.length,
+    Math.floor((now - Date.parse(p.since)) / slotMs),
+  );
+  if (slots < 4 || p.count < 10) return "";
+  const half = Math.floor(slots / 2);
+  const later = sum(p.hits.slice(-half));
+  const earlier = sum(p.hits.slice(-2 * half, -half));
+  if (later >= 1.5 * earlier && later - earlier >= 5) return "increasing";
+  if (earlier >= 1.5 * later && earlier - later >= 5) return "decreasing";
+  return "steady";
+}
+
+const tones = { error: "bad", warn: "warn" } as const;
+const toneOf = (level: Problem["level"]) =>
+  level === "error" || level === "warn" ? tones[level] : undefined;
+
+function Facts({ problem: p }: { problem: Problem }) {
+  const now = useNow();
+  const trend = trendOf(p, now);
+  return (
+    <p className="pb-facts">
+      For {spanSince(p.since, now)},{" "}
+      {p.count === 0
+        ? "none in the last 24 h"
+        : `${p.count.toLocaleString("en-US")} ${p.count === 1 ? "time" : "times"} in the last 24 h`}
+      {trend && (
+        <>
+          ,{" "}
+          <span className={trend === "increasing" ? "up" : undefined}>
+            {trend}
+          </span>
+        </>
+      )}
+      .
+      {p.lastSeen && (
+        <>
+          {" "}
+          Last <RelTime at={p.lastSeen} />.
+        </>
+      )}
+    </p>
+  );
+}
+
+type Action = { to: ProblemState; label: string; title?: string };
+
+const known: Action = {
+  to: "known",
+  label: "Known",
+  title: "Seen, it goes on for now. It moves to the list below.",
+};
+const done: Action = {
+  to: "done",
+  label: "Done",
+  title: "Gone from here. You are told if it comes back.",
+};
+const ignore: Action = {
+  to: "ignored",
+  label: "Ignore",
+  title: "Never tell me about this again. The lines stay in the logs.",
+};
+
+// actionsOf leaves "Known" out where Smaug cannot tell the level: it would
+// change nothing.
+function actionsOf(p: Problem): Action[] {
+  switch (p.state) {
+    case "ignored":
+      return [{ to: "known", label: "Stop ignoring" }];
+    case "done":
+      return [{ to: "new", label: "Not done" }];
+    case "known":
+      return [done, ignore];
+    default:
+      return isProblem(p) ? [known, done, ignore] : [done, ignore];
+  }
+}
+
+const isProblem = (p: Problem) =>
+  p.level === "error" || p.level === "warn" || !!p.doneAt;
+
+const said: Record<ProblemState, string> = {
+  new: "New again.",
+  known: "Known. It is listed below while it goes on.",
+  done: "Done. You are told if it comes back.",
+  ignored: "Ignored. Its lines stay in the logs.",
+};
+
+type Decided = { problem: Problem; to: ProblemState };
+
+function Item({
+  problem: p,
+  data,
+  stale,
+  marked,
+  onDecided,
+}: {
+  problem: Problem;
+  // The answer it is from.
+  data: ProblemList;
+  stale: boolean;
+  // The one a link asked for.
+  marked: boolean;
+  onDecided: (decided: Decided) => void;
+}) {
+  const [sending, setSending] = useState(false);
+  // What was decided in which answer: until the next one the buttons wait.
+  const [decidedIn, setDecidedIn] = useState<ProblemList>();
+  const [failure, setFailure] = useState<{ action: Action; error: Error }>();
+  const item = useRef<HTMLLIElement>(null);
+  useEffect(() => {
+    if (marked) item.current?.scrollIntoView?.({ block: "center" });
+  }, [marked]);
+
+  const decide = async (action: Action) => {
+    setSending(true);
+    setFailure(undefined);
+    try {
+      await setProblemState(p.id, action.to);
+      setDecidedIn(data);
+      onDecided({ problem: p, to: action.to });
+    } catch (err) {
+      setFailure({ action, error: toError(err) });
+    } finally {
+      setSending(false);
+    }
+  };
+  const busy = sending || (stale && decidedIn === data);
+  const back = p.state === "new" && p.doneAt;
+  return (
+    <li ref={item} className={marked ? "pb marked" : "pb"}>
+      <div className="pb-line">
+        <div className="pb-what">
+          <div className="pb-who">
+            <b>{p.app}</b>
+            {p.hosts.length > 0 && (
+              <span className="text-muted">on {p.hosts.join(", ")}</span>
+            )}
+            <span className="pb-level">
+              <Dot tone={toneOf(p.level)} />
+              {p.level || "no level"}
+            </span>
+            {back && (
+              <span className="tag tag-back">
+                Back after {spanSince(back, Date.parse(p.since))}
+              </span>
+            )}
+            {p.state === "done" && <span className="tag">done</span>}
+          </div>
+          <p className="pb-msg">{p.line || <Template text={p.template} />}</p>
+          <Facts problem={p} />
+        </div>
+        <Sparkline
+          values={p.hits}
+          tone={toneOf(p.level) ?? "muted"}
+          label="Lines per 30 min, last 24 h"
+        />
+        <div className="pb-do">
+          <Link
+            className="act"
+            to={logsUrl({ field: `pattern=${p.id}`, range: "7d" })}
+          >
+            View lines
+          </Link>
+          {actionsOf(p).map((action) => (
+            <button
+              key={action.to}
+              type="button"
+              className="btn btn-s"
+              title={action.title}
+              disabled={busy}
+              onClick={() => void decide(action)}
+            >
+              {action.label}
+            </button>
+          ))}
+        </div>
+      </div>
+      {failure && (
+        <div className="pb-error">
+          <ErrorNote
+            label={`Could not save “${failure.action.label}”`}
+            error={failure.error}
+            onRetry={() => void decide(failure.action)}
+          />
+        </div>
+      )}
+    </li>
+  );
+}
+
+// Group is one of the closed lists; what is in it is drawn once it is open.
+function Group({
+  title,
+  sub,
+  count,
+  startOpen,
+  children,
+}: {
+  title: string;
+  sub: string;
+  count: number;
+  startOpen: boolean;
+  children: ReactNode;
+}) {
+  const [open, setOpen] = useState(startOpen);
+  if (count === 0) return null;
+  return (
+    <details open={open} onToggle={(e) => setOpen(e.currentTarget.open)}>
+      <summary>
+        <b>
+          {title} ({count})
+        </b>
+        <span>{sub}</span>
+      </summary>
+      {open && <ul>{children}</ul>}
+    </details>
+  );
+}
+
+// Toast says what a click did and takes it back.
+function Toast({
+  decided,
+  onUndone,
+  onClose,
+}: {
+  decided: Decided;
+  onUndone: () => void;
+  onClose: () => void;
+}) {
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState<Error>();
+  const { problem, to } = decided;
+  useEffect(() => {
+    // A failed undo stays until it is read.
+    if (busy || error) return;
+    const timer = window.setTimeout(onClose, toastMs);
+    return () => window.clearTimeout(timer);
+  }, [busy, error, onClose]);
+  const undo = async () => {
+    setBusy(true);
+    setError(undefined);
+    try {
+      await setProblemState(problem.id, problem.state);
+      onUndone();
+    } catch (err) {
+      setError(toError(err));
+      setBusy(false);
+    }
+  };
+  const text =
+    problem.state === "ignored" && to === "known"
+      ? "No longer ignored."
+      : said[to];
+  return (
+    <div className="toast" role="status">
+      <span>{error ? `Could not undo: ${error.message}` : text}</span>
+      <button
+        type="button"
+        className="act"
+        disabled={busy}
+        onClick={() => void undo()}
+      >
+        {error ? "Try again" : "Undo"}
+      </button>
+      {error && (
+        <button type="button" className="act" onClick={onClose}>
+          Close
+        </button>
+      )}
+    </div>
+  );
+}
+
+const headline = (n: number, app: string) =>
+  `${n || "No"} new ${n === 1 ? "problem" : "problems"}${app ? ` in ${app}` : ""}`;
+
+export function Problems({
+  problems: { data, stale, loading, error, retry },
+  app,
+  asked,
+  onApp,
+  onRefresh,
+  onChanged,
+}: {
+  problems: ReturnType<typeof useLoad<ProblemList>>;
+  // The one shown, "" for all.
+  app: string;
+  // The id a link names, "" without one.
+  asked: string;
+  onApp: (app: string) => void;
+  // Loads the whole page again, onChanged only the problems.
+  onRefresh: () => void;
+  onChanged: () => void;
+}) {
+  // What was chosen for an app's list; another app's starts short again.
+  const [choice, setChoice] = useState<{ app: string; full: boolean }>();
+  const [decided, setDecided] = useState<Decided>();
+  // The same function every time: a new one would start the ten seconds again.
+  const closeToast = useCallback(() => setDecided(undefined), []);
+  const changed = () => {
+    onChanged();
+    problemsChanged();
+  };
+
+  const of = (list: Problem[]) =>
+    app ? list.filter((p) => p.app === app) : list;
+  const lists = data && {
+    fresh: of(data.new),
+    known: of(data.known),
+    noLevel: of(data.noLevel),
+    ignored: of(data.ignored),
+  };
+  const has = (list: Problem[]) => list.some((p) => p.id === asked);
+  const row = (p: Problem) => (
+    <Item
+      key={p.id}
+      problem={p}
+      data={data!}
+      stale={stale}
+      marked={p.id === asked}
+      onDecided={(d) => {
+        setDecided(d);
+        changed();
+      }}
+    />
+  );
+  const names = new Set(
+    data &&
+      [data.new, data.known, data.noLevel, data.ignored].flatMap((list) =>
+        list.map((p) => p.app),
+      ),
+  );
+  if (app) names.add(app);
+
+  // One a link asks for is in view wherever it is listed, else by itself.
+  const listed = lists && Object.values(lists).some(has);
+  const single = data && asked && !listed ? data.asked : null;
+  const full =
+    choice?.app === app
+      ? choice.full
+      : !!lists && lists.fresh.findIndex((p) => p.id === asked) >= shownFirst;
+  const groups =
+    lists &&
+    lists.known.length + lists.noLevel.length + lists.ignored.length > 0;
+  return (
+    <section className="ov-problems" aria-label="Problems">
+      <div className="ov-head">
+        <div>
+          <h1 className="ov-title">
+            {lists ? headline(lists.fresh.length, app) : "Problems"}
+          </h1>
+          <p className="ov-sub">
+            Errors and warnings your apps have not logged before, or that came
+            back. Mark them done once fixed, or ignore them for good.
+          </p>
+        </div>
+        <div className="ov-ctl">
+          <label className="field">
+            <span className="field-l">App</span>
+            <select
+              className={app ? "ctl on" : "ctl"}
+              value={app}
+              onChange={(e) => onApp(e.target.value)}
+            >
+              <option value="">All apps</option>
+              {[...names].sort().map((name) => (
+                <option key={name}>{name}</option>
+              ))}
+            </select>
+          </label>
+          <button
+            type="button"
+            className="btn"
+            disabled={loading}
+            onClick={onRefresh}
+          >
+            Refresh
+          </button>
+        </div>
+      </div>
+      {error && (
+        <ErrorNote
+          error={error}
+          onRetry={retry}
+          stale={!!data}
+          label="Could not load the problems"
+        />
+      )}
+      {!lists && loading && (
+        <div className="panel">
+          <p className="empty">Loading…</p>
+        </div>
+      )}
+      {lists && asked && !listed && (
+        <div className="panel pb-single">
+          {single ? (
+            <ul>{row(single)}</ul>
+          ) : (
+            <p className="empty">
+              <b>The problem you followed a link to is gone</b>
+              The log store no longer has any line of it.
+            </p>
+          )}
+        </div>
+      )}
+      {lists && (
+        <div className="panel">
+          {lists.fresh.length === 0 ? (
+            <p className="pb-none">
+              <b>Nothing new to look at</b>
+              New errors and warnings show up here.
+            </p>
+          ) : (
+            <ul>
+              {(full ? lists.fresh : lists.fresh.slice(0, shownFirst)).map(row)}
+            </ul>
+          )}
+          {lists.fresh.length > shownFirst && (
+            <div className="older">
+              <button
+                type="button"
+                className="btn btn-s"
+                onClick={() => setChoice({ app, full: !full })}
+              >
+                {full ? "Show fewer" : `Show all ${lists.fresh.length}`}
+              </button>
+            </div>
+          )}
+        </div>
+      )}
+      {lists && groups && (
+        // Another link opens another group.
+        <div className="panel pb-groups" key={asked}>
+          <Group
+            title="Known, still going on"
+            sub="You have seen these, and they are still logged."
+            count={lists.known.length}
+            startOpen={has(lists.known)}
+          >
+            {lists.known.map(row)}
+          </Group>
+          <Group
+            title="Level unknown"
+            sub="Smaug cannot tell whether these are errors."
+            count={lists.noLevel.length}
+            startOpen={has(lists.noLevel)}
+          >
+            {lists.noLevel.map(row)}
+          </Group>
+          <Group
+            title="Ignored"
+            sub="No messages about these. Their lines stay in the logs."
+            count={lists.ignored.length}
+            startOpen={has(lists.ignored)}
+          >
+            {lists.ignored.map(row)}
+          </Group>
+        </div>
+      )}
+      {data?.truncated && (
+        <p className="result">
+          There are more than Smaug lists here. The Logs page finds them all.
+        </p>
+      )}
+      {decided && (
+        <Toast
+          // Another decision is another toast, with its own ten seconds.
+          key={`${decided.problem.id} ${decided.to}`}
+          decided={decided}
+          onUndone={() => {
+            closeToast();
+            changed();
+          }}
+          onClose={closeToast}
+        />
+      )}
+    </section>
+  );
+}

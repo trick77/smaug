@@ -9,10 +9,13 @@ import {
   getLogHistogram,
   getLogs,
   getMe,
-  getMessageStats,
-  getPatterns,
+  getProblemCount,
+  getProblems,
+  getSystemStats,
+  setProblemState,
   type Host,
 } from "./api/client";
+import { problem, problemList } from "./test/problems";
 
 vi.mock("./api/client", () => ({
   getApiTokens: vi.fn(),
@@ -22,8 +25,11 @@ vi.mock("./api/client", () => ({
   getLogHistogram: vi.fn(),
   getLogs: vi.fn(),
   getMe: vi.fn(),
-  getMessageStats: vi.fn(),
-  getPatterns: vi.fn(),
+  getProblemCount: vi.fn(),
+  getProblems: vi.fn(),
+  getSystemStats: vi.fn(),
+  getVolumeStats: vi.fn(() => Promise.reject(new Error("not here"))),
+  setProblemState: vi.fn(),
 }));
 
 const hosts = vi.mocked(getHosts);
@@ -41,13 +47,12 @@ beforeEach(() => {
   vi.mocked(getAppStats)
     .mockReset()
     .mockResolvedValue({ ...counted, previous: true, apps: [] });
-  vi.mocked(getMessageStats)
+  vi.mocked(getProblems).mockReset().mockResolvedValue(problemList());
+  vi.mocked(getProblemCount).mockReset().mockResolvedValue(0);
+  vi.mocked(setProblemState).mockReset().mockResolvedValue(undefined);
+  vi.mocked(getSystemStats)
     .mockReset()
-    .mockResolvedValue({
-      ...counted,
-      previous: true,
-      messages: [],
-    });
+    .mockRejectedValue(new Error("not here"));
   vi.mocked(getLogHistogram)
     .mockReset()
     .mockResolvedValue({ ...counted, buckets: [] });
@@ -82,10 +87,10 @@ function host(over: Partial<Host>): Host {
 
 const rowOf = (name: string) => within(screen.getByText(name).closest("tr")!);
 
-test("opens on the logs; the nav leads to the hosts", async () => {
+test("opens on the overview; the nav leads to the hosts", async () => {
   hosts.mockResolvedValue([]);
   render(<App />);
-  expect(await screen.findByText("No lines match")).toBeInTheDocument();
+  expect(await screen.findByText("Nothing new to look at")).toBeInTheDocument();
   expect(await screen.findByText("jan")).toBeInTheDocument();
   const form = screen.getByRole("button", { name: "Log out" }).closest("form");
   expect(form).toHaveAttribute("method", "post");
@@ -100,47 +105,63 @@ test("opens on the logs; the nav leads to the hosts", async () => {
   );
 });
 
-test("the nav leads to the patterns, between the logs and the hosts", async () => {
-  vi.mocked(getPatterns).mockResolvedValue({ patterns: [], truncated: false });
-  render(<App />);
-  expect(await screen.findByText("No lines match")).toBeInTheDocument();
-  const nav = within(screen.getByRole("navigation"));
-  expect(nav.getAllByRole("link").map((l) => l.textContent)).toEqual([
-    "Overview",
-    "Logs",
-    "Patterns",
-    "Hosts",
-    "Statistics",
-  ]);
-  fireEvent.click(nav.getByRole("link", { name: "Patterns" }));
-  expect(await screen.findByText("No patterns match")).toBeInTheDocument();
-  expect(window.location.pathname).toBe("/patterns");
-  expect(screen.getByRole("link", { current: "page" })).toHaveTextContent(
-    "Patterns",
-  );
-});
-
-test("the overview is the nav's first page, the wordmark leads to the logs", async () => {
+test("the nav leads to the logs, the wordmark back to the overview", async () => {
   render(<App />);
   const nav = within(screen.getByRole("navigation"));
   expect(nav.getAllByRole("link").map((a) => a.textContent)).toEqual([
     "Overview",
     "Logs",
-    "Patterns",
     "Hosts",
     "Statistics",
   ]);
-  expect(await screen.findByText("No lines in this range")).toBeInTheDocument();
-  fireEvent.click(nav.getByRole("link", { name: "Overview" }));
-  expect(window.location.pathname).toBe("/overview");
+  expect(nav.getByRole("link", { current: "page" })).toHaveTextContent(
+    "Overview",
+  );
+  fireEvent.click(nav.getByRole("link", { name: "Logs" }));
+  expect(window.location.pathname).toBe("/logs");
+  expect(await screen.findByText("No lines match")).toBeInTheDocument();
+  fireEvent.click(screen.getByRole("link", { name: "Smaug" }));
+  expect(window.location.pathname).toBe("/");
   expect(
     await screen.findByText("No app logged in this range"),
   ).toBeInTheDocument();
-  expect(screen.getByRole("link", { current: "page" })).toHaveTextContent(
-    "Overview",
+});
+
+test("the nav counts the new problems, anew after a decision", async () => {
+  vi.mocked(getProblemCount).mockResolvedValue(2);
+  vi.mocked(getProblems).mockResolvedValue(
+    problemList({ new: [problem("a")] }),
   );
-  fireEvent.click(screen.getByRole("link", { name: "Smaug" }));
+  render(<App />);
+  const nav = within(screen.getByRole("navigation"));
+  expect(
+    await nav.findByRole("link", { name: "Overview 2 new problems" }),
+  ).toBeInTheDocument();
+  // One that cannot be read stays as it was.
+  vi.mocked(getProblemCount).mockRejectedValueOnce(new Error("down"));
+  fireEvent.click(nav.getByRole("link", { name: "Logs" }));
   expect(await screen.findByText("No lines match")).toBeInTheDocument();
+  expect(nav.getByText("2")).toBeInTheDocument();
+
+  fireEvent.click(nav.getByRole("link", { name: /^Overview/ }));
+  vi.mocked(getProblemCount).mockResolvedValue(0);
+  fireEvent.click(await screen.findByRole("button", { name: "Done" }));
+  // None is no number.
+  expect(
+    await nav.findByRole("link", { name: "Overview" }),
+  ).toBeInTheDocument();
+});
+
+test("an old link to the logs shows them, in its place", async () => {
+  window.history.replaceState(null, "", "/?field=pattern%3Dabc&range=7d");
+  const entries = window.history.length;
+  render(<App />);
+  expect(await screen.findByText("No lines match")).toBeInTheDocument();
+  expect(window.location.pathname + window.location.search).toBe(
+    "/logs?field=pattern%3Dabc&range=7d",
+  );
+  expect(window.history.length).toBe(entries);
+  expect(getProblems).not.toHaveBeenCalled();
 });
 
 test("the nav leads to the statistics, the user area to the settings", async () => {

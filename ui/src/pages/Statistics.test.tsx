@@ -56,7 +56,6 @@ afterEach(() => {
 });
 
 const region = (name: string) => screen.getByRole("region", { name });
-const tile = (name: string) => screen.getByRole("group", { name });
 const button = (name: string) => screen.getByRole("button", { name });
 const chart = (section: string) => within(region(section)).getByRole("img");
 
@@ -89,21 +88,16 @@ test("shows every section with its key figures", async () => {
     "Volume by app",
     "Volume by host",
     "Storage",
-    "Patterns",
+    "Kinds of messages",
     "Pipeline",
   ]);
 
   expect(region("Versions")).toHaveTextContent(
     /Uptime 3 h 12 minVictoriaLogs v1\.56\.0Schema migration 3Agents 1 of 1 on 0\.6\.0/,
   );
-  expect(tile("Lines stored")).toHaveTextContent("4.8M30 d retention");
-  expect(tile("Lines today")).toHaveTextContent(/%.* vs\. yesterday by 16:50/);
-  expect(tile("Ingest rate now")).toHaveTextContent("0.1lines/slast 6 h");
-  expect(tile("Store size on disk")).toHaveTextContent(
-    "830MB172 bytes per line",
+  expect(region("Kinds of messages")).toHaveTextContent(
+    /168 kinds.*with a level.*4 ignored/,
   );
-  expect(tile("Patterns")).toHaveTextContent("1689 new in 24 h, 4 muted");
-  expect(tile("Hosts reporting")).toHaveTextContent("1 of 27 containers");
 
   // Without the steps that only feed the moving line.
   expect(region("Lines over time")).toHaveTextContent(
@@ -135,31 +129,6 @@ const steps = (start: string, seconds: number, infos: number[]) =>
     time: new Date(Date.parse(start) + i * seconds * 1000).toISOString(),
     info,
   }));
-
-test("lines today go by the clock, not by the running step's end", async () => {
-  // 14:05, the answer's last step ends at 01:00 tomorrow.
-  vi.setSystemTime("2026-12-27T13:05:00Z");
-  loadVolume.mockResolvedValue({
-    ...volume,
-    end: "2026-12-28T00:00:00Z",
-    stepSeconds: 43_200,
-    buckets: steps("2026-12-26T00:00:00Z", 43_200, [900, 900, 900, 600]),
-    leadSteps: 1,
-    hourly: {
-      start: "2026-12-25T23:00:00Z",
-      // 60 lines an hour, 55 in the first five minutes of this one.
-      buckets: steps("2026-12-25T23:00:00Z", 3600, [
-        ...Array<number>(38).fill(60),
-        55,
-      ]),
-    },
-  });
-  await loaded();
-  // 14 hours of 60 and the 55, against 14 hours and a twelfth of one.
-  expect(tile("Lines today")).toHaveTextContent(
-    "895+5.9 % vs. yesterday by 14:05",
-  );
-});
 
 const linesTip = (x: number) => {
   fireEvent.pointerMove(chart("Lines over time"), { clientX: x, clientY: 100 });
@@ -329,7 +298,7 @@ test("another range and a reload ask for both answers again", async () => {
   // The Logs page knows no 30 days.
   expect(screen.getByRole("link", { name: "flow" })).toHaveAttribute(
     "href",
-    "/?ownapp=flow&range=7d",
+    "/logs?ownapp=flow&range=7d",
   );
 
   fireEvent.click(button("Reload"));
@@ -347,18 +316,12 @@ test("without the counts the hub's own figures stay", async () => {
   const alert = await screen.findByRole("alert");
   expect(alert).toHaveTextContent("log store down");
   await screen.findByText("0.6.0", { selector: ".is-main" });
-  // The last reading, five minutes old, names its time.
-  for (const name of ["Lines stored", "Store size on disk"])
-    expect(tile(name)).toHaveTextContent("as of 27.12.2026 16:45");
-  expect(tile("Lines stored")).toHaveTextContent("4.8M");
-  expect(tile("Lines today")).toHaveTextContent("—");
   expect(chart("Ingest delay")).toBeInTheDocument();
   expect(region("Volume by app")).toHaveTextContent("Not loaded");
 
   fireEvent.click(within(alert).getByRole("button", { name: "Retry" }));
   await screen.findByRole("img", { name: /^Lines over time/ });
   expect(screen.queryByRole("alert")).toBeNull();
-  expect(tile("Lines stored")).not.toHaveTextContent("as of");
   expect(loadSystem).toHaveBeenCalledTimes(1);
 });
 
@@ -368,8 +331,6 @@ test("without the hub's figures the counts stay", async () => {
   const alert = await screen.findByRole("alert");
   expect(alert).toHaveTextContent("database is locked");
   await screen.findByRole("img", { name: /^Lines over time/ });
-  expect(tile("Lines today")).toHaveTextContent(/yesterday/);
-  expect(tile("Lines stored")).toHaveTextContent("—");
   expect(region("Pipeline")).toHaveTextContent("Not loaded");
 
   fireEvent.click(within(alert).getByRole("button", { name: "Retry" }));
@@ -400,21 +361,10 @@ test("a hidden level leaves the total", async () => {
   expect(chart("Lines over time")).toBeInTheDocument();
 });
 
-test("a log store never read shows no figures, an old reading its time", async () => {
+test("a log store never read has no version", async () => {
   loadSystem.mockResolvedValue(system({ logStore: null }));
-  const { unmount } = render(<StatisticsPage />);
-  await screen.findByText(/VictoriaLogs unknown/);
-  expect(tile("Lines stored")).toHaveTextContent("Lines stored—");
-  expect(tile("Store size on disk")).toHaveTextContent("Store size on disk—");
-  unmount();
-
-  loadSystem.mockResolvedValue(
-    system({
-      logStore: { ...systemJson.logStore, at: "2026-11-01T11:00:00Z" },
-    }),
-  );
-  await loaded();
-  expect(tile("Lines stored")).toHaveTextContent("as of 01.11.2026 12:00");
+  render(<StatisticsPage />);
+  expect(await screen.findByText(/VictoriaLogs unknown/)).toBeInTheDocument();
 });
 
 test("before the first samples it says since when they are collected", async () => {
@@ -497,7 +447,7 @@ test("every chart has a tooltip", async () => {
   );
   expect(tipOf("Volume by host", 200, 60)).toHaveTextContent(/^db1lines2,062/);
   expect(tipOf("Storage", 53, 50)).toHaveTextContent(/28 Novused406 MB/);
-  expect(tipOf("Patterns", 40, 50)).toHaveTextContent(/new patterns\d/);
+  expect(tipOf("Kinds of messages", 40, 50)).toHaveTextContent(/new kinds\d/);
 });
 
 test("a row leads to its lines, one without a name nowhere", async () => {
@@ -513,7 +463,7 @@ test("a row leads to its lines, one without a name nowhere", async () => {
   await loaded();
   expect(screen.getByRole("link", { name: "web1" })).toHaveAttribute(
     "href",
-    "/?host=web1&range=24h",
+    "/logs?host=web1&range=24h",
   );
   expect(screen.getByText("(no host)").closest("a")).toBeNull();
   const apps = within(region("Volume by app"));
@@ -536,5 +486,4 @@ test("an empty range draws no charts of nothing", async () => {
   render(<StatisticsPage />);
   expect(await screen.findAllByText("No lines in this range")).toHaveLength(4);
   expect(screen.getByText("No lines in the last 7 d")).toBeInTheDocument();
-  expect(tile("Lines today")).toHaveTextContent("0— vs. yesterday");
 });
