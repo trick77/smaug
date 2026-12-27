@@ -86,7 +86,8 @@ type fixture struct {
 	err    error         // what the store answers
 	block  chan struct{} // a save waits for it, nil = does not
 	saved  []store.StatSample
-	size   int64 // the log store's, 0 = cannot be read
+	size   int64         // the log store's, 0 = cannot be read
+	hold   chan struct{} // reading the size waits for it, nil = does not
 }
 
 func (fx *fixture) Write(p []byte) (int, error) {
@@ -115,10 +116,31 @@ func (fx *fixture) AddStatSample(ctx context.Context, s store.StatSample) error 
 }
 
 func (fx *fixture) storeBytes(context.Context) (int64, bool) {
-	fx.m.Current() // hangs if the meter's lock is held
+	fx.unsaved() // hangs if one of the meter's locks is held
+	fx.mu.Lock()
+	hold := fx.hold
+	fx.mu.Unlock()
+	if hold != nil {
+		<-hold
+	}
 	fx.mu.Lock()
 	defer fx.mu.Unlock()
 	return fx.size, fx.size != 0
+}
+
+func (fx *fixture) unsaved() []store.StatSample {
+	got, err := fx.m.Unsaved(func() error { return nil })
+	if err != nil {
+		fx.t.Errorf("Unsaved: %v", err)
+	}
+	return got
+}
+
+func (fx *fixture) wantUnsaved(when string, want ...store.StatSample) {
+	fx.t.Helper()
+	if got := fx.unsaved(); len(got)+len(want) > 0 && !reflect.DeepEqual(got, want) {
+		fx.t.Errorf("%s: unsaved %+v, want %+v", when, got, want)
+	}
 }
 
 func (fx *fixture) set(change func()) {
@@ -200,11 +222,8 @@ func TestRun_savesAtTheBoundary(t *testing.T) {
 		want := store.StatSample{Time: fx.start, BatchesOK: 2, BatchesRefused: 1, Lines: 6, Duplicates: 1, ECS: 3, Raw: 2,
 			Masked: 4, NotifySent: 2, NotifyFailed: 1, DelayCounts: make([]int64, Buckets)}
 		want.DelayCounts[0], want.DelayCounts[4] = 1, 1
-		current := fx.m.Current()
-		if !reflect.DeepEqual(current, want) {
-			t.Errorf("Current = %+v, want %+v", current, want)
-		}
-		current.DelayCounts[0] = 100 // a copy
+		fx.wantUnsaved("the running interval", want)
+		fx.unsaved()[0].DelayCounts[0] = 100 // a copy
 		wait(7*time.Minute - 1)
 		fx.wantSaved("before the boundary")
 		fx.set(func() { fx.size = 4096 })
@@ -212,8 +231,81 @@ func TestRun_savesAtTheBoundary(t *testing.T) {
 		size := int64(4096)
 		want.StoreBytes = &size
 		fx.wantSaved("at the boundary", want)
-		if got, want := fx.m.Current(), fx.sample(1, 0); !reflect.DeepEqual(got, want) {
-			t.Errorf("Current after the boundary = %+v, want %+v", got, want)
+		fx.wantUnsaved("after the boundary")
+	})
+}
+
+// An ended interval is unsaved while the size is read and as long as the database refuses it.
+func TestUnsaved_endedIntervals(t *testing.T) {
+	run(t, func(t *testing.T, fx *fixture) {
+		hold := make(chan struct{})
+		fx.set(func() { fx.hold, fx.err = hold, errors.New("disk full") })
+		fx.m.Accepted(oneLine())
+		wait(Interval)
+		fx.wantUnsaved("while the size is read", fx.sample(0, 1))
+		fx.set(func() { fx.hold = nil })
+		close(hold)
+		synctest.Wait()
+		fx.wantWarnings("the save", 1)
+		fx.wantUnsaved("refused", fx.sample(0, 1))
+		wait(Interval)
+		fx.m.Accepted(oneLine())
+		fx.wantUnsaved("with the running one", fx.sample(0, 1), fx.sample(2, 1))
+		fx.set(func() { fx.err = nil })
+		wait(Interval)
+		fx.wantSaved("once it works", fx.sample(0, 1), fx.sample(2, 1))
+		fx.wantUnsaved("once it works")
+	})
+}
+
+// A reader during a save waits for it, and sees the sample once.
+func TestUnsaved_duringASave(t *testing.T) {
+	for _, fail := range []error{nil, errors.New("disk full")} {
+		run(t, func(t *testing.T, fx *fixture) {
+			block := make(chan struct{})
+			fx.set(func() { fx.block, fx.err = block, fail })
+			fx.m.Accepted(oneLine())
+			wait(Interval) // the save has begun
+			var saved []store.StatSample
+			read := make(chan []store.StatSample)
+			go func() {
+				unsaved, _ := fx.m.Unsaved(func() error {
+					fx.set(func() { saved = slices.Clone(fx.saved) })
+					return nil
+				})
+				read <- unsaved
+			}()
+			close(block)
+			unsaved := <-read
+			if all := append(saved, unsaved...); !reflect.DeepEqual(all, []store.StatSample{fx.sample(0, 1)}) {
+				t.Errorf("save ends with %v: saved %+v, unsaved %+v, want the sample once", fail, saved, unsaved)
+			}
+		})
+	}
+}
+
+// An interval that ends while the saved samples are read is not saved before they are answered.
+func TestUnsaved_boundaryDuringTheRead(t *testing.T) {
+	run(t, func(t *testing.T, fx *fixture) {
+		fx.m.Accepted(oneLine())
+		unsaved, err := fx.m.Unsaved(func() error {
+			fx.wantSaved("before the boundary")
+			time.Sleep(Interval)
+			return nil
+		})
+		if want := []store.StatSample{fx.sample(0, 1)}; err != nil || !reflect.DeepEqual(unsaved, want) {
+			t.Errorf("Unsaved = %+v, %v, want %+v", unsaved, err, want)
+		}
+		synctest.Wait()
+		fx.wantSaved("afterwards", fx.sample(0, 1))
+	})
+}
+
+func TestUnsaved_readFails(t *testing.T) {
+	run(t, func(t *testing.T, fx *fixture) {
+		down := errors.New("down")
+		if got, err := fx.m.Unsaved(func() error { return down }); got != nil || !errors.Is(err, down) {
+			t.Errorf("Unsaved = %+v, %v, want the read's error", got, err)
 		}
 	})
 }
@@ -310,7 +402,7 @@ func TestMeter_concurrent(t *testing.T) {
 				for range each {
 					fx.m.Accepted(oneLine())
 					fx.m.Refused()
-					fx.m.Current()
+					fx.unsaved()
 					time.Sleep(Interval / 20) // meets the flush at every boundary
 				}
 			})

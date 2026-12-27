@@ -72,6 +72,7 @@ test("lists the channels and says which are on", async () => {
   channels.mockResolvedValue([
     ...fixture.channels,
     { type: "ntfy", label: "phone", on: true },
+    { type: "ntfy", label: "ntfy 2", on: true },
   ]);
   open("/settings/notifications");
   const items = (await screen.findByText(/pushover/)).closest("ul")!;
@@ -79,7 +80,7 @@ test("lists the channels and says which are on", async () => {
     within(items)
       .getAllByRole("listitem")
       .map((li) => li.textContent),
-  ).toEqual(["pushover on", "ntfy off", "ntfy (phone) on"]);
+  ).toEqual(["pushover on", "ntfy off", "ntfy (phone) on", "ntfy 2 on"]);
   expect(screen.getByText("BACKEND_NOTIFY_URLS")).toBeInTheDocument();
   expect(
     screen.getByText("New warning and error patterns"),

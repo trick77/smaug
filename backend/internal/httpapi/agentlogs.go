@@ -3,6 +3,7 @@ package httpapi
 import (
 	"context"
 	"errors"
+	"io"
 	"maps"
 	"net/http"
 	"os"
@@ -271,12 +272,29 @@ func (a *api) insert(ctx context.Context, res ingest.Result) error {
 	return a.d.InsertLogs(ctx, ingest.StreamFields, res.Records)
 }
 
+// faultReader notes whether reading r failed before its end, other than at the size limit. The decoder's error does not
+// tell: a body cut off by the connection and a whole one with half a batch in it are both an unexpected EOF there.
+type faultReader struct {
+	r     io.Reader
+	broke bool
+}
+
+func (f *faultReader) Read(p []byte) (int, error) {
+	n, err := f.r.Read(p)
+	var overLimit *http.MaxBytesError
+	if err != nil && err != io.EOF && !errors.As(err, &overLimit) {
+		f.broke = true
+	}
+	return n, err
+}
+
 // readBatch reads the request's batch until deadline and checks it; when it cannot, it answers and returns false. New's
 // chain limits the body to agentwire.MaxLogsBody.
 func (a *api) readBatch(w http.ResponseWriter, r *http.Request, deadline time.Time) (agentwire.Batch, bool) {
-	// For good: the agent drops the batch.
+	body := &faultReader{r: r.Body}
+	// For good: the agent drops the batch. Counted unless the connection broke, which says nothing about the batch.
 	refuse := func(status int, msg string) (agentwire.Batch, bool) {
-		if a.d.Meter != nil {
+		if a.d.Meter != nil && !body.broke && r.Context().Err() == nil {
 			a.d.Meter.Refused()
 		}
 		httpx.WriteError(w, status, msg)
@@ -287,7 +305,7 @@ func (a *api) readBatch(w http.ResponseWriter, r *http.Request, deadline time.Ti
 	}
 	rc := http.NewResponseController(w)
 	_ = rc.SetReadDeadline(deadline) // not supported by a test's recorder
-	b, err := agentwire.DecodeBatch(r.Body)
+	b, err := agentwire.DecodeBatch(body)
 	// Off again: net/http watches the connection while the handler runs and would take the deadline for a gone client.
 	_ = rc.SetReadDeadline(time.Time{})
 	var overLimit *http.MaxBytesError

@@ -1,8 +1,10 @@
 // What the charts share on screen: frame, tooltip, axes, names at the right
 // end.
 import {
+  useEffect,
   useLayoutEffect,
   useRef,
+  useState,
   type PointerEvent,
   type ReactNode,
 } from "react";
@@ -31,7 +33,8 @@ export function Hatch({ id }: { id: string }) {
 }
 
 // Frame is a chart's drawing with what lies above it. onPoint gets the
-// pointer's place in it, nothing once it left.
+// pointer's place in it, nothing once it left. A finger always leaves when it
+// lifts: its place holds until a tap elsewhere or a scroll.
 export function Frame({
   boxRef,
   width,
@@ -50,17 +53,39 @@ export function Frame({
   above?: ReactNode;
   children: ReactNode;
 }) {
+  // This frame's element while a finger's place holds.
+  const [touched, setTouched] = useState<Element>();
   const move = (e: PointerEvent) => {
     const { left, top } = e.currentTarget.getBoundingClientRect();
+    setTouched(e.pointerType === "touch" ? e.currentTarget : undefined);
     onPoint({ x: e.clientX - left, y: e.clientY - top });
   };
+  useEffect(() => {
+    if (!touched) return;
+    const leave = () => {
+      setTouched(undefined);
+      onPoint();
+    };
+    const down = (e: Event) => {
+      if (!touched.contains(e.target as Node)) leave();
+    };
+    document.addEventListener("pointerdown", down);
+    // Captured: a scroll does not bubble.
+    document.addEventListener("scroll", leave, true);
+    return () => {
+      document.removeEventListener("pointerdown", down);
+      document.removeEventListener("scroll", leave, true);
+    };
+  }, [touched, onPoint]);
   return (
     <div
       ref={boxRef}
       className="chart"
       onPointerDown={move}
       onPointerMove={move}
-      onPointerLeave={() => onPoint()}
+      onPointerLeave={(e) => {
+        if (e.pointerType !== "touch") onPoint();
+      }}
     >
       <svg
         role="img"

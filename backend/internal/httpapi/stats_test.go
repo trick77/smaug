@@ -286,7 +286,7 @@ func TestSystemStats_patterns(t *testing.T) {
 	fx.now = fx.now.Add(20 * time.Minute)
 	fx.addPattern(t, store.Pattern{ID: "old", Level: "error"})
 	fx.addPattern(t, store.Pattern{ID: "first hour", FirstSeen: fx.now.Add(-719 * time.Hour)})
-	fx.addPattern(t, store.Pattern{ID: "now", Level: "warn", FirstSeen: fx.now})
+	fx.addPattern(t, store.Pattern{ID: "now", Level: "warn", FirstSeen: fx.now, Silent: true}) // as without channels
 	fx.mute(t, "old")
 	got := fx.system(t, "24h").Patterns
 	hourly := got.NewHourly
@@ -339,6 +339,43 @@ func TestSystemStats_runningSample(t *testing.T) {
 	}
 	if want := []storageDay{{logTime(running), 9}}; !slices.Equal(got.Storage, want) {
 		t.Errorf("storage = %v, want %v", got.Storage, want)
+	}
+}
+
+// Intervals that ended but are not saved yet count too, one of them on top of what a run before stored.
+func TestSystemStats_unsavedSamples(t *testing.T) {
+	var m *meter.Meter
+	fx := newFixture(t, withMeter(&m)) // its Run is not called, so nothing gets saved
+	first := fx.now
+	fx.addSample(t, store.StatSample{Time: first, BatchesOK: 1, Lines: 10}, map[int]int64{0: 10})
+	fx.addSample(t, store.StatSample{Time: first.Add(meter.Interval), BatchesOK: 1, Lines: 100}, nil)
+	for i, lines := range []int64{1, 0, 1000, 10000} {
+		fx.now = first.Add(time.Duration(i) * meter.Interval)
+		if lines > 0 {
+			m.Accepted(meter.Tally{Lines: lines})
+		}
+	}
+	got := fx.system(t, "24h")
+	if p := got.Pipeline; p.Lines != 11111 || p.BatchesAccepted != 5 {
+		t.Errorf("pipeline = %+v, want 11111 lines in 5 batches", p)
+	}
+	if *got.SamplesSince != logTime(first) {
+		t.Errorf("since %s, want %s", *got.SamplesSince, logTime(first))
+	}
+	want := []float64{11.0 / 600, 100.0 / 600, 1000.0 / 600, 10000}
+	if r := got.Rate.Recent[recentIntervals-4:]; !slices.Equal(r, want) {
+		t.Errorf("recent = %v, want %v", r, want)
+	}
+}
+
+func TestSumOf_storeBytes(t *testing.T) {
+	older, later := int64(1), int64(2)
+	a, b := store.StatSample{StoreBytes: &older}, store.StatSample{StoreBytes: &later}
+	if got := sumOf(a, b).StoreBytes; got != &later {
+		t.Errorf("size = %v, want the later one", got)
+	}
+	if got := sumOf(a, store.StatSample{}).StoreBytes; got != &older {
+		t.Errorf("size = %v, want the only one", got)
 	}
 }
 
