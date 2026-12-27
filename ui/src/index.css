@@ -1298,16 +1298,6 @@ body {
   .pb-error .error-note {
     margin: 0;
   }
-  .pb-none {
-    padding: 34px 18px;
-    color: var(--color-muted);
-    text-align: center;
-  }
-  .pb-none b {
-    display: block;
-    color: var(--color-ink);
-    font: 500 20px/1.4 var(--font-serif);
-  }
   .pb-single {
     margin-bottom: 14px;
   }

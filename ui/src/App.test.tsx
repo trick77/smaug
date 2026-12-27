@@ -96,7 +96,7 @@ const rowOf = (name: string) => within(screen.getByText(name).closest("tr")!);
 test("opens on the overview; the nav leads to the hosts", async () => {
   hosts.mockResolvedValue([]);
   render(<App />);
-  expect(await screen.findByText("Nothing new to look at")).toBeInTheDocument();
+  expect(await screen.findByText("No new problems")).toBeInTheDocument();
   expect(await screen.findByText("jan")).toBeInTheDocument();
   const form = screen.getByRole("button", { name: "Log out" }).closest("form");
   expect(form).toHaveAttribute("method", "post");

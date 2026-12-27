@@ -154,6 +154,12 @@ test("five first, then all; another app starts short again", async () => {
   expect(screen.queryByText("p5 42")).toBeNull();
 });
 
+test("without a new problem the title says so, no empty panel follows", async () => {
+  await open(problemList());
+  expect(title()).toBe("No new problems");
+  expect(document.querySelector(".panel")).toBeNull();
+});
+
 test("the lists below are closed, each with its own actions", async () => {
   await open(
     problemList({
@@ -164,7 +170,6 @@ test("the lists below are closed, each with its own actions", async () => {
     }),
   );
   expect(title()).toBe("No new problems");
-  expect(screen.getByText("Nothing new to look at")).toBeInTheDocument();
   expect(screen.getByText(/There are more/)).toBeInTheDocument();
   for (const [name, line, want] of [
     ["Known, still going on", "k 42", ["Done", "Ignore"]],
@@ -215,7 +220,7 @@ test("a decision that failed stays at its row and can be tried again", async () 
   expect(load).toHaveBeenCalledTimes(1);
   load.mockResolvedValue(problemList());
   fireEvent.click(within(alert).getByRole("button", { name: "Retry" }));
-  expect(await screen.findByText("Nothing new to look at")).toBeInTheDocument();
+  expect(await screen.findByText("No new problems")).toBeInTheDocument();
   expect(save.mock.calls).toEqual([
     ["a", "ignored"],
     ["a", "ignored"],
@@ -314,7 +319,7 @@ test("a link to a problem that is gone says so", async () => {
 test("the answer to another link does not call this one's problem gone", async () => {
   load.mockResolvedValue(problemList());
   const { rerender } = render(<Page />);
-  await screen.findByText("Nothing new to look at");
+  await screen.findByText("No new problems");
   load.mockRejectedValue(new Error("down"));
   rerender(<Page asked="d" />);
   await screen.findByRole("alert");

@@ -448,18 +448,11 @@ export function Problems({
           )}
         </div>
       )}
-      {lists && (
+      {lists && lists.fresh.length > 0 && (
         <div className="panel">
-          {lists.fresh.length === 0 ? (
-            <p className="pb-none">
-              <b>Nothing new to look at</b>
-              New errors and warnings show up here.
-            </p>
-          ) : (
-            <ul>
-              {(full ? lists.fresh : lists.fresh.slice(0, shownFirst)).map(row)}
-            </ul>
-          )}
+          <ul>
+            {(full ? lists.fresh : lists.fresh.slice(0, shownFirst)).map(row)}
+          </ul>
           {lists.fresh.length > shownFirst && (
             <div className="older">
               <button
