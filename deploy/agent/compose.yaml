@@ -8,8 +8,8 @@
 # replacing the socket file). Hence a read-only, capability-less container that listens on nothing: no ports, no
 # healthcheck.
 #
-# It collects the log of every container on the host except those labelled `smaug.exclude=true` (e.g. a proxy whose log
-# is an access log). Labels are fixed when a container is created: set it in that service's compose file and re-create.
+# It collects the log of every container on the host; the label `smaug.exclude=true` takes one out. Labels are fixed when
+# a container is created: set it in that service's compose file and re-create.
 services:
   smaug-agent:
     image: ghcr.io/trick77/smaug-agent:latest

@@ -1,6 +1,6 @@
 # Smaug
 
-Collects the app logs of self-hosted services (netra, ipverse-core, trakk, flow, …), makes them searchable, later analyses them. App logs only, never access logs.
+Collects the app logs of self-hosted services (netra, ipverse-core, trakk, flow, …), makes them searchable, later analyses them. A reverse proxy's log too, access lines included: certificate (ACME) errors stand only there, and access lines show why a request never reached the container behind it (no router, 502/504, auth redirect).
 
 ## Components
 
@@ -22,7 +22,7 @@ Collects the app logs of self-hosted services (netra, ipverse-core, trakk, flow,
 - Commit subjects + PR titles: Go style `area: what` (`hub: …`, `agent: …`, `ui: …`, `repo: …`), gated by ship.
 - Fresh clone: `make hooks` before the first push (no Makefile: `go run github.com/trick77/ship@master hooks`; check, conform and init install it too); without the pre-push hook a push skips the gate.
 - Env vars: `BACKEND_*` (hub), `AGENT_*` (agent), never the project name. DB file and cookies carry no product name either.
-- Container label `smaug.exclude=true` takes a container out: for access logs (a proxy).
+- Container label `smaug.exclude=true` takes a container out of collection: the owner's choice per container, not meant for a proxy.
 - No README, no LICENSE on purpose.
 - UI name is "Smaug" (capital S) wherever it is visible; repo, module and image stay lowercase.
 - `docs/schema.md` = `TestSchemaDoc` golden (in `backend/`: `SCHEMADOC_UPDATE=1 go test ./... -run TestSchemaDoc`); regen after a migration or model.go change. model.go holds only row types, each with its `Table:` line.
