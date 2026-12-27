@@ -222,6 +222,7 @@ type systemStats struct {
 	Patterns     patternStats  `json:"patterns"`
 	SamplesSince *string       `json:"samplesSince"` // nil before anything was measured
 	Rate         rateStats     `json:"rate"`
+	Requests     requestStats  `json:"requests"`
 	Delay        []delayStep   `json:"delay"` // one per step of the range
 	DelayTotal   delayStats    `json:"delayTotal"`
 	Storage      []storageDay  `json:"storage"` // a day without a reading is missing
@@ -271,6 +272,12 @@ type hourlyNew struct {
 type rateStats struct {
 	LinesPerSecond float64   `json:"linesPerSecond"` // over the running interval and the one before
 	Recent         []float64 `json:"recent"`         // per interval, the running one last
+}
+
+// requestStats is the agents' requests, over the same times as rateStats.
+type requestStats struct {
+	PerMinute float64   `json:"perMinute"`
+	Recent    []float64 `json:"recent"`
 }
 
 // delayStats is how long lines took to the hub, nil without lines.
@@ -335,7 +342,10 @@ func (a *api) getSystemStats(w http.ResponseWriter, r *http.Request) {
 		s := logTime(since)
 		answer.SamplesSince = &s
 	}
-	answer.Rate = rateOf(samples, now)
+	answer.Rate.LinesPerSecond, answer.Rate.Recent = rateOf(samples, now, time.Second,
+		func(s store.StatSample) int64 { return s.Lines })
+	answer.Requests.PerMinute, answer.Requests.Recent = rateOf(samples, now, time.Minute,
+		func(s store.StatSample) int64 { return s.Requests })
 	answer.Delay, answer.DelayTotal = delaysOf(samples, start, end, sw.step)
 	answer.Storage = storageOf(samples, storageStart)
 	answer.Pipeline = pipelineOf(samples, now.Add(-pipelineRange))
@@ -433,6 +443,7 @@ func sumOf(a, b store.StatSample) store.StatSample {
 	a.Masked += b.Masked
 	a.NotifySent += b.NotifySent
 	a.NotifyFailed += b.NotifyFailed
+	a.Requests += b.Requests
 	delays := make([]int64, meter.Buckets)
 	addDelays(delays, a.DelayCounts)
 	addDelays(delays, b.DelayCounts)
@@ -447,24 +458,32 @@ func addDelays(sum, counts []int64) {
 	}
 }
 
-func rateOf(samples []store.StatSample, now time.Time) rateStats {
+// rateOf is what count reads from the samples, per unit: the mean over the running interval and the one before, and one
+// value per recent interval, the running one last.
+func rateOf(samples []store.StatSample, now time.Time, unit time.Duration, count func(store.StatSample) int64) (
+	mean float64, recent []float64) {
 	running := now.Truncate(meter.Interval)
 	first := running.Add(-(recentIntervals - 1) * meter.Interval)
-	var lines [recentIntervals]int64
+	var counts [recentIntervals]int64
 	for _, s := range samples {
 		if i := int(s.Time.Sub(first) / meter.Interval); !s.Time.Before(first) && i < recentIntervals {
-			lines[i] += s.Lines
+			counts[i] += count(s)
 		}
 	}
+	per := func(n int64, d time.Duration) float64 { return float64(n) / (d.Seconds() / unit.Seconds()) }
 	const last = recentIntervals - 1
-	elapsed := max(now.Sub(running).Seconds(), 1) // not 0 as it begins
-	out := rateStats{Recent: make([]float64, recentIntervals),
-		LinesPerSecond: float64(lines[last-1]+lines[last]) / (meter.Interval.Seconds() + elapsed)}
-	for i, n := range lines {
-		out.Recent[i] = float64(n) / meter.Interval.Seconds()
+	elapsed := max(now.Sub(running), time.Second) // not 0 as it begins
+	recent = make([]float64, recentIntervals)
+	for i, n := range counts {
+		recent[i] = per(n, meter.Interval)
 	}
-	out.Recent[last] = float64(lines[last]) / elapsed
-	return out
+	// Over one unit at least, what is missing of it at the rate before: a single hello in the interval's first second is
+	// not 60 a minute, nor is a steady rate a drop.
+	recent[last] = per(counts[last], max(elapsed, unit))
+	if elapsed < unit {
+		recent[last] += recent[last-1] * float64(unit-elapsed) / float64(unit)
+	}
+	return per(counts[last-1]+counts[last], meter.Interval+elapsed), recent
 }
 
 // delaysOf reads the delays per step of [start, end) and over all of it.

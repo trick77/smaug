@@ -20,8 +20,8 @@ func (s *Store) AddStatSample(ctx context.Context, sm StatSample) error {
 	}
 	// One statement that writes, no read before it: see PutCursors.
 	_, err := s.db.ExecContext(ctx, `INSERT INTO stat_sample AS old (time, batches_ok, batches_refused, lines, duplicates,
-			ecs, raw, masked, notify_sent, notify_failed, delay_counts, store_bytes)
-		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			ecs, raw, masked, notify_sent, notify_failed, requests, delay_counts, store_bytes)
+		VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		ON CONFLICT (time) DO UPDATE SET
 			batches_ok = old.batches_ok + excluded.batches_ok,
 			batches_refused = old.batches_refused + excluded.batches_refused,
@@ -32,6 +32,7 @@ func (s *Store) AddStatSample(ctx context.Context, sm StatSample) error {
 			masked = old.masked + excluded.masked,
 			notify_sent = old.notify_sent + excluded.notify_sent,
 			notify_failed = old.notify_failed + excluded.notify_failed,
+			requests = old.requests + excluded.requests,
 			delay_counts = (SELECT json_group_array(n ORDER BY bucket) FROM (
 				SELECT key AS bucket, sum(value) AS n FROM (
 					SELECT key, value FROM json_each(old.delay_counts)
@@ -39,14 +40,15 @@ func (s *Store) AddStatSample(ctx context.Context, sm StatSample) error {
 				GROUP BY key)),
 			store_bytes = coalesce(excluded.store_bytes, old.store_bytes)`,
 		sm.Time.Unix(), sm.BatchesOK, sm.BatchesRefused, sm.Lines, sm.Duplicates, sm.ECS, sm.Raw, sm.Masked,
-		sm.NotifySent, sm.NotifyFailed, string(delays), sm.StoreBytes)
+		sm.NotifySent, sm.NotifyFailed, sm.Requests, string(delays), sm.StoreBytes)
 	return err
 }
 
 // StatSamples lists the samples with from <= Time < to, the oldest first.
 func (s *Store) StatSamples(ctx context.Context, from, to time.Time) ([]StatSample, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT time, batches_ok, batches_refused, lines, duplicates, ecs, raw, masked,
-		notify_sent, notify_failed, delay_counts, store_bytes FROM stat_sample WHERE time >= ? AND time < ? ORDER BY time`,
+		notify_sent, notify_failed, requests, delay_counts, store_bytes
+		FROM stat_sample WHERE time >= ? AND time < ? ORDER BY time`,
 		from.Unix(), to.Unix())
 	if err != nil {
 		return nil, err
@@ -60,7 +62,7 @@ func (s *Store) StatSamples(ctx context.Context, from, to time.Time) ([]StatSamp
 			delays string
 		)
 		if err := rows.Scan(&start, &sm.BatchesOK, &sm.BatchesRefused, &sm.Lines, &sm.Duplicates, &sm.ECS, &sm.Raw,
-			&sm.Masked, &sm.NotifySent, &sm.NotifyFailed, &delays, &sm.StoreBytes); err != nil {
+			&sm.Masked, &sm.NotifySent, &sm.NotifyFailed, &sm.Requests, &delays, &sm.StoreBytes); err != nil {
 			return nil, err
 		}
 		sm.Time = time.Unix(start, 0).UTC()

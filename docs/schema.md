@@ -137,6 +137,7 @@ Go types:
 | `notify_failed` | INTEGER | no | `0` |  |
 | `delay_counts` | TEXT | no |  |  |
 | `store_bytes` | INTEGER | yes |  |  |
+| `requests` | INTEGER | no | `0` |  |
 
 ## Diagram
 
@@ -203,6 +204,7 @@ erDiagram
         INTEGER notify_failed
         TEXT delay_counts
         INTEGER store_bytes
+        INTEGER requests
     }
     log_cursor }o--|| host : "host_id"
 ```

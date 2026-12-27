@@ -864,7 +864,8 @@ func withMeter(m **meter.Meter) func(*Deps) {
 	}
 }
 
-// wantCounted compares what the meter counted in its first interval, delays by bucket.
+// wantCounted compares what the meter counted in its first interval, delays by bucket. Requests are left to
+// TestAgentRequests_counted.
 func wantCounted(t *testing.T, when string, m *meter.Meter, want store.StatSample, delays map[int]int64) {
 	t.Helper()
 	unsaved, err := m.Unsaved(func() error { return nil })
@@ -875,12 +876,47 @@ func wantCounted(t *testing.T, when string, m *meter.Meter, want store.StatSampl
 	if len(unsaved) > 0 {
 		got = unsaved[0]
 	}
+	got.Requests = 0
 	want.Time, want.DelayCounts = got.Time, make([]int64, meter.Buckets)
 	for i, n := range delays {
 		want.DelayCounts[i] = n
 	}
 	if !reflect.DeepEqual(got, want) {
 		t.Errorf("%s: counted %+v, want %+v", when, got, want)
+	}
+}
+
+// Every route of the agents counts, whatever the answer, but only with a host's token.
+func TestAgentRequests_counted(t *testing.T) {
+	var m *meter.Meter
+	down := errors.New("down")
+	fx := newFixture(t, withInsert(func(context.Context, []string, []logdb.Record) error { return down }), withMeter(&m))
+	cursors := func(token string) *httptest.ResponseRecorder {
+		return fx.do(http.MethodGet, agentwire.CursorsPath, "", "Authorization", "Bearer "+token)
+	}
+	var want int64
+	for _, tc := range []struct {
+		what  string
+		do    func() *httptest.ResponseRecorder
+		code  int
+		count int64
+	}{
+		{"hello", func() *httptest.ResponseRecorder { return fx.hello(t, hostToken, validHello()) }, http.StatusNoContent, 1},
+		{"cursors", func() *httptest.ResponseRecorder { return cursors(hostToken) }, http.StatusOK, 1},
+		{"batch to retry", func() *httptest.ResponseRecorder { return fx.post(hostToken, encode(t, batch(line(0, "stdout", "a")))) },
+			http.StatusServiceUnavailable, 1},
+		{"bad batch", func() *httptest.ResponseRecorder { return fx.post(hostToken, []byte("garbage")) }, http.StatusBadRequest, 1},
+		{"unknown token", func() *httptest.ResponseRecorder { return cursors("agt_other") }, http.StatusUnauthorized, 0},
+		{"no token", func() *httptest.ResponseRecorder { return fx.do(http.MethodPost, agentwire.Path, "{}") }, http.StatusUnauthorized, 0},
+	} {
+		if rec := tc.do(); rec.Code != tc.code {
+			t.Errorf("%s = %d, want %d", tc.what, rec.Code, tc.code)
+		}
+		want += tc.count
+		unsaved, err := m.Unsaved(func() error { return nil })
+		if err != nil || len(unsaved) != 1 || unsaved[0].Requests != want {
+			t.Errorf("%s: counted %+v, %v, want %d requests", tc.what, unsaved, err, want)
+		}
 	}
 }
 
