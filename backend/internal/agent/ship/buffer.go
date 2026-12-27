@@ -147,6 +147,9 @@ func (b *buffer) take() (agentwire.Batch, int) {
 				ID: e.src.id, Name: e.src.name, Image: e.src.image, Runtime: e.src.runtime})
 		}
 		batch.Containers[i].Lines = append(batch.Containers[i].Lines, e.line)
+		if e.line.Masked {
+			batch.Masked++
+		}
 		n++
 		text += len(e.line.Text)
 	}

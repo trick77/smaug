@@ -226,7 +226,7 @@ func TestGolden_lines(t *testing.T) {
 func TestGolden_keyTooShort(t *testing.T) {
 	for n, want := range map[int]bool{19: false, 20: true} {
 		key := "s" + "k-" + strings.Repeat("a", n)
-		if got := redact(key); (got != key) != want {
+		if got, masked := redact(key); masked != want {
 			t.Errorf("%d characters: %s, want masked %t", n, got, want)
 		}
 	}

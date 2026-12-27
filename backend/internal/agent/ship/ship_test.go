@@ -557,6 +557,42 @@ func TestStatus_reached(t *testing.T) {
 	expect("b forgotten")
 }
 
+// Each batch counts the masked lines it holds, not those of the batch ahead or still in the buffer.
+func TestBuffer_countsMasked(t *testing.T) {
+	drain := make(chan struct{})
+	close(drain)
+	for name, tc := range map[string]struct {
+		entries int
+		masked  []int // which entries
+		want    []int // per batch
+	}{
+		"one batch":   {3, []int{0, 2}, []int{2}},
+		"two batches": {agentwire.BatchLines + 5, []int{0, agentwire.BatchLines - 1, agentwire.BatchLines, agentwire.BatchLines + 2, agentwire.BatchLines + 4}, []int{2, 3}},
+		"none":        {3, nil, []int{0}},
+	} {
+		t.Run(name, func(t *testing.T) {
+			b := newBuffer(64 << 20)
+			for i := range tc.entries {
+				l := agentwire.Line{Masked: slices.Contains(tc.masked, i)}
+				if err := b.push(t.Context(), &source{id: fmt.Sprint(i % 2)}, l); err != nil {
+					t.Fatal(err)
+				}
+			}
+			var got []int
+			for {
+				batch, _, ok := b.next(t.Context(), drain)
+				if !ok {
+					break
+				}
+				got = append(got, batch.Masked)
+			}
+			if !slices.Equal(got, tc.want) {
+				t.Errorf("masked per batch %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
 func TestBuffer_batchLimits(t *testing.T) {
 	src := func(i int) *source { return &source{id: fmt.Sprint(i)} }
 	big := strings.Repeat("x", agentwire.MaxLineBytes)

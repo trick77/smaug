@@ -51,6 +51,8 @@ var ErrTooLarge = errors.New("batch too large")
 type Batch struct {
 	Schema     int              `json:"schema"`
 	Containers []ContainerLines `json:"containers"`
+	// Masked is how many of the lines the agent's secret masking changed. An agent older than this field sends none.
+	Masked int `json:"masked,omitempty"`
 }
 
 // ContainerLines is one container's lines in the order the runtime delivered them: ascending by position only within
@@ -69,6 +71,7 @@ type Line struct {
 	N      int       `json:"n"`
 	Stream string    `json:"stream"` // stdout | stderr
 	Text   string    `json:"text"`
+	Masked bool      `json:"-"` // the agent's own mark for Batch.Masked, never on the wire
 }
 
 // Cursor is a position in one stream of one container's log: the runtime's timestamp (nanoseconds) and the running

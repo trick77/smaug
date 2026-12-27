@@ -180,16 +180,47 @@ func TestParamScanner_isLinear(t *testing.T) {
 
 func TestSecretParams(t *testing.T) {
 	for name := range secretParams {
-		if in, want := "/x?"+name+"=abc", "/x?"+name+"=[redacted]"; redact(in) != want {
-			t.Errorf("redact(%s) = %s, want %s", in, redact(in), want)
+		if in, want := "/x?"+name+"=abc", "/x?"+name+"=[redacted]"; redacted(in) != want {
+			t.Errorf("redact(%s) = %s, want %s", in, redacted(in), want)
 		}
 	}
 }
 
+// redacted is redact's text alone.
+func redacted(text string) string {
+	masked, _ := redact(text)
+	return masked
+}
+
 func TestRedact(t *testing.T) {
 	for name, tc := range redactCases() {
-		if got := redact(tc.in); got != tc.want {
+		got, changed := redact(tc.in)
+		if got != tc.want {
 			t.Errorf("%s: redact(%s) =\n%s, want\n%s", name, tc.in, got, tc.want)
+		}
+		if changed != (tc.in != tc.want) {
+			t.Errorf("%s: redact(%s) reports changed = %t", name, tc.in, changed)
+		}
+	}
+}
+
+func TestRedact_changed(t *testing.T) {
+	for name, tc := range map[string]struct {
+		in            string
+		mayMask, want bool
+	}{
+		"masked":                {`auth: Bearer abc`, true, true},
+		"clean":                 {`GET /x 200`, false, false},
+		"trigger, no secret":    {`api_key`, true, false},
+		"trigger in JSON":       {`{"url":"postgres://db:5432/x","a":"\u00e4\/"}`, true, false},
+		"masked by the app":     {`/x?token=[redacted]&b=2`, true, false},
+		"mask as long as value": {`/x?token=0123456789`, true, true},
+	} {
+		if got := mayMask(tc.in); got != tc.mayMask {
+			t.Errorf("%s: mayMask(%s) = %t, want %t", name, tc.in, got, tc.mayMask)
+		}
+		if got, changed := redact(tc.in); changed != tc.want {
+			t.Errorf("%s: redact(%s) = %s, %t, want %t", name, tc.in, got, changed, tc.want)
 		}
 	}
 }
@@ -204,7 +235,7 @@ func fullLine() redactCase {
 // The hub stores an ECS line over MaxLineBytes raw: a mask longer than its secret must not push one over.
 func TestRedact_keepsTheLineLimit(t *testing.T) {
 	tc := fullLine()
-	if got := redact(tc.in); got != tc.want {
+	if got := redacted(tc.in); got != tc.want {
 		t.Errorf("redact = %.40s… %d bytes, want %.40s… %d bytes", got, len(got), tc.want, len(tc.want))
 	}
 }
@@ -249,7 +280,7 @@ func secretLines() []string {
 
 func TestRedact_shortcutFindsEverySecret(t *testing.T) {
 	for _, in := range secretLines() {
-		got, want := redact(in), redactSlow(in)
+		got, want := redacted(in), redactSlow(in)
 		if got != want {
 			t.Errorf("redact(%q) =\n%q, without the shortcut\n%q", in, got, want)
 		}
@@ -258,11 +289,11 @@ func TestRedact_shortcutFindsEverySecret(t *testing.T) {
 		}
 	}
 	for name, tc := range redactCases() {
-		if got, want := redact(tc.in), redactSlow(tc.in); got != want {
+		if got, want := redacted(tc.in), redactSlow(tc.in); got != want {
 			t.Errorf("%s: redact(%q) =\n%q, without the shortcut\n%q", name, tc.in, got, want)
 		}
 	}
-	if in := fullLine().in; redact(in) != redactSlow(in) {
+	if in := fullLine().in; redacted(in) != redactSlow(in) {
 		t.Error("a full line differs without the shortcut")
 	}
 }
@@ -279,7 +310,7 @@ func FuzzRedact(f *testing.F) {
 		if len(s) > agentwire.MaxLineBytes {
 			t.Skip("no line is longer")
 		}
-		if got, want := redact(s), redactSlow(s); got != want {
+		if got, want := redacted(s), redactSlow(s); got != want {
 			t.Errorf("redact(%q) =\n%q, without the shortcut\n%q", s, got, want)
 		}
 	})
@@ -296,7 +327,9 @@ func TestRedact_cleanLineAllocatesNothing(t *testing.T) {
 func TestLogs_redacts(t *testing.T) {
 	r := logOf(t, false, []msg{{at(1), frameStdout, "Bearer abc\n"}, {at(1), frameStdout, "b\n"},
 		{at(2), frameStderr, `{"message":"Bearer abc"}` + "\n"}})
-	wantLines(t, "all", mustRead(t, r, LogOptions{}), []agentwire.Line{
+	want := []agentwire.Line{
 		line(1, 0, agentwire.StreamStdout, "[redacted]"), line(1, 1, agentwire.StreamStdout, "b"),
-		line(2, 0, agentwire.StreamStderr, `{"message":"[redacted]"}`)})
+		line(2, 0, agentwire.StreamStderr, `{"message":"[redacted]"}`)}
+	want[0].Masked, want[2].Masked = true, true
+	wantLines(t, "all", mustRead(t, r, LogOptions{}), want)
 }

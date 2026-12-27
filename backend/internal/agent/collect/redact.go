@@ -46,11 +46,14 @@ func compileOwnTokens() *regexp.Regexp {
 // match could run on to an @ in a later field and merge the two. All but the masked strings stays as written.
 //
 // The result stays within agentwire.MaxLineBytes: the hub stores a longer ECS line raw, its level and fields lost.
-func redact(text string) string {
+//
+// changed reports whether the result differs from text.
+func redact(text string) (masked string, changed bool) {
 	if !mayMask(text) {
-		return text
+		return text, false
 	}
-	return redactSlow(text)
+	masked = redactSlow(text)
+	return masked, masked != text
 }
 
 // mayMask reports whether redactSlow could change text, a line of at most agentwire.MaxLineBytes. False is a promise,
