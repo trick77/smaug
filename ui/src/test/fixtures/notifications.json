@@ -1,0 +1,6 @@
+{
+  "channels": [
+    { "type": "pushover", "label": "pushover", "on": true },
+    { "type": "ntfy", "label": "ntfy", "on": false }
+  ]
+}

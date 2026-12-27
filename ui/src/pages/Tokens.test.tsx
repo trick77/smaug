@@ -13,7 +13,7 @@ import {
   getApiTokens,
   type ApiToken,
 } from "../api/client";
-import { TokensPage } from "./Tokens";
+import { TokensSection } from "./Tokens";
 
 vi.mock("../api/client", async (original) => ({
   ...(await original<typeof import("../api/client")>()),
@@ -56,7 +56,7 @@ const rowOf = (name: string) => within(screen.getByText(name).closest("tr")!);
 
 test("a created token shows its secret until Done", async () => {
   create.mockResolvedValue({ token: token({}), secret: "api_abcdSECRET" });
-  render(<TokensPage />);
+  render(<TokensSection />);
   expect(await screen.findByText("No API tokens")).toBeInTheDocument();
   expect(button("Create token")).toBeDisabled();
 
@@ -85,7 +85,7 @@ test("a failed copy selects the secret; a failed creation says why", async () =>
     .mockRejectedValueOnce(new Error("internal error"))
     .mockResolvedValue({ token: token({}), secret: "api_abcdSECRET" });
   writeText.mockRejectedValue(new Error("denied"));
-  render(<TokensPage />);
+  render(<TokensSection />);
   const name = screen.getByRole("textbox", { name: "Name" });
   fireEvent.change(name, { target: { value: "mac" } });
   fireEvent.click(button("Create token"));
@@ -112,7 +112,7 @@ test("each token says when it was used and expires", async () => {
     }),
     token({ id: 1, name: "over", expiresAt: "2020-01-01T12:00:00Z" }),
   ]);
-  render(<TokensPage />);
+  render(<TokensSection />);
   await screen.findByText("forever");
   expect(rowOf("forever").getAllByText("never")).toHaveLength(2);
   expect(rowOf("used").getByText("5 min ago")).toBeInTheDocument();
@@ -131,7 +131,7 @@ test("revoking asks first and hides the token at once", async () => {
     .mockRejectedValueOnce(new Error("internal error"))
     .mockResolvedValueOnce(undefined)
     .mockRejectedValueOnce(new ApiError(404, "no such token"));
-  render(<TokensPage />);
+  render(<TokensSection />);
   await screen.findByText("two");
   fireEvent.click(button("Revoke two"));
   fireEvent.click(button("Keep"));

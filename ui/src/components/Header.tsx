@@ -7,7 +7,7 @@ const nav = [
   { to: "/", label: "Logs", route: "logs" },
   { to: "/patterns", label: "Patterns", route: "patterns" },
   { to: "/hosts", label: "Hosts", route: "hosts" },
-  { to: "/tokens", label: "API tokens", route: "tokens" },
+  { to: "/statistics", label: "Statistics", route: "statistics" },
 ] as const;
 
 export function Header({
@@ -18,6 +18,16 @@ export function Header({
   // me is unset while it loads or when it failed.
   me?: Me;
 }) {
+  const inSettings = route === "settings";
+  const settings = (
+    <Link
+      to="/settings"
+      className={inSettings ? "user-link on" : "user-link"}
+      aria-current={inSettings ? "page" : undefined}
+    >
+      Settings
+    </Link>
+  );
   return (
     <header className="top">
       <Link to="/" className="wordmark">
@@ -39,9 +49,13 @@ export function Header({
         })}
       </nav>
       {me?.authDisabled ? (
-        <div className="user">Log-in is off</div>
+        <div className="user">
+          {settings}
+          <span>Log-in is off</span>
+        </div>
       ) : (
         <div className="user">
+          {settings}
           {me && (
             <span className="user-name" title={me.name}>
               {me.name}

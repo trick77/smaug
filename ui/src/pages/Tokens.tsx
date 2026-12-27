@@ -15,7 +15,6 @@ import { Empty, SkeletonRows } from "../components/Empty";
 import { ErrorNote } from "../components/ErrorNote";
 import { formatDateTime, RelTime } from "../components/RelTime";
 import { useApi } from "../data";
-import { usePageTitle } from "../router";
 
 const lifetimes = [
   { days: 30, label: "30 days" },
@@ -228,8 +227,7 @@ function TokenRow({
   );
 }
 
-export function TokensPage() {
-  usePageTitle("API tokens");
+export function TokensSection() {
   const { data, error, reload } = useApi(getApiTokens);
   const [created, setCreated] = useState<CreatedToken>();
   // Hidden at once, whenever the reload comes back. An id is never used again.
@@ -237,7 +235,6 @@ export function TokensPage() {
   const tokens = data?.filter((t) => !revoked.includes(t.id));
   return (
     <>
-      <h1 className="sr-only">API tokens</h1>
       <CreateForm
         onCreated={(c) => {
           setCreated(c);
