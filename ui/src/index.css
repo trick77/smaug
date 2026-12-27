@@ -1,7 +1,7 @@
 @import "tailwindcss";
 
 /* Self-hosted variable text fonts (src/fonts/): sans for the interface, serif
-   for titles, mono for versions and log lines. */
+   for titles and key figures, mono for versions and log lines. */
 @font-face {
   font-family: "App Sans";
   src: url("./fonts/SansWebVariable-TextRegular.woff2") format("woff2");
@@ -1990,15 +1990,16 @@ body {
   }
   .tile-v {
     color: var(--color-ink);
-    font: 600 27px/1.25 var(--font-sans);
-    font-variant-numeric: proportional-nums;
+    font: 500 30px/1.25 var(--font-serif);
+    font-variant-numeric: tabular-nums;
+    letter-spacing: -0.01em;
     white-space: nowrap;
   }
   .tile-v small {
     margin-left: 4px;
     color: var(--color-muted);
-    font-size: 13px;
-    font-weight: 400;
+    font: 400 13px var(--font-sans);
+    letter-spacing: normal;
   }
   .tile-d {
     color: var(--color-muted);
