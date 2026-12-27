@@ -2,7 +2,7 @@
 
 # Database schema
 
-5 tables; the diagram is at the end. Go types are the `model.go` structs whose rows they hold.
+6 tables; the diagram is at the end. Go types are the `model.go` structs whose rows they hold.
 
 ## alert_state
 
@@ -114,6 +114,27 @@ Checks:
 - `CHECK (raw IN (0, 1))`
 - `CHECK (silent IN (0, 1))`
 
+## stat_sample
+
+Go types:
+
+- `store.StatSample` (internal/store): StatSample is what the hub measured about itself in one interval of internal/meter.
+
+| Column | Type | Null | Default | PK |
+| --- | --- | --- | --- | --- |
+| `time` | INTEGER | no |  | 1 |
+| `batches_ok` | INTEGER | no | `0` |  |
+| `batches_refused` | INTEGER | no | `0` |  |
+| `lines` | INTEGER | no | `0` |  |
+| `duplicates` | INTEGER | no | `0` |  |
+| `ecs` | INTEGER | no | `0` |  |
+| `raw` | INTEGER | no | `0` |  |
+| `masked` | INTEGER | no | `0` |  |
+| `notify_sent` | INTEGER | no | `0` |  |
+| `notify_failed` | INTEGER | no | `0` |  |
+| `delay_counts` | TEXT | no |  |  |
+| `store_bytes` | INTEGER | yes |  |  |
+
 ## Diagram
 
 ```mermaid
@@ -162,6 +183,20 @@ erDiagram
         INTEGER muted_at
         INTEGER silent
         INTEGER notified_at
+    }
+    stat_sample {
+        INTEGER time PK
+        INTEGER batches_ok
+        INTEGER batches_refused
+        INTEGER lines
+        INTEGER duplicates
+        INTEGER ecs
+        INTEGER raw
+        INTEGER masked
+        INTEGER notify_sent
+        INTEGER notify_failed
+        TEXT delay_counts
+        INTEGER store_bytes
     }
     log_cursor }o--|| host : "host_id"
 ```
