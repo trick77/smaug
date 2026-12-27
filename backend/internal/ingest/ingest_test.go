@@ -213,6 +213,9 @@ func TestConvert_patterns(t *testing.T) {
 		}
 	}
 	res := Convert("h", batch(container("c", in...)), nil)
+	for i := range min(len(want), len(res.Records)) {
+		want[i].Time = res.Records[i].Time
+	}
 	if len(res.Patterns) != len(res.Records) || !reflect.DeepEqual(res.Patterns, want) {
 		t.Errorf("%d records with patterns\n%+v, want\n%+v", len(res.Records), res.Patterns, want)
 	}

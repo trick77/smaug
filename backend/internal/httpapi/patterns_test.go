@@ -62,7 +62,7 @@ func (fx *fixture) addPattern(t *testing.T, p store.Pattern) {
 
 func (fx *fixture) mute(t *testing.T, id string) {
 	t.Helper()
-	if err := fx.store.SetPatternMuted(t.Context(), id, true, fx.now); err != nil {
+	if err := fx.store.SetPatternState(t.Context(), id, store.StateIgnored, fx.now); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -305,64 +305,6 @@ func TestPatterns_unavailable(t *testing.T) {
 	for _, query := range []string{"", "?show=muted"} {
 		if rec := fx.adminGet(path + query); rec.Code != http.StatusInternalServerError {
 			t.Errorf("%s without the database = %d, want 500", query, rec.Code)
-		}
-	}
-	if code := fx.code(http.MethodPut, path+"/p1/mute", adminToken); code != http.StatusInternalServerError {
-		t.Errorf("mute without the database = %d, want 500", code)
-	}
-}
-
-func TestPatterns_mute(t *testing.T) {
-	fx, _ := patternFixture(t)
-	const path = "/api/v1/patterns/p1/mute"
-	fx.addPattern(t, store.Pattern{ID: "p1"})
-	muted := func() []store.Pattern {
-		t.Helper()
-		ps, err := fx.store.MutedPatterns(t.Context())
-		if err != nil {
-			t.Fatal(err)
-		}
-		return ps
-	}
-	if code := fx.code(http.MethodPut, path, adminToken); code != http.StatusNoContent {
-		t.Errorf("PUT = %d, want 204", code)
-	}
-	if ps := muted(); len(ps) != 1 || !ps[0].MutedAt.Equal(fx.now) {
-		t.Errorf("muted = %+v, want p1 at %v", ps, fx.now)
-	}
-	if code := fx.code(http.MethodDelete, path, adminToken); code != http.StatusNoContent || len(muted()) != 0 {
-		t.Errorf("DELETE = %d, %d muted", code, len(muted()))
-	}
-	for _, method := range []string{http.MethodPut, http.MethodDelete} {
-		if code := fx.code(method, "/api/v1/patterns/nope/mute", adminToken); code != http.StatusNotFound {
-			t.Errorf("%s of an unknown one = %d, want 404", method, code)
-		}
-		if rec := fx.do(method, path, ""); rec.Code != http.StatusUnauthorized {
-			t.Errorf("%s signed out = %d, want 401", method, rec.Code)
-		}
-	}
-	for i := range store.MaxMutedPatterns {
-		id := fmt.Sprintf("m%d", i)
-		fx.addPattern(t, store.Pattern{ID: id})
-		fx.mute(t, id)
-	}
-	rec := fx.do(http.MethodPut, path, "", "Authorization", "Bearer "+adminToken)
-	if rec.Code != http.StatusConflict || rec.Body.String() != `{"error":"at most 300 patterns can be muted"}`+"\n" {
-		t.Errorf("the 301st = %d %s, want 409", rec.Code, rec.Body)
-	}
-}
-
-// An API token reads the patterns and changes none.
-func TestPatterns_apiToken(t *testing.T) {
-	fx, _ := patternFixture(t)
-	fx.addPattern(t, store.Pattern{ID: "p1"})
-	secret := fx.mint(t, "mac", 0).Secret
-	if code := fx.code(http.MethodGet, "/api/v1/patterns", secret); code != http.StatusOK {
-		t.Errorf("GET = %d, want 200", code)
-	}
-	for _, method := range []string{http.MethodPut, http.MethodDelete} {
-		if code := fx.code(method, "/api/v1/patterns/p1/mute", secret); code != http.StatusForbidden {
-			t.Errorf("%s = %d, want 403", method, code)
 		}
 	}
 }

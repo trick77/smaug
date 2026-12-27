@@ -52,6 +52,8 @@ type Deps struct {
 	// messages answer 503.
 	PatternCounts func(ctx context.Context, f logdb.Filter) ([]logdb.PatternCount, error)
 	PatternHits   func(ctx context.Context, f logdb.Filter, ids []string, step time.Duration) ([]logdb.PatternBucket, error)
+	// PatternLatest reads each pattern's newest line. Without it the problems route answers 503.
+	PatternLatest func(ctx context.Context, f logdb.Filter, ids []string) ([]logdb.PatternLine, error)
 	// LogHistogram, LogAppStats and LogHasLines count in the log store. Without them their routes answer 503.
 	LogHistogram func(ctx context.Context, f logdb.Filter, step time.Duration) ([]logdb.Bucket, error)
 	LogAppStats  func(ctx context.Context, start, end time.Time, step time.Duration) ([]logdb.AppStat, error)
@@ -131,8 +133,9 @@ func New(d Deps) http.Handler {
 	apiMux.HandleFunc("GET /api/v1/stats/system", a.getSystemStats)
 	apiMux.HandleFunc("GET /api/v1/settings/notifications", a.getNotifications)
 	apiMux.HandleFunc("POST /api/v1/settings/notifications/test", a.testNotifications)
-	apiMux.HandleFunc("PUT /api/v1/patterns/{id}/mute", a.mutePattern(true))
-	apiMux.HandleFunc("DELETE /api/v1/patterns/{id}/mute", a.mutePattern(false))
+	apiMux.HandleFunc("GET /api/v1/problems", a.getProblems)
+	apiMux.HandleFunc("GET /api/v1/problems/count", a.countProblems)
+	apiMux.HandleFunc("PUT /api/v1/problems/{id}/state", a.putProblemState)
 
 	mux := http.NewServeMux()
 	// Liveness stays green without the log store: restarting the hub does not bring it back.

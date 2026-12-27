@@ -147,7 +147,7 @@ func candidate(rec logdb.Record) pattern.Candidate {
 		app = logdb.ServiceOf(rec.Fields["container"])
 	}
 	return pattern.Candidate{App: app, Level: logdb.LevelOf(rec.Fields["log.level"]).String(),
-		Template: pattern.Mask(rec.Msg), Raw: rec.Fields["format"] == formatRaw}
+		Template: pattern.Mask(rec.Msg), Raw: rec.Fields["format"] == formatRaw, Time: rec.Time}
 }
 
 // parser reads the lines of one Convert call: what it allocates serves all of them. The strings it hands out are parts

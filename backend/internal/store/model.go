@@ -72,6 +72,12 @@ type Pattern struct {
 	Silent bool
 	// NotifiedAt is when the pattern was announced, nil when it was not.
 	NotifiedAt *time.Time
+	// KnownAt is when the owner took note of it, or its first line when that was no news; nil when neither.
+	KnownAt *time.Time
+	// DoneAt is when the owner took it for fixed, nil when they did not. It stays when the pattern returns.
+	DoneAt *time.Time
+	// ReturnedAt is the hub's clock when it was logged again after DoneAt, nil when it was not.
+	ReturnedAt *time.Time
 }
 
 // AlertState is what the notifications know besides the patterns and hosts, the only row.

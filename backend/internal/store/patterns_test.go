@@ -34,10 +34,17 @@ func addPatterns(t *testing.T, s *Store, ps ...Pattern) {
 	}
 }
 
+func muteState(muted bool) PatternState {
+	if muted {
+		return StateIgnored
+	}
+	return StateNew
+}
+
 func setMuted(t *testing.T, s *Store, id string, muted bool, at time.Time) {
 	t.Helper()
-	if err := s.SetPatternMuted(t.Context(), id, muted, at); err != nil {
-		t.Fatalf("SetPatternMuted(%s, %v): %v", id, muted, err)
+	if err := s.SetPatternState(t.Context(), id, muteState(muted), at); err != nil {
+		t.Fatalf("SetPatternState(%s, muted %v): %v", id, muted, err)
 	}
 }
 
@@ -160,7 +167,7 @@ func TestNewPatternsHourly(t *testing.T) {
 	}
 }
 
-func TestSetPatternMuted(t *testing.T) {
+func TestSetPatternState_ignored(t *testing.T) {
 	s, later := open(t), now.Add(time.Hour)
 	ps := testPatterns(3)
 	addPatterns(t, s, ps...)
@@ -181,13 +188,13 @@ func TestSetPatternMuted(t *testing.T) {
 	wantMuted(t, s, first, last)
 
 	for _, muted := range []bool{true, false} {
-		if err := s.SetPatternMuted(t.Context(), "unknown", muted, now); !errors.Is(err, ErrNoPattern) {
-			t.Errorf("SetPatternMuted(unknown, %v) = %v, want ErrNoPattern", muted, err)
+		if err := s.SetPatternState(t.Context(), "unknown", muteState(muted), now); !errors.Is(err, ErrNoPattern) {
+			t.Errorf("SetPatternState(unknown, %v) = %v, want ErrNoPattern", muted, err)
 		}
 	}
 }
 
-func TestSetPatternMuted_limit(t *testing.T) {
+func TestSetPatternState_ignoredlimit(t *testing.T) {
 	s, later := open(t), now.Add(time.Hour)
 	ps := testPatterns(MaxMutedPatterns + 1)
 	addPatterns(t, s, ps...)
@@ -196,10 +203,10 @@ func TestSetPatternMuted_limit(t *testing.T) {
 		ps[i].MutedAt = &now
 	}
 	over := ps[MaxMutedPatterns].ID
-	if err := s.SetPatternMuted(t.Context(), over, true, later); !errors.Is(err, ErrTooManyMuted) {
+	if err := s.SetPatternState(t.Context(), over, StateIgnored, later); !errors.Is(err, ErrTooManyMuted) {
 		t.Errorf("one mute too many = %v, want ErrTooManyMuted", err)
 	}
-	if err := s.SetPatternMuted(t.Context(), "unknown", true, later); !errors.Is(err, ErrNoPattern) {
+	if err := s.SetPatternState(t.Context(), "unknown", StateIgnored, later); !errors.Is(err, ErrNoPattern) {
 		t.Errorf("muting an unknown id at the limit = %v, want ErrNoPattern", err)
 	}
 	setMuted(t, s, ps[0].ID, true, later) // already muted: no slot needed
@@ -211,7 +218,7 @@ func TestSetPatternMuted_limit(t *testing.T) {
 	wantAllPatterns(t, s, ps...)
 }
 
-func TestSetPatternMuted_concurrentAtLimit(t *testing.T) {
+func TestSetPatternState_ignoredconcurrentAtLimit(t *testing.T) {
 	const rivals = 4
 	s := open(t)
 	ps := testPatterns(MaxMutedPatterns - 1 + rivals)
@@ -221,7 +228,7 @@ func TestSetPatternMuted_concurrentAtLimit(t *testing.T) {
 	}
 	errs := make(chan error, rivals)
 	for _, p := range ps[:rivals] {
-		go func() { errs <- s.SetPatternMuted(t.Context(), p.ID, true, now) }()
+		go func() { errs <- s.SetPatternState(t.Context(), p.ID, StateIgnored, now) }()
 	}
 	won := 0
 	for range rivals {
@@ -229,7 +236,7 @@ func TestSetPatternMuted_concurrentAtLimit(t *testing.T) {
 		case err == nil:
 			won++
 		case !errors.Is(err, ErrTooManyMuted):
-			t.Errorf("SetPatternMuted = %v, want ErrTooManyMuted", err)
+			t.Errorf("SetPatternState = %v, want ErrTooManyMuted", err)
 		}
 	}
 	muted, err := s.MutedPatterns(t.Context())
