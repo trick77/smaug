@@ -25,6 +25,7 @@ import (
 	"github.com/trick77/smaug/internal/enroll"
 	"github.com/trick77/smaug/internal/httpapi"
 	"github.com/trick77/smaug/internal/logdb"
+	"github.com/trick77/smaug/internal/meter"
 	"github.com/trick77/smaug/internal/pattern"
 	"github.com/trick77/smaug/internal/store"
 	"github.com/trick77/smaug/web"
@@ -209,6 +210,39 @@ func pruneCursors(ctx context.Context, st *store.Store, log *slog.Logger) {
 	}
 }
 
+// sampleTTL is how long the hub's measurements are kept, longer than any page shows.
+const sampleTTL = 90 * 24 * time.Hour
+
+// pruneSamples deletes old measurements now and every pruneInterval until ctx ends.
+func pruneSamples(ctx context.Context, st *store.Store, log *slog.Logger) {
+	for {
+		n, err := st.PruneStatSamples(ctx, time.Now().Add(-sampleTTL))
+		switch {
+		case ctx.Err() != nil:
+			return
+		case err != nil:
+			log.Warn("prune measurements", logging.Err(err))
+		default:
+			log.Debug("pruned measurements", "count", n)
+		}
+		if !run.Sleep(ctx, pruneInterval) {
+			return
+		}
+	}
+}
+
+// notifications is the channels as the settings page shows and tests them, nil without any.
+func notifications(cfg config.Config) *httpapi.Notifications {
+	if len(cfg.ChannelList) == 0 {
+		return nil
+	}
+	n := &httpapi.Notifications{Send: cfg.Channels.DeliverMessage}
+	for _, c := range cfg.ChannelList {
+		n.Channels = append(n.Channels, httpapi.Channel(c))
+	}
+	return n
+}
+
 const (
 	// patternPruneDelay is when patterns are pruned first: to the registry every one counts as just used at start, an
 	// earlier run would delete nothing.
@@ -246,6 +280,7 @@ func prunePatterns(ctx context.Context, patterns *pattern.Registry, logs *logdb.
 }
 
 func serve(log *slog.Logger) error {
+	started := time.Now()
 	log.Info("starting", "version", version.String())
 	cfg, err := config.Load(os.Getenv)
 	if err != nil {
@@ -270,12 +305,26 @@ func serve(log *slog.Logger) error {
 	logs := logdb.New(cfg.LogDBURL)
 	log.Info("log store", "url", cfg.LogDBURL)
 
+	storeInfo := httpapi.NewStoreInfoCache(logs.StoreInfo, time.Now)
+	counts := meter.New(meter.Options{Store: st, StoreBytes: storeInfo.Refresh, Log: log})
+	// The meter saves a last time after all that counts has stopped, the requests and the background work, and before
+	// the database closes: hence a context of its own, and this place among the defers.
+	meterCtx, stopMeter := context.WithCancel(context.WithoutCancel(ctx))
+	var metering sync.WaitGroup
+	defer func() {
+		stopMeter()
+		metering.Wait()
+	}()
+	metering.Go(func() { counts.Run(meterCtx) })
+
 	var background sync.WaitGroup
 	defer func() {
 		stop()
 		background.Wait()
 	}()
+	background.Go(func() { storeInfo.Refresh(ctx) }) // the meter's first reading is up to an interval away
 	background.Go(func() { pruneCursors(ctx, st, log) })
+	background.Go(func() { pruneSamples(ctx, st, log) })
 	background.Go(func() { prunePatterns(ctx, patterns, logs, log) })
 	var silentPatterns func(time.Time) bool
 	var helloFailed func()
@@ -284,6 +333,7 @@ func serve(log *slog.Logger) error {
 		if err != nil {
 			return err
 		}
+		notifier.Notified = counts.Notified
 		silentPatterns, helloFailed = notifier.SilentPatterns, notifier.HelloFailed
 		log.Info("notifications", "channels", cfg.Channels.Labels(), "off", cfg.ChannelsOff)
 		background.Go(func() { notifier.Run(ctx) })
@@ -299,8 +349,9 @@ func serve(log *slog.Logger) error {
 		PingLogDB: logs.Ping, InsertLogs: logs.Insert, QueryLogs: logs.Query, LogStreamValues: logs.StreamValues,
 		LogFieldValues: logs.FieldValues, Patterns: patterns, SilentPatterns: silentPatterns, HelloFailed: helloFailed,
 		PatternCounts: logs.PatternCounts, PatternHits: logs.PatternHits, LogHistogram: logs.Histogram, LogAppStats: logs.AppStats,
-		LogHasLines: logs.HasLines, AdminToken: cfg.AdminToken, AuthDisabled: cfg.AuthDisabled, TrustedHops: hops,
-		OIDC: browserSignIn(ctx, cfg, log, &background), Stopping: ctx.Done()}))
+		LogHasLines: logs.HasLines, LogAppTotals: logs.AppTotals, LogHostTotals: logs.HostTotals, Meter: counts,
+		StoreInfo: storeInfo, Started: started, Notify: notifications(cfg), AdminToken: cfg.AdminToken,
+		AuthDisabled: cfg.AuthDisabled, TrustedHops: hops, OIDC: browserSignIn(ctx, cfg, log, &background), Stopping: ctx.Done()}))
 	return httpx.ServeReady(ctx, srv, shutdownTimeout, func(net.Addr) {
 		log.Info("started", "addr", cfg.Addr)
 	})

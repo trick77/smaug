@@ -314,6 +314,40 @@ func TestSendFails(t *testing.T) {
 	})
 }
 
+// Every try is reported once, with what each channel made of it.
+func TestNotified(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		fx := &fixture{t: t, path: filepath.Join(t.TempDir(), "app.db")}
+		st, err := store.Open(t.Context(), fx.path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer func() { _ = st.Close() }()
+		n, err := New(t.Context(), st, nil, fx, "", slog.New(slog.DiscardHandler))
+		if err != nil {
+			t.Fatal(err)
+		}
+		var got [][2]int
+		n.Notified = func(sent, failed int) { got = append(got, [2]int{sent, failed}) }
+		say := func(count int) {
+			n.say(t.Context(), "x", count, func() notify.Message { return notify.Message{} },
+				func(context.Context) error { return nil })
+		}
+		fx.channels = half
+		say(0)
+		say(1)
+		fx.channels = down
+		say(1)
+		say(1) // has to wait
+		time.Sleep(interval)
+		fx.channels = up
+		say(1)
+		if want := [][2]int{{1, 1}, {0, 1}, {1, 0}}; !slices.Equal(got, want) {
+			t.Errorf("reported %v, want %v", got, want)
+		}
+	})
+}
+
 // With the channel down the sends get rare, and so do the counts of a whole day's lines they need.
 func TestSendFails_backsOff(t *testing.T) {
 	learned(t, func(t *testing.T, fx *fixture) {

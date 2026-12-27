@@ -3,6 +3,7 @@ package config
 
 import (
 	"errors"
+	"fmt"
 	"strings"
 
 	"github.com/trick77/ship/kit/env"
@@ -52,6 +53,16 @@ type Config struct {
 	Channels *notify.Channels
 	// ChannelsOff are the channels switched off with a leading "!", by scheme.
 	ChannelsOff []string
+	// ChannelList names all of them, on and off, in the variable's order.
+	ChannelList []Channel
+}
+
+// Channel says of a notification channel what is safe to show.
+type Channel struct {
+	Type string // the URL's scheme
+	// Label is the type, numbered from its second channel on ("ntfy 2"): so it says which one failed.
+	Label string
+	On    bool
 }
 
 // Load reads the configuration through lookup (os.Getenv in production, a map in tests) and reports every fault at
@@ -72,7 +83,7 @@ func Load(lookup func(string) string) (Config, error) {
 		},
 	}
 	var err error
-	if cfg.Channels, cfg.ChannelsOff, err = channels(r.String("BACKEND_NOTIFY_URLS", "")); err != nil {
+	if cfg.Channels, cfg.ChannelsOff, cfg.ChannelList, err = channels(r.String("BACKEND_NOTIFY_URLS", "")); err != nil {
 		r.Fail("BACKEND_NOTIFY_URLS: %w", err) // names a channel by position and scheme, never its URL
 	}
 	public := r.String("BACKEND_PUBLIC_URL", "") != ""
@@ -113,26 +124,33 @@ func Load(lookup func(string) string) (Config, error) {
 func (c Config) RedirectURL() string { return c.PublicURL + "/auth/callback" }
 
 // channels builds the channels of BACKEND_NOTIFY_URLS, nil when none is on, and lists the schemes of those switched off
-// with a leading "!". The URLs are separated by white space, one may hold a comma. A lone "!" ("! smtp://…") is
-// refused: it would leave the channel on that was meant to be off.
-func channels(s string) (on *notify.Channels, off []string, err error) {
+// with a leading "!"; all has both. The URLs are separated by white space, one may hold a comma. A lone "!"
+// ("! smtp://…") is refused: it would leave the channel on that was meant to be off.
+func channels(s string) (on *notify.Channels, off []string, all []Channel, err error) {
 	var urls []string
+	seen := map[string]int{}
 	for _, u := range strings.Fields(s) {
 		rest, isOff := strings.CutPrefix(u, "!")
+		c := Channel{Type: notify.Scheme(rest), On: !isOff}
 		switch {
 		case !isOff:
 			urls = append(urls, u)
 		case rest == "":
-			return nil, nil, errors.New(`a lone "!": write it right before the URL, as in !smtp://…`)
+			return nil, nil, nil, errors.New(`a lone "!": write it right before the URL, as in !smtp://…`)
 		default:
-			off = append(off, notify.Scheme(rest))
+			off = append(off, c.Type)
 		}
+		c.Label = c.Type
+		if seen[c.Type]++; seen[c.Type] > 1 {
+			c.Label = fmt.Sprintf("%s %d", c.Type, seen[c.Type])
+		}
+		all = append(all, c)
 	}
 	if len(urls) == 0 {
-		return nil, off, nil
+		return nil, off, all, nil
 	}
 	on, err = notify.NewChannels(urls)
-	return on, off, err
+	return on, off, all, err
 }
 
 // baseURL reads an absolute http(s) URL without a path, query or fragment; a trailing slash is dropped.

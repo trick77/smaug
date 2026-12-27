@@ -54,6 +54,9 @@ type CountFunc func(ctx context.Context, f logdb.Filter) ([]logdb.PatternCount, 
 
 // Notifier looks once a minute for what is to be said.
 type Notifier struct {
+	// Notified is told how many channels took each message sent and how many did not; nil is nobody. Set before Run.
+	Notified func(sent, failed int)
+
 	st            *store.Store
 	count         CountFunc
 	sender        Sender
@@ -254,6 +257,15 @@ func (n *Notifier) say(ctx context.Context, what string, count int, message func
 	}
 	tried := time.Now()
 	deliveries, _ := n.sender.DeliverMessage(ctx, message())
+	if n.Notified != nil {
+		failed := 0
+		for _, d := range deliveries {
+			if d.Err != nil {
+				failed++
+			}
+		}
+		n.Notified(len(deliveries)-failed, failed)
+	}
 	err := sendError(deliveries)
 	n.failed(ctx, what, err)
 	if err != nil && !partial(err) {

@@ -17,6 +17,7 @@ import (
 
 	"github.com/trick77/smaug/internal/agentwire"
 	"github.com/trick77/smaug/internal/logdb"
+	"github.com/trick77/smaug/internal/meter"
 	"github.com/trick77/smaug/internal/pattern"
 	"github.com/trick77/smaug/internal/store"
 	"github.com/trick77/smaug/web"
@@ -55,6 +56,18 @@ type Deps struct {
 	LogHistogram func(ctx context.Context, f logdb.Filter, step time.Duration) ([]logdb.Bucket, error)
 	LogAppStats  func(ctx context.Context, start, end time.Time, step time.Duration) ([]logdb.AppStat, error)
 	LogHasLines  func(ctx context.Context, start, end time.Time, field string) (bool, error)
+	// LogAppTotals and LogHostTotals count a range's lines, most first. Without them or LogHistogram the volume route
+	// answers 503.
+	LogAppTotals  func(ctx context.Context, start, end time.Time) ([]logdb.Total, error)
+	LogHostTotals func(ctx context.Context, start, end time.Time) ([]logdb.Total, error)
+	// Meter counts what the agents send; nil counts nothing.
+	Meter *meter.Meter
+	// StoreInfo is what the log store last said about itself; nil is never read.
+	StoreInfo *StoreInfoCache
+	// Started is when the hub's process began.
+	Started time.Time
+	// Notify is the notification channels; nil is none configured.
+	Notify *Notifications
 	// LogQueryTimeout bounds each read of the log store; 0 is 30 s.
 	LogQueryTimeout time.Duration
 	// Now is the clock; nil is time.Now.
@@ -114,6 +127,10 @@ func New(d Deps) http.Handler {
 	apiMux.HandleFunc("GET /api/v1/tokens", a.getAPITokens)
 	apiMux.HandleFunc("POST /api/v1/tokens", a.postAPIToken)
 	apiMux.HandleFunc("DELETE /api/v1/tokens/{id}", a.deleteAPIToken)
+	apiMux.HandleFunc("GET /api/v1/stats/volume", a.getVolumeStats)
+	apiMux.HandleFunc("GET /api/v1/stats/system", a.getSystemStats)
+	apiMux.HandleFunc("GET /api/v1/settings/notifications", a.getNotifications)
+	apiMux.HandleFunc("POST /api/v1/settings/notifications/test", a.testNotifications)
 	apiMux.HandleFunc("PUT /api/v1/patterns/{id}/mute", a.mutePattern(true))
 	apiMux.HandleFunc("DELETE /api/v1/patterns/{id}/mute", a.mutePattern(false))
 

@@ -16,6 +16,7 @@ import (
 	"github.com/trick77/smaug/internal/agentwire"
 	"github.com/trick77/smaug/internal/ingest"
 	"github.com/trick77/smaug/internal/logdb"
+	"github.com/trick77/smaug/internal/meter"
 	"github.com/trick77/smaug/internal/store"
 )
 
@@ -187,7 +188,7 @@ func (a *api) postLogs(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer a.slots.freeHub()
-	batch, ok := readBatch(w, r, bodyDeadline)
+	batch, ok := a.readBatch(w, r, bodyDeadline)
 	if !ok {
 		return
 	}
@@ -241,7 +242,27 @@ func (a *api) postLogs(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	a.slots.unsaved.drop(h)
+	if a.d.Meter != nil {
+		a.d.Meter.Accepted(tallyOf(res, batch.Masked, a.d.Now()))
+	}
 	httpx.WriteJSON(w, http.StatusOK, agentwire.BatchResult{Stored: res.Stored, Duplicate: res.Duplicate})
+}
+
+// tallyOf is what an accepted batch adds to the hub's measurements at now. masked is the batch's sum: a wholly repeated
+// batch leaves it out, a partly repeated one counts all of it, nothing says which lines they were.
+func tallyOf(res ingest.Result, masked int, now time.Time) meter.Tally {
+	t := meter.Tally{Lines: int64(res.Stored), Duplicates: int64(res.Duplicate)}
+	for i := range res.Records {
+		t.Observe(now.Sub(res.Records[i].Time))
+		if res.Patterns[i].Raw {
+			t.Raw++
+		}
+	}
+	t.ECS = t.Lines - t.Raw
+	if res.Stored > 0 {
+		t.Masked = int64(masked)
+	}
+	return t
 }
 
 func (a *api) insert(ctx context.Context, res ingest.Result) error {
@@ -252,10 +273,17 @@ func (a *api) insert(ctx context.Context, res ingest.Result) error {
 
 // readBatch reads the request's batch until deadline and checks it; when it cannot, it answers and returns false. New's
 // chain limits the body to agentwire.MaxLogsBody.
-func readBatch(w http.ResponseWriter, r *http.Request, deadline time.Time) (agentwire.Batch, bool) {
-	if !strings.EqualFold(r.Header.Get("Content-Encoding"), "gzip") {
-		httpx.WriteError(w, http.StatusBadRequest, "Content-Encoding: gzip required")
+func (a *api) readBatch(w http.ResponseWriter, r *http.Request, deadline time.Time) (agentwire.Batch, bool) {
+	// For good: the agent drops the batch.
+	refuse := func(status int, msg string) (agentwire.Batch, bool) {
+		if a.d.Meter != nil {
+			a.d.Meter.Refused()
+		}
+		httpx.WriteError(w, status, msg)
 		return agentwire.Batch{}, false
+	}
+	if !strings.EqualFold(r.Header.Get("Content-Encoding"), "gzip") {
+		return refuse(http.StatusBadRequest, "Content-Encoding: gzip required")
 	}
 	rc := http.NewResponseController(w)
 	_ = rc.SetReadDeadline(deadline) // not supported by a test's recorder
@@ -265,18 +293,15 @@ func readBatch(w http.ResponseWriter, r *http.Request, deadline time.Time) (agen
 	var overLimit *http.MaxBytesError
 	switch {
 	case errors.Is(err, agentwire.ErrTooLarge) || errors.As(err, &overLimit):
-		httpx.WriteError(w, http.StatusRequestEntityTooLarge, "batch too large")
-		return agentwire.Batch{}, false
+		return refuse(http.StatusRequestEntityTooLarge, "batch too large")
 	case errors.Is(err, os.ErrDeadlineExceeded):
 		retryLater(w, "body not received in time") // a slow line, not a bad batch
 		return agentwire.Batch{}, false
 	case err != nil:
-		httpx.WriteError(w, http.StatusBadRequest, "malformed batch")
-		return agentwire.Batch{}, false
+		return refuse(http.StatusBadRequest, "malformed batch")
 	}
 	if err := ingest.Check(b); err != nil {
-		httpx.WriteError(w, http.StatusBadRequest, err.Error())
-		return agentwire.Batch{}, false
+		return refuse(http.StatusBadRequest, err.Error())
 	}
 	return b, true
 }
