@@ -32,6 +32,7 @@ import (
 	"github.com/trick77/smaug/internal/enroll"
 	"github.com/trick77/smaug/internal/httpapi"
 	"github.com/trick77/smaug/internal/logdb"
+	"github.com/trick77/smaug/internal/pattern"
 	"github.com/trick77/smaug/internal/store"
 )
 
@@ -60,8 +61,12 @@ func newHub(tb testing.TB, insert insertFunc, hosts ...string) (url string, toke
 		}
 		tokens = append(tokens, token)
 	}
+	patterns, err := pattern.NewRegistry(tb.Context(), st, time.Now)
+	if err != nil {
+		tb.Fatal(err)
+	}
 	srv := httptest.NewServer(httpapi.New(httpapi.Deps{Log: slog.New(slog.DiscardHandler), Store: st, InsertLogs: insert,
-		Dist: fstest.MapFS{}, PingLogDB: func(context.Context) error { return nil }}))
+		Patterns: patterns, Dist: fstest.MapFS{}, PingLogDB: func(context.Context) error { return nil }}))
 	tb.Cleanup(srv.Close)
 	return srv.URL, tokens
 }
