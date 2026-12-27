@@ -91,8 +91,8 @@ type Filter struct {
 	Host, Container, Stream string
 	// App matches the AppField or, since a raw line has none, the container's name; "" = any.
 	App string
-	// OwnApp matches what AppStats counts under this name: the AppField, the container's name only where a line has no
-	// AppField; "" = any.
+	// OwnApp matches what AppStats counts under this name: the AppField or, only where a line has none, the container's
+	// name, with a one-off run's suffix too (see ServiceOf); "" = any. It must be UTF-8, it goes into a regexp.
 	OwnApp string
 	// MinLevel is the lowest rank wanted, LevelNone = any. A line without a known log.level has none and never matches.
 	MinLevel Level
@@ -281,7 +281,7 @@ func logsQL(f Filter) string {
 	if f.OwnApp != "" {
 		// AND binds tighter than or; :="" matches a line without the field.
 		conds = append(conds, "("+quote(AppField)+":="+quote(f.OwnApp)+" or "+
-			quote(AppField)+`:="" "container":=`+quote(f.OwnApp)+")")
+			quote(AppField)+`:="" "container":~`+quote("^"+regexp.QuoteMeta(f.OwnApp)+"(?:"+oneOffSuffix+")?$")+")")
 	}
 	if f.MinLevel > LevelNone {
 		var names []string

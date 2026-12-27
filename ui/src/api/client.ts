@@ -68,6 +68,9 @@ export type LogQuery = {
   q: string;
   // An app's own name, or a container's.
   app: string;
+  // An app as getAppStats names it: only the lines counted there, where app
+  // also finds other apps' in a container of its name.
+  ownapp?: string;
   host: string;
   container: string;
   stream: string;
@@ -184,6 +187,8 @@ export type MessageStats = {
   // Whether there is a period before to compare with.
   previous: boolean;
   messages: MessageStat[];
+  // How many more there would be, were they not muted.
+  muted?: number;
 };
 
 // ApiError is a non-2xx answer; message is the hub's {"error": …} when it sent
@@ -283,15 +288,9 @@ export async function unmutePattern(id: string): Promise<void> {
   await send(mutePath(id), { method: "DELETE" });
 }
 
-// getLogHistogram counts all lines of a search, over exactly its range. ownApp
-// keeps those getAppStats counts under that name; the query's app also finds
-// other apps' in a container of its name.
-export function getLogHistogram(
-  query: LogQuery,
-  ownApp = "",
-): Promise<LogHistogram> {
-  const params = searchParams(query, { ownapp: ownApp });
-  return get<LogHistogram>(`/logs/histogram?${params}`);
+// getLogHistogram counts all lines of a search, over exactly its range.
+export function getLogHistogram(query: LogQuery): Promise<LogHistogram> {
+  return get<LogHistogram>(`/logs/histogram?${searchParams(query)}`);
 }
 
 // getAppStats counts every app's lines since a duration ago, such as "24h".

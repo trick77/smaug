@@ -211,7 +211,7 @@ func TestStats_badParams(t *testing.T) {
 	long := strings.Repeat("x", maxExactBytes/2+1)
 	for path, queries := range map[string][]string{
 		statsPaths[0]: {"level=loud", "muted=x", "stream=stdin", "field=x", "field=_time%3Dx", "app=" + long, "host=" + long + long,
-			"ownapp=" + long, "ownapp=" + long[1:] + "&host=h", "ownapp=" + long[1:] + "&app=a", "ownapp=" + long[1:] + "&field=a%3D",
+			"ownapp=%ff", "ownapp=" + long, "ownapp=" + long[1:] + "&host=h", "ownapp=" + long[1:] + "&app=a", "ownapp=" + long[1:] + "&field=a%3D",
 			"q=" + strings.Repeat("x", maxSearchBytes+1)},
 		statsPaths[2]: {"limit=0", "limit=101", "limit=x", "app=" + long},
 	} {
@@ -446,7 +446,7 @@ func (fx *fixture) messages(t *testing.T, query string) (messageStats, []string)
 func TestMessageStats_answer(t *testing.T) {
 	const applied = `{"start":"2026-12-24T09:00:00Z","end":"2026-12-24T10:00:00Z","stepSeconds":120,`
 	fx, s := statsFixture(t)
-	want := applied + `"previous":false,"messages":[]}` + "\n"
+	want := applied + `"previous":false,"messages":[],"muted":0}` + "\n"
 	if rec := fx.adminGet(statsPaths[2] + statsRange); rec.Body.String() != want {
 		t.Errorf("no messages: %s", rec.Body)
 	}
@@ -465,7 +465,7 @@ func TestMessageStats_answer(t *testing.T) {
 		`"lastSeen":"2026-12-24T09:00:00.000000002Z","buckets":[4999999999,0,1` + strings.Repeat(",0", 27) + `]},` +
 		`{"id":"job","pattern":"job \u003c*\u003e failed","level":"error","app":"flow","count":2,"new":true,` +
 		`"firstSeen":"2026-12-24T09:00:00Z","lastSeen":"2026-12-24T09:00:00.000000001Z","buckets":[` +
-		strings.Repeat("0,", 29) + `2]}]}` + "\n"
+		strings.Repeat("0,", 29) + `2]}],"muted":0}` + "\n"
 	if rec := fx.adminGet(statsPaths[2] + statsRange + "&app=flow"); rec.Body.String() != want {
 		t.Errorf("answer =\n%swant\n%s", rec.Body, want)
 	}
@@ -510,6 +510,31 @@ func TestMessageStats_filters(t *testing.T) {
 	} {
 		if _, ids := fx.messages(t, query); !slices.Equal(ids, want) {
 			t.Errorf("%q: %v, want %v", query, ids, want)
+		}
+	}
+}
+
+// Only what would be listed counts as muted, whatever the limit.
+func TestMessageStats_muted(t *testing.T) {
+	fx, s := statsFixture(t)
+	for _, p := range []store.Pattern{
+		{ID: "error", App: "flow", Level: "error"},
+		{ID: "warn", App: "flow", Level: "warn"},
+		{ID: "info", App: "flow", Level: "info"},
+		{ID: "none", App: "flow", Raw: true},
+		{ID: "trakk", App: "trakk", Level: "warn"},
+		{ID: "silent", App: "flow", Level: "error"}, // no line in the range
+	} {
+		fx.addPattern(t, p)
+		fx.mute(t, p.ID)
+		if p.ID != "silent" {
+			s.msgs = append(s.msgs, lines(p.ID, 1, 0))
+		}
+	}
+	fx.message(t, s, "loud", 1, 0)
+	for query, want := range map[string]int{"": 3, "&limit=1": 3, "&app=flow": 2, "&app=trakk": 1, "&app=gone": 0} {
+		if got, _ := fx.messages(t, query); got.Muted != want {
+			t.Errorf("%q: %d muted, want %d", query, got.Muted, want)
 		}
 	}
 }

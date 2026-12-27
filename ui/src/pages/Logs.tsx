@@ -50,11 +50,11 @@ const streams = ["stdout", "stderr"];
 
 // Filters is what the URL says. start and end are a fixed range, both "" when
 // range counts back from now instead.
-type Filters = LogQuery & { range: string };
+type Filters = Required<LogQuery> & { range: string };
 
 const noFixedRange = { start: "", end: "" };
 
-export const noFilters: Omit<Filters, "range"> = {
+export const noFilters: Omit<Filters, "range" | "ownapp"> = {
   ...noFixedRange,
   q: "",
   app: "",
@@ -109,6 +109,7 @@ function parseFilters(params: URLSearchParams): Filters {
     range: ranges.find((r) => r.value === get("range"))?.value ?? defaultRange,
     ...fixedRange(get("start"), get("end")),
     app: get("app"),
+    ownapp: get("ownapp"),
     host: get("host"),
     container: get("container"),
     level: levels.find((l) => l.value === get("level"))?.value ?? "",
@@ -462,7 +463,7 @@ function Chips({
   templates: Templates;
   set: (change: Partial<Filters>) => void;
 }) {
-  const { start, end, q, app, host, container, level, stream, fields } =
+  const { start, end, q, app, ownapp, host, container, level, stream, fields } =
     filters;
   const all: {
     name: string;
@@ -478,6 +479,7 @@ function Chips({
     },
     { name: "contains", value: q, without: { q: "" } },
     { name: "app", value: app, without: { app: "" } },
+    { name: "own app", value: ownapp, without: { ownapp: "" } },
     { name: "host", value: host, without: { host: "" } },
     { name: "container", value: container, without: { container: "" } },
     {
@@ -519,7 +521,11 @@ function Chips({
           </button>
         </span>
       ))}
-      <button type="button" className="clear" onClick={() => set(noFilters)}>
+      <button
+        type="button"
+        className="clear"
+        onClick={() => set({ ...noFilters, ownapp: "" })}
+      >
         Clear all
       </button>
     </div>

@@ -133,9 +133,16 @@ test("the histogram takes a search's filters, without a page", async () => {
     expect.anything(),
   );
   fetched.mockResolvedValueOnce(new Response("{}"));
-  await getLogHistogram({ ...query, q: "", fields: [] }, "a b");
+  const own = { ...query, q: "", fields: [], ownapp: "a b" };
+  await getLogHistogram(own);
   expect(fetched).toHaveBeenLastCalledWith(
     "/api/v1/logs/histogram?start=a&end=b&level=all&ownapp=a+b&muted=hide",
+    expect.anything(),
+  );
+  fetched.mockResolvedValueOnce(new Response("{}"));
+  await getLogs(own);
+  expect(fetched).toHaveBeenLastCalledWith(
+    "/api/v1/logs?start=a&end=b&level=all&ownapp=a+b&limit=200&muted=hide",
     expect.anything(),
   );
 });

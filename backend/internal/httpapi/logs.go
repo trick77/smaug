@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode/utf8"
 
 	"github.com/trick77/ship/kit/httpx"
 	"github.com/trick77/ship/kit/logging"
@@ -31,8 +32,8 @@ const (
 	// maxSameTime is how many lines of one timestamp a page takes.
 	maxSameTime = 1000
 	// These bound the query a request makes the log store run. It refuses one above 16 KiB, and an escaped byte takes
-	// up to 4: maxExactBytes is for app (it goes in twice), host, container and the field filters' names and values
-	// together.
+	// up to 4: maxExactBytes is for app and ownapp (they go in twice), host, container and the field filters' names and
+	// values together.
 	maxSearchBytes  = 512
 	maxSearchTerms  = 16
 	maxFieldFilters = 16
@@ -243,7 +244,8 @@ func logFilter(r *http.Request, now time.Time) (f logdb.Filter, end time.Time, e
 	if err != nil {
 		return f, end, errors.New("malformed query string")
 	}
-	f = logdb.Filter{App: q.Get("app"), Host: q.Get("host"), Container: q.Get("container"), Stream: q.Get("stream")}
+	f = logdb.Filter{App: q.Get("app"), OwnApp: q.Get("ownapp"), Host: q.Get("host"), Container: q.Get("container"),
+		Stream: q.Get("stream")}
 	if f.Start, end, err = logRange(q, now, endAhead); err != nil {
 		return f, end, err
 	}
@@ -278,12 +280,15 @@ func logFilter(r *http.Request, now time.Time) (f logdb.Filter, end time.Time, e
 	if f.Fields, err = fieldFilters(q["field"]); err != nil {
 		return f, end, err
 	}
-	size := 2*len(f.App) + len(f.Host) + len(f.Container)
+	if !utf8.ValidString(f.OwnApp) {
+		return f, end, errors.New("ownapp is not UTF-8")
+	}
+	size := 2*(len(f.App)+len(f.OwnApp)) + len(f.Host) + len(f.Container)
 	for _, ff := range f.Fields {
 		size += len(ff.Name) + len(ff.Value)
 	}
 	if size > maxExactBytes {
-		return f, end, fmt.Errorf("app (counted twice), host, container and field are longer than %d bytes together",
+		return f, end, fmt.Errorf("app and ownapp (counted twice), host, container and field are longer than %d bytes together",
 			maxExactBytes)
 	}
 	return f, end, nil

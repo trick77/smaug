@@ -96,6 +96,12 @@ func TestLogs_params(t *testing.T) {
 	if len(logs.got) != 1 || !reflect.DeepEqual(logs.got[0], want) {
 		t.Errorf("filter = %+v, want %+v", logs.got, want)
 	}
+	// ownapp beside app, up to the bound of the filters.
+	own := strings.Repeat("x", maxExactBytes/2-1)
+	fx.admin(t, logsPath("app", "a", "ownapp", own), &logPage{})
+	if f := logs.got[1]; f.App != "a" || f.OwnApp != own {
+		t.Errorf("app = %q, ownapp = %q", f.App, f.OwnApp)
+	}
 	// Both ends of the range are a valid "before": a page may end on the range's first line.
 	for _, before := range []string{"2026-12-24T09:00:00Z", "2026-12-24T10:00:00Z"} {
 		fx.admin(t, logsPath("before", before), &logPage{})
@@ -149,6 +155,9 @@ func TestLogs_badParams(t *testing.T) {
 		"limit too high":   logsPath("limit", "501"),
 		"limit no number":  logsPath("limit", "x"),
 		"app too long":     logsPath("app", strings.Repeat("x", maxExactBytes/2+1)),
+		"ownapp too long":  logsPath("ownapp", strings.Repeat("x", maxExactBytes/2+1)),
+		"both apps":        logsPath("ownapp", strings.Repeat("x", maxExactBytes/2), "app", "a"),
+		"ownapp no UTF-8":  logsPath("ownapp", "a\xff"),
 		"start no time":    "/api/v1/logs?start=yesterday&" + end,
 		"end no time":      "/api/v1/logs?end=1766566800&" + start,
 		"empty range":      "/api/v1/logs?" + start + "&end=2026-12-24T09:00:00Z",

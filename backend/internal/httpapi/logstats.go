@@ -108,6 +108,8 @@ type messageStats struct {
 	// Previous is as in appStats, of the lines that have a pattern: older ones without say nothing about what is new.
 	Previous bool          `json:"previous"`
 	Messages []messageStat `json:"messages"`
+	// Muted is how many more there would be, were they not muted.
+	Muted int `json:"muted"`
 }
 
 // messageStat is a store.Pattern with its lines in the range.
@@ -247,7 +249,7 @@ func (a *api) getMessageStats(w http.ResponseWriter, r *http.Request) {
 		a.logStoreDown(w, r, err)
 		return
 	}
-	msgs, err := a.topMessages(r.Context(), counts, q.Get("app"), limit)
+	msgs, muted, err := a.topMessages(r.Context(), counts, q.Get("app"), limit)
 	if err != nil {
 		failed(w, r, err)
 		return
@@ -275,22 +277,27 @@ func (a *api) getMessageStats(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 	httpx.WriteJSON(w, http.StatusOK, messageStats{countedRange: rangeOf(start, end, step), Previous: previous,
-		Messages: msgs})
+		Messages: msgs, Muted: muted})
 }
 
 // topMessages is the limit most frequent warnings and errors among counts that are not muted, of app unless it is "",
-// without Buckets, New and FirstSeen; never nil. An id without a row in the database is left out.
+// without Buckets, New and FirstSeen; never nil. muted is how many are left out for being muted. An id without a row
+// in the database is left out.
 func (a *api) topMessages(ctx context.Context, counts map[string]logdb.PatternCount, app string, limit int) (
-	[]messageStat, error,
+	msgs []messageStat, muted int, err error,
 ) {
 	ps, err := a.d.Store.Patterns(ctx, slices.Collect(maps.Keys(counts)))
 	if err != nil {
-		return nil, err
+		return nil, 0, err
 	}
-	msgs := []messageStat{}
+	msgs = []messageStat{}
 	for _, p := range ps {
 		level, _ := logdb.ParseLevel(p.Level)
-		if level < logdb.LevelWarn || p.MutedAt != nil || app != "" && p.App != app {
+		if level < logdb.LevelWarn || app != "" && p.App != app {
+			continue
+		}
+		if p.MutedAt != nil {
+			muted++
 			continue
 		}
 		msgs = append(msgs, messageStat{ID: p.ID, Pattern: p.Template, Level: p.Level, App: p.App,
@@ -300,7 +307,7 @@ func (a *api) topMessages(ctx context.Context, counts map[string]logdb.PatternCo
 		return cmp.Or(cmp.Compare(b.Count, a.Count), counts[b.ID].Last.Compare(counts[a.ID].Last),
 			cmp.Compare(a.Pattern, b.Pattern), cmp.Compare(a.ID, b.ID))
 	})
-	return msgs[:min(len(msgs), limit)], nil
+	return msgs[:min(len(msgs), limit)], muted, nil
 }
 
 // addBuckets fills in the messages' Buckets, one per step of f's range.
@@ -337,7 +344,7 @@ func (a *api) covers(ctx context.Context, start time.Time, field string) (bool, 
 	return a.d.LogHasLines(ctx, time.Time{}, start, field)
 }
 
-// histogramFilter reads GET /api/v1/logs/histogram's parameters: logFilter's without those of a page, and ownapp.
+// histogramFilter reads GET /api/v1/logs/histogram's parameters: logFilter's without those of a page.
 func histogramFilter(r *http.Request, now time.Time) (logdb.Filter, error) {
 	q, start, end, err := statsParams(r, now)
 	if err != nil {
@@ -349,15 +356,7 @@ func histogramFilter(r *http.Request, now time.Time) (logdb.Filter, error) {
 	if err != nil {
 		return f, err
 	}
-	f.Start, f.End, f.OwnApp = start, end, q.Get("ownapp")
-	size := 2*(len(f.App)+len(f.OwnApp)) + len(f.Host) + len(f.Container) // as in logFilter
-	for _, ff := range f.Fields {
-		size += len(ff.Name) + len(ff.Value)
-	}
-	if size > maxExactBytes {
-		return f, fmt.Errorf("app and ownapp (counted twice), host, container and field are longer than %d bytes together",
-			maxExactBytes)
-	}
+	f.Start, f.End = start, end
 	return f, nil
 }
 

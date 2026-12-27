@@ -22,6 +22,7 @@ Newest line first. Filters combine.
 | Parameter | Meaning |
 | --- | --- |
 | `app` | the name an app gives itself (`service.name`), or a container's exact name |
+| `ownapp` | an app as `/stats/apps` names it: finds the lines counted there. `app` also finds the lines another app logged in the container of that name, and none of a one-off run's container |
 | `level` | this level and above: `debug`, `info`, `warn`, `error`; `all` for every line. **Default `warn`** |
 | `limit` | lines per page, 1 to 500. **Default 100** |
 | `since` | how far back, `15m` or `24h` (no days); not together with `start` or `end` |
@@ -89,9 +90,7 @@ Only ECS lines have a level. Those of a plain text log count as lines, never as 
 ### `GET /api/v1/logs/histogram`
 
 The lines of a search over time. Takes the parameters of `/logs` without `limit` and `before`; **`level` is `warn` by
-default** here too. One more, `ownapp`, takes an app as `/stats/apps` names it and finds the lines counted there: those
-with this `service.name`, and those without any from the container of this name. `app` also finds the lines another app
-logged in that container. Each of the at most 60 `buckets` has its `time` and the lines per level: `error`, `warn`, `info`,
+default** here too. Each of the at most 60 `buckets` has its `time` and the lines per level: `error`, `warn`, `info`,
 `debug`, and `none` for those without one.
 
 ### `GET /api/v1/stats/apps`
@@ -100,7 +99,7 @@ Every app that logged in the range, most errors first, in at most 30 steps.
 
 - `previous`: the store covers the whole period of the same length right before `start`: it holds a line, of any app,
   older than that period. False: there is nothing to compare with, even if a part of the period has lines.
-- `apps`: `app` (its `service.name`, for lines without one the container's name), `hosts`, `lines`, `errors`, `warns`, and
+- `apps`: `app` (named as in `/patterns`), `hosts`, `lines`, `errors`, `warns`, and
   - `raw`: none of its lines has a level, so `errors` and `warns` say nothing.
   - `prevErrors`: its errors in the previous period, 0 when `previous` is false.
   - `lastError`: the time of its newest error in the range, null without one.
@@ -122,6 +121,8 @@ the muted ones. Lines stored before the hub gave each one a pattern have none an
     first seen in the range.
   - `firstSeen`: the time of its first line in the range; null when it has lines in the previous period too.
   - `buckets`: only the count of each step.
+- `muted`: how many patterns of level warn and error with lines in the range, of `app` if given, are left out for being
+  muted.
 
 ## `GET /api/v1/hosts`, `GET /api/v1/version`
 

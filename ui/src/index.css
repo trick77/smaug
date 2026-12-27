@@ -1503,10 +1503,6 @@ body {
     text-align: right;
     white-space: nowrap;
   }
-  .tag.new {
-    border-color: rgb(224 180 106 / 0.45);
-    color: var(--color-warn);
-  }
   /* An app much louder than in the period before: a mark on the row's edge
      and the change in red. */
   .orow.loud > .oline {

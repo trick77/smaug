@@ -140,6 +140,7 @@ test("lists lines newest first, a raw one without a level", async () => {
   expect(rest).toEqual({
     q: "",
     app: "",
+    ownapp: "",
     host: "",
     container: "",
     level: "",
@@ -297,6 +298,7 @@ test("the URL's filters are searched for and shown; invalid ones are not", async
   expect(rest).toEqual({
     q: "timeout dial",
     app: "flow",
+    ownapp: "",
     host: "web1",
     container: "flow",
     level: "warn",
@@ -401,6 +403,34 @@ test("chips drop one filter, Clear all drops them all but the range", async () =
   expect(lastQuery()).toMatchObject({ q: "", fields: [] });
   expect(screen.getByRole("searchbox", { name: "Search" })).toHaveValue("");
   expect(screen.queryByRole("group", { name: "Active filters" })).toBeNull();
+  await waitFor(() => expect(button("Refresh")).toBeEnabled());
+});
+
+test("ownapp from the URL filters list and histogram until its chip goes", async () => {
+  open("/?ownapp=smaug-smaug-1&level=warn");
+  await screen.findByText("No lines match");
+  const own = { ownapp: "smaug-smaug-1", app: "" };
+  expect(lastQuery()).toMatchObject(own);
+  expect(histogram.mock.lastCall![0]).toMatchObject(own);
+  expect(select("App")).toHaveValue("");
+  // It outlives another filter's change.
+  choose("App", "flow");
+  expect(lastQuery()).toMatchObject({ ...own, app: "flow" });
+  choose("App", "");
+
+  fireEvent.click(button("Remove filter own app smaug-smaug-1"));
+  expect(window.location.search).toBe("?level=warn");
+  expect(lastQuery().ownapp).toBe("");
+  expect(histogram.mock.lastCall![0].ownapp).toBe("");
+
+  act(() => {
+    window.history.replaceState(null, "", "/?ownapp=smaug-smaug-1");
+    window.dispatchEvent(new PopStateEvent("popstate"));
+  });
+  expect(lastQuery().ownapp).toBe("smaug-smaug-1");
+  fireEvent.click(button("Clear all"));
+  expect(window.location.search).toBe("");
+  expect(lastQuery().ownapp).toBe("");
   await waitFor(() => expect(button("Refresh")).toBeEnabled());
 });
 
