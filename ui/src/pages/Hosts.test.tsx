@@ -1,6 +1,7 @@
-import { fireEvent, render, screen, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 
 import type { Container, Host } from "../api/client";
+import { refreshMs } from "../data";
 import { HostsPage } from "./Hosts";
 
 function stubHosts(...hosts: Host[]) {
@@ -146,6 +147,59 @@ test("a single host is open until it is closed", async () => {
   expect(links()).toEqual([]);
 });
 
+test("a refresh with a second host keeps the first one open", async () => {
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+  try {
+    stubHosts(vault, host({}));
+    const { unmount } = render(<HostsPage />);
+    expect(await toggle("vault")).toHaveAttribute("aria-expanded", "true");
+
+    stubHosts(vault, ark);
+    act(() => {
+      vi.advanceTimersByTime(refreshMs);
+    });
+    expect(await toggle("ark")).toHaveAttribute("aria-expanded", "false");
+    expect(await toggle("vault")).toHaveAttribute("aria-expanded", "true");
+    expect(window.location.search).toBe("");
+
+    fireEvent.click(await toggle("ark"));
+    expect(window.location.search).toBe("?open=vault&open=ark");
+    unmount();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test("selecting text in a row does not toggle the host", async () => {
+  stubHosts(ark, vault);
+  render(<HostsPage />);
+  const row = await rowOf("ark");
+  const text = within(row).getByText("reporting");
+  const selection = window.getSelection()!;
+  try {
+    selection.selectAllChildren(text);
+    fireEvent.click(text);
+    expect(await toggle("ark")).toHaveAttribute("aria-expanded", "false");
+    // The button does, whatever is selected.
+    fireEvent.click(await toggle("ark"));
+    expect(await toggle("ark")).toHaveAttribute("aria-expanded", "true");
+  } finally {
+    selection.removeAllRanges();
+  }
+  fireEvent.click(text);
+  expect(await toggle("ark")).toHaveAttribute("aria-expanded", "false");
+});
+
+test("a version cut by its column is whole in the title", async () => {
+  const agentVersion = "dev-abc1234-dirty";
+  stubHosts(host({ agentVersion }));
+  render(<HostsPage />);
+  expect(await screen.findByText(agentVersion)).toHaveAttribute(
+    "title",
+    agentVersion,
+  );
+});
+
 test("what needs a look comes first and stays in its group", async () => {
   stubHosts(ark);
   render(<HostsPage />);
@@ -226,7 +280,7 @@ test("a container leads to its lines", async () => {
   const hrefIn = (group: RegExp, name: string) =>
     within(section(group)).getByRole("link", { name }).getAttribute("href");
   expect(hrefIn(/^loom/, "loom-web-1")).toBe(
-    "/logs?host=ark&container=loom-web-1&range=1h",
+    "/logs?host=ark&container=loom-web-1&range=7d",
   );
   expect(hrefIn(/^loom/, "loom-db-1")).toBe(
     "/logs?host=ark&container=loom-db-1&range=7d",

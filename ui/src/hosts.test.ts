@@ -118,12 +118,13 @@ test("by last log the newest come first, the others stay last", () => {
   ]);
 });
 
-test("logsRange is one larger than the last log needs", () => {
-  expect(logsRange(at(-min), now)).toBe("1h");
-  expect(logsRange(at(5 * min), now)).toBe("1h");
-  expect(logsRange(at(16 * min), now)).toBe("24h");
+test("logsRange holds a line a day older than when it was stored", () => {
+  // The hub's clock may be ahead of the browser's.
+  expect(logsRange(at(-min), now)).toBe("24h");
+  expect(logsRange(at(0), now)).toBe("24h");
+  expect(logsRange(at(min), now)).toBe("7d");
   expect(logsRange(at(5 * hour), now)).toBe("7d");
-  expect(logsRange(at(3 * day), now)).toBe("7d");
+  expect(logsRange(at(6 * day), now)).toBe("7d");
   expect(logsRange(at(40 * day), now)).toBe("7d");
   expect(logsRange(null, now)).toBe("1h");
 });
