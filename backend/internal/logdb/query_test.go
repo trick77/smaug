@@ -79,9 +79,10 @@ func TestQuery_logsQL(t *testing.T) {
 		"app":       {Filter{App: "a"}, `("service.name":="a" or "container":="a")`},
 		"app and host": {Filter{App: `a") or *`, Host: "h"},
 			`"host":="h" ("service.name":="a\") or *" or "container":="a\") or *")`},
-		"own app": {Filter{OwnApp: "a"}, `("service.name":="a" or "service.name":="" "container":="a")`},
-		"own app and host": {Filter{OwnApp: `a") or *`, Host: "h"},
-			`"host":="h" ("service.name":="a\") or *" or "service.name":="" "container":="a\") or *")`},
+		"own app": {Filter{OwnApp: "a.b"}, `("service.name":="a.b" or ` +
+			`"service.name":="" "container":~"^a\\.b(?:(?:-run-|_run_)[0-9a-f]{12})?$")`},
+		"own app and host": {Filter{OwnApp: `a") or *`, Host: "h"}, `"host":="h" ("service.name":="a\") or *" or ` +
+			`"service.name":="" "container":~"^a\"\\) or \\*(?:(?:-run-|_run_)[0-9a-f]{12})?$")`},
 		"debug": {Filter{MinLevel: LevelDebug},
 			`"log.level":~"(?i)^(debug|info|warn|warning|error|err|fatal|critical|panic)$"`},
 		"warn":  {Filter{MinLevel: LevelWarn}, `"log.level":~"(?i)^(warn|warning|error|err|fatal|critical|panic)$"`},

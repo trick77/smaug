@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"regexp"
 	"slices"
 	"strings"
 	"time"
@@ -25,7 +26,7 @@ type Bucket struct {
 
 // AppStat counts an app's lines.
 type AppStat struct {
-	App       string // as in Filter.OwnApp: the name it gives itself, else its container's
+	App       string // as in Filter.OwnApp: the name it gives itself, else ServiceOf its container
 	Hosts     []string
 	Buckets   []Bucket  // as Histogram returns them
 	LastError time.Time // the newest line of LevelError, zero without one
@@ -101,8 +102,21 @@ func (c *Client) HasLines(ctx context.Context, start, end time.Time, field strin
 	return found, err
 }
 
-// nameApp gives a line without an AppField its container's name there.
-var nameApp = fmt.Sprintf(` | format if (%s:="") "<container>" as %s`, quote(AppField), quote(AppField))
+// oneOffSuffix is what `docker compose run` ends a container's name in, with underscores before Compose v2; the store
+// reads the same syntax.
+const oneOffSuffix = `(?:-run-|_run_)[0-9a-f]{12}`
+
+var oneOffRE = regexp.MustCompile(oneOffSuffix + "$")
+
+// ServiceOf names the app of a line without an AppField: its container's name without a one-off run's suffix. That is
+// random: with it every run of `docker compose run --rm` would be another app with new patterns, and no mute would
+// last.
+func ServiceOf(container string) string { return oneOffRE.ReplaceAllString(container, "") }
+
+// nameApp gives a line without an AppField there what ServiceOf makes of its container's name. In the store, not from
+// its answer: every run would count as a group.
+var nameApp = fmt.Sprintf(` | replace_regexp if (%[1]s:="") (%[2]s, "") at "container"`+
+	` | format if (%[1]s:="") "<container>" as %[1]s`, quote(AppField), quote(oneOffSuffix+"$"))
 
 // group is the lines with the same values of the fields counted by.
 type group struct {

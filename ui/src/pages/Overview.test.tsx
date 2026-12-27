@@ -96,6 +96,7 @@ function messageStats(
     ...counted,
     previous: true,
     messages: list,
+    muted: 0,
     ...over,
   };
 }
@@ -192,7 +193,7 @@ test("lists the apps in the hub's order with their numbers", async () => {
   );
   expect(target(await appLink("netra"))).toEqual([
     "/",
-    { app: "netra", range: "24h", level: "warn" },
+    { ownapp: "netra", range: "24h", level: "warn" },
   ]);
 });
 
@@ -272,7 +273,7 @@ test("a raw app shows its volume and no 0 for what it cannot tell", async () => 
   // A level would find nothing.
   expect(target(await appLink("postgres"))).toEqual([
     "/",
-    { app: "postgres", range: "24h" },
+    { ownapp: "postgres", range: "24h" },
   ]);
 });
 
@@ -297,25 +298,23 @@ test("the chevron opens an app's histogram and messages under its row", async ()
     target((await panel.findByText("netra is down")).closest("a")!),
   ).toEqual(["/", { field: "pattern=netra is down", range: "1h" }]);
   // Its own lines, as its row counts them.
-  expect(histogram).toHaveBeenCalledExactlyOnceWith(
-    {
-      start: counted.start,
-      end: counted.end,
-      q: "",
-      app: "",
-      host: "",
-      container: "",
-      stream: "",
-      level: "",
-      fields: [],
-      muted: false,
-    },
-    "netra",
-  );
+  expect(histogram).toHaveBeenCalledExactlyOnceWith({
+    start: counted.start,
+    end: counted.end,
+    q: "",
+    app: "",
+    ownapp: "netra",
+    host: "",
+    container: "",
+    stream: "",
+    level: "",
+    fields: [],
+    muted: false,
+  });
   expect(messages).toHaveBeenLastCalledWith("1h", { app: "netra", limit: 6 });
   expect(target(panel.getByRole("link", { name: "Open in Logs" }))).toEqual([
     "/",
-    { app: "netra", range: "1h" },
+    { ownapp: "netra", range: "1h" },
   ]);
 
   // One at a time.
@@ -332,7 +331,7 @@ test("a bar of the open app leads to its lines in the logs", async () => {
   fireEvent.click(await screen.findByRole("button", { name: /3 error/ }));
   expect(window.location.pathname).toBe("/");
   expect(Object.fromEntries(url())).toEqual({
-    app: "netra",
+    ownapp: "netra",
     start: "2026-12-25T13:00:00.000Z",
     end: "2026-12-25T14:00:00.000Z",
   });
@@ -417,7 +416,7 @@ test("top messages: placeholders, badge, first and last seen, link", async () =>
     "1,212errornetranewdial <*> refused30 min ago5 min ago",
   );
   expect(within(first).getByText("<*>")).toHaveClass("ph");
-  expect(within(first).getByText("new")).toHaveClass("tag");
+  expect(within(first).getByText("new")).toHaveClass("tag", "tag-new");
   expect(second).toHaveTextContent("1warntrakkprobe <*> slowearlier1 min ago");
   expect(within(second).queryByText("new")).toBeNull();
   expect(
@@ -427,6 +426,45 @@ test("top messages: placeholders, badge, first and last seen, link", async () =>
   expect(target(second)).toEqual(["/", { field: "pattern=p2", range: "7d" }]);
   // Fewer than asked for: there are no more.
   expect(screen.queryByRole("button", { name: "Show more" })).toBeNull();
+});
+
+test("an empty list says why, never that there are no errors", async () => {
+  apps.mockResolvedValue(
+    appStats([app("netra"), app("flow"), app("postgres", { raw: true })]),
+  );
+  messages.mockImplementation((_, { app: of } = {}) =>
+    Promise.resolve(
+      messageStats([], { muted: of === "netra" ? 2 : of ? 0 : 1200 }),
+    ),
+  );
+  open();
+  await rowOf("netra");
+  const text = (container: HTMLElement) =>
+    container.querySelector(".empty")?.textContent;
+  const muted = await screen.findByRole("link", { name: "1,200 muted" });
+  expect(text(section())).toBe(
+    "No unmuted warning or error patterns (1,200 muted)",
+  );
+  expect(target(muted)).toEqual(["/patterns", { show: "muted" }]);
+
+  for (const [name, reason] of [
+    ["netra", "No unmuted warning or error patterns (2 muted)"],
+    ["flow", "No warning or error patterns in this range"],
+    ["postgres", "No levels: this app's lines are raw"],
+  ]) {
+    fireEvent.click(button(`Details of ${name}`));
+    fireEvent.change(screen.getByRole("combobox", { name: "App" }), {
+      target: { value: name },
+    });
+    await waitFor(() => {
+      expect(text(details(name))).toBe(reason);
+      expect(text(section())).toBe(reason);
+    });
+    if (name === "netra")
+      expect(
+        target(within(section()).getByRole("link", { name: "2 muted" })),
+      ).toEqual(["/patterns", { show: "muted", app: "netra" }]);
+  }
 });
 
 test("the app filter narrows the messages only", async () => {
@@ -483,7 +521,7 @@ test("failed messages leave the apps, and Retry loads only them", async () => {
   expect(section()).toContainElement(screen.getByRole("alert"));
   fireEvent.click(button("Retry"));
   expect(
-    await screen.findByText("No warnings or errors in this range."),
+    await screen.findByText("No warning or error patterns in this range"),
   ).toBeInTheDocument();
   expect(screen.queryByRole("alert")).toBeNull();
   expect(apps).toHaveBeenCalledTimes(1);
@@ -514,7 +552,7 @@ test("an open app's failed half leaves the other", async () => {
   const panel = within(details("netra"));
   expect(await panel.findByRole("alert")).toHaveTextContent("too slow");
   expect(
-    await panel.findByText("No warnings or errors in this range."),
+    await panel.findByText("No warning or error patterns in this range"),
   ).toBeInTheDocument();
   fireEvent.click(panel.getByRole("button", { name: "Retry" }));
   expect(await panel.findByText("12 lines")).toBeInTheDocument();

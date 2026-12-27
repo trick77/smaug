@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"io"
 	"math"
-	"regexp"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -145,18 +144,11 @@ func Convert(host string, b agentwire.Batch, cursors map[string]agentwire.Stream
 func candidate(rec logdb.Record) pattern.Candidate {
 	app := strings.Clone(rec.Fields[logdb.AppField]) // the registry keeps it for good, not the line it is a part of
 	if app == "" {
-		app = serviceOf(rec.Fields["container"])
+		app = logdb.ServiceOf(rec.Fields["container"])
 	}
 	return pattern.Candidate{App: app, Level: logdb.LevelOf(rec.Fields["log.level"]).String(),
 		Template: pattern.Mask(rec.Msg), Raw: rec.Fields["format"] == formatRaw}
 }
-
-// oneOffRE is what `docker compose run` ends a container's name in, with underscores before Compose v2.
-var oneOffRE = regexp.MustCompile(`(?:-run-|_run_)[0-9a-f]{12}$`)
-
-// serviceOf cuts a one-off run's suffix off a container's name. It is random: with it every run of `docker compose run
-// --rm` would make new patterns, and no mute would last.
-func serviceOf(container string) string { return oneOffRE.ReplaceAllString(container, "") }
 
 // parser reads the lines of one Convert call: what it allocates serves all of them. The strings it hands out are parts
 // of the line's text where the text holds them as they are, so a record keeps its line alive.

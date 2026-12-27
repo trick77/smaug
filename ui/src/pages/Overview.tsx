@@ -99,7 +99,13 @@ function useLoad<T>(load: () => Promise<T>, trigger: unknown) {
 // The answers with what they were asked for: while the next one loads, the
 // rows on screen keep the links and headings of their own range.
 type Apps = { range: Range; stats: AppStats };
-type Messages = { range: Range; limit: number; stats: MessageStats };
+type Messages = {
+  range: Range;
+  // "" is all apps.
+  app: string;
+  limit: number;
+  stats: MessageStats;
+};
 
 function Skeleton() {
   return (
@@ -135,7 +141,7 @@ function MessageRow({
           {app}
         </span>
         <span className="r-msg" title={pattern}>
-          {message.new && <span className="tag new">new</span>}
+          {message.new && <span className="tag tag-new">new</span>}
           <Template text={pattern} />
         </span>
         <Sparkline
@@ -154,13 +160,48 @@ function MessageRow({
   );
 }
 
-function MessageList({ data, stale }: { data: Messages; stale: boolean }) {
+// NoMessages says why the list is empty. Never that there are no errors: a line
+// without a level or a pattern may well be one.
+function NoMessages({ data, raw }: { data: Messages; raw: boolean }) {
+  const { app, stats } = data;
+  if (stats.muted) {
+    const query = new URLSearchParams({ show: "muted" });
+    if (app) query.set("app", app);
+    return (
+      <Empty>
+        No unmuted warning or error patterns (
+        <Link to={`/patterns?${query}`}>{fmt(stats.muted)} muted</Link>)
+      </Empty>
+    );
+  }
+  return (
+    <Empty>
+      {raw
+        ? "No levels: this app's lines are raw"
+        : "No warning or error patterns in this range"}
+    </Empty>
+  );
+}
+
+function MessageList({
+  data,
+  apps,
+  stale,
+}: {
+  data: Messages;
+  // The table's, to tell a raw app.
+  apps: AppStat[];
+  stale: boolean;
+}) {
   const { range, stats } = data;
   const className = stale ? "stale" : undefined;
   if (stats.messages.length === 0)
     return (
       <div className={className}>
-        <Empty>No warnings or errors in this range.</Empty>
+        <NoMessages
+          data={data}
+          raw={apps.some((a) => a.app === data.app && a.raw)}
+        />
       </div>
     );
   const per = perStep(stats.stepSeconds);
@@ -192,21 +233,19 @@ function AppDetail({ app, apps }: { app: string; apps: Apps }) {
   const volume = useLoad(
     useCallback(
       () =>
-        getLogHistogram(
-          {
-            start,
-            end,
-            q: "",
-            app: "",
-            host: "",
-            container: "",
-            stream: "",
-            level: "",
-            fields: [],
-            muted: false,
-          },
-          app,
-        ),
+        getLogHistogram({
+          start,
+          end,
+          q: "",
+          app: "",
+          ownapp: app,
+          host: "",
+          container: "",
+          stream: "",
+          level: "",
+          fields: [],
+          muted: false,
+        }),
       [app, start, end],
     ),
     apps,
@@ -215,6 +254,7 @@ function AppDetail({ app, apps }: { app: string; apps: Apps }) {
     useCallback(
       async (): Promise<Messages> => ({
         range,
+        app,
         limit: appMessages,
         stats: await getMessageStats(range.since, { app, limit: appMessages }),
       }),
@@ -242,7 +282,7 @@ function AppDetail({ app, apps }: { app: string; apps: Apps }) {
               stepSeconds={volume.data.stepSeconds}
               height={168}
               onSelect={(from, to) =>
-                navigate(logsUrl({ app, start: from, end: to }))
+                navigate(logsUrl({ ownapp: app, start: from, end: to }))
               }
             />
           </div>
@@ -259,12 +299,16 @@ function AppDetail({ app, apps }: { app: string; apps: Apps }) {
           </div>
         )}
         {messages.data && (
-          <MessageList data={messages.data} stale={messages.stale} />
+          <MessageList
+            data={messages.data}
+            apps={apps.stats.apps}
+            stale={messages.stale}
+          />
         )}
         {!messages.data && messages.loading && <Skeleton />}
       </div>
       <p className="odetail-foot">
-        <Link className="act" to={logsUrl({ app, range: range.value })}>
+        <Link className="act" to={logsUrl({ ownapp: app, range: range.value })}>
           Open in Logs
         </Link>
       </p>
@@ -286,7 +330,7 @@ function AppRow({
   const { range, stats } = apps;
   const change = changeOf(app, stats.previous);
   const per = perStep(stats.stepSeconds);
-  const link = { app: app.app, range: range.value };
+  const link = { ownapp: app.app, range: range.value };
   const hosts = app.hosts.join(", ");
   const quiet = (none: boolean) => (none ? " zero" : "");
   return (
@@ -347,7 +391,7 @@ function AppRow({
         )}
         <span className={`o-change${quiet(change.text === "—")}`}>
           {change.text === "new" ? (
-            <span className="tag new">new</span>
+            <span className="tag tag-new">new</span>
           ) : (
             change.text
           )}
@@ -437,14 +481,14 @@ function AppTable({
 function TopMessages({
   range,
   app,
-  names,
+  apps,
   tick,
   onApp,
 }: {
   range: Range;
   // "" is all apps.
   app: string;
-  names: string[];
+  apps: AppStat[];
   // Changes on reload.
   tick: number;
   onApp: (app: string) => void;
@@ -457,6 +501,7 @@ function TopMessages({
     useCallback(
       async (): Promise<Messages> => ({
         range,
+        app,
         limit,
         stats: await getMessageStats(range.since, { app, limit }),
       }),
@@ -469,7 +514,8 @@ function TopMessages({
     data && data.stats.messages.length >= data.limit
       ? limits.find((l) => l > data.limit)
       : undefined;
-  const options = app && !names.includes(app) ? [...names, app] : [...names];
+  const options = apps.map((a) => a.app);
+  if (app && !options.includes(app)) options.push(app);
   return (
     <section aria-label="Top messages">
       <div className="sec-head">
@@ -494,7 +540,11 @@ function TopMessages({
       {error && <ErrorNote error={error} onRetry={retry} stale={!!data} />}
       {(data || loading) && (
         <div className="panel">
-          {data ? <MessageList data={data} stale={stale} /> : <Skeleton />}
+          {data ? (
+            <MessageList data={data} apps={apps} stale={stale} />
+          ) : (
+            <Skeleton />
+          )}
           {next && (
             <div className="older">
               <button
@@ -598,7 +648,7 @@ export function OverviewPage() {
       <TopMessages
         range={range}
         app={params.get("app") ?? ""}
-        names={apps.data?.stats.apps.map((a) => a.app) ?? []}
+        apps={apps.data?.stats.apps ?? []}
         tick={tick}
         onApp={(app) => set("app", app)}
       />

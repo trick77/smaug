@@ -102,10 +102,43 @@ func TestAppStats(t *testing.T) {
 	if err != nil || !reflect.DeepEqual(apps, want) {
 		t.Errorf("AppStats = %+v, %v, want %+v", apps, err, want)
 	}
-	args := countArgs(`*`, ` | format if ("service.name":="") "<container>" as "service.name"`,
-		`"service.name", "host", "log.level"`)
+	args := countArgs(`*`, ` | replace_regexp if ("service.name":="") ("(?:-run-|_run_)[0-9a-f]{12}$", "") at "container"`+
+		` | format if ("service.name":="") "<container>" as "service.name"`, `"service.name", "host", "log.level"`)
 	if !reflect.DeepEqual(*got, args) {
 		t.Errorf("arguments =\n%v, want\n%v", *got, args)
+	}
+}
+
+// The answer to raw and error lines of ipverse-core-run-0a1b2c3d4e5f on web2, and of two more runs and the plain
+// container on web1.
+func TestAppStats_oneOffRuns(t *testing.T) {
+	c, _ := answering(t, queryPath, `{"n":"2","service.name":"ipverse-core","host":"web1","log.level":"error","steps":"[{\"first\":\"2026-12-26T10:01:04Z\",\"last\":\"2026-12-26T10:01:04Z\",\"n\":\"1\"},{\"first\":\"2026-12-26T10:03:04Z\",\"last\":\"2026-12-26T10:03:04Z\",\"n\":\"1\"}]"}
+{"n":"1","service.name":"ipverse-core","host":"web2","steps":"[{\"first\":\"2026-12-26T10:00:07Z\",\"last\":\"2026-12-26T10:00:07Z\",\"n\":\"1\"}]"}
+{"n":"1","service.name":"ipverse-core","host":"web1","steps":"[{\"first\":\"2026-12-26T10:03:05Z\",\"last\":\"2026-12-26T10:03:05Z\",\"n\":\"1\"}]"}
+`)
+	apps, err := c.AppStats(t.Context(), statsStart, statsEnd, time.Minute)
+	want := []AppStat{{App: "ipverse-core", Hosts: []string{"web1", "web2"},
+		LastError: time.Date(2026, 12, 26, 10, 3, 4, 0, time.UTC),
+		Buckets: statsBuckets(map[int]LevelCounts{0: {LevelNone: 1}, 1: {LevelError: 1},
+			3: {LevelNone: 1, LevelError: 1}})}}
+	if err != nil || !reflect.DeepEqual(apps, want) {
+		t.Errorf("AppStats = %+v, %v, want %+v", apps, err, want)
+	}
+}
+
+func TestServiceOf(t *testing.T) {
+	for name, want := range map[string]string{
+		"ipverse-core-run-0a1b2c3d4e5f": "ipverse-core",
+		"ipverse_core_run_0a1b2c3d4e5f": "ipverse_core",
+		"ipverse-core":                  "ipverse-core",
+		"app-run-0a1b2c3d4e5":           "app-run-0a1b2c3d4e5",
+		"app-run-0A1B2C3D4E5F":          "app-run-0A1B2C3D4E5F",
+		"app-run-0a1b2c3d4e5f-1":        "app-run-0a1b2c3d4e5f-1",
+		"app-run_0a1b2c3d4e5f":          "app-run_0a1b2c3d4e5f",
+	} {
+		if got := ServiceOf(name); got != want {
+			t.Errorf("ServiceOf(%q) = %q, want %q", name, got, want)
+		}
 	}
 }
 
