@@ -126,6 +126,75 @@ func TestAppStats_oneOffRuns(t *testing.T) {
 	}
 }
 
+// totalsArgs are the arguments of a query for totals over the range: pipes, then by the field.
+func totalsArgs(pipes, by string) url.Values {
+	return url.Values{"start": {"2026-12-26T10:00:03Z"}, "end": {"2026-12-26T10:05:03Z"}, "query": {"* " + pipes +
+		" | stats by (" + by + `, "log.level") count() n | limit 5001`}}
+}
+
+func TestAppTotals(t *testing.T) {
+	c, got := answering(t, queryPath, `{"service.name":"trakk","log.level":"info","n":"4"}
+{"service.name":"flow","log.level":"warn","n":"1"}
+{"service.name":"flow","log.level":"Warning","n":"2"}
+{"service.name":"flow","log.level":"err","n":"3"}
+{"service.name":"flow","log.level":"fatal","n":"4"}
+{"service.name":"flow","log.level":"trace","n":"5"}
+{"service.name":"flow","n":"6"}
+{"service.name":"netra","log.level":"debug","n":"4"}
+`)
+	totals, err := c.AppTotals(t.Context(), statsStart, statsEnd)
+	want := []Total{
+		{"flow", LevelCounts{LevelNone: 11, LevelWarn: 3, LevelError: 7}},
+		{"netra", LevelCounts{LevelDebug: 4}},
+		{"trakk", LevelCounts{LevelInfo: 4}},
+	}
+	if err != nil || !reflect.DeepEqual(totals, want) {
+		t.Errorf("AppTotals = %v, %v, want %v", totals, err, want)
+	}
+	args := totalsArgs(` | replace_regexp if ("service.name":="") ("(?:-run-|_run_)[0-9a-f]{12}$", "") at "container"`+
+		` | format if ("service.name":="") "<container>" as "service.name"`, `"service.name"`)
+	if !reflect.DeepEqual(*got, args) {
+		t.Errorf("arguments =\n%v, want\n%v", *got, args)
+	}
+}
+
+func TestHostTotals(t *testing.T) {
+	c, got := answering(t, queryPath, `{"host":"web1","n":"1"}
+{"host":"web2","log.level":"error","n":"2"}
+`)
+	totals, err := c.HostTotals(t.Context(), statsStart, statsEnd)
+	want := []Total{{"web2", LevelCounts{LevelError: 2}}, {"web1", LevelCounts{LevelNone: 1}}}
+	if err != nil || !reflect.DeepEqual(totals, want) {
+		t.Errorf("HostTotals = %v, %v, want %v", totals, err, want)
+	}
+	if args := totalsArgs("", `"host"`); !reflect.DeepEqual(*got, args) {
+		t.Errorf("arguments =\n%v, want\n%v", *got, args)
+	}
+}
+
+func TestTotals_edges(t *testing.T) {
+	c, _ := answering(t, queryPath, "")
+	if totals, err := c.HostTotals(t.Context(), statsStart, statsEnd); err != nil || len(totals) != 0 {
+		t.Errorf("no lines: HostTotals = %v, %v", totals, err)
+	}
+	if _, err := c.HostTotals(t.Context(), statsStart, statsStart); err == nil {
+		t.Error("no range: no error")
+	}
+	for name, tc := range map[string]struct {
+		body string
+		fail bool
+	}{
+		"no number":       {`{"host":"a","n":"x"}`, true},
+		"as many as fit":  {manyGroups(maxGroups), false},
+		"too many groups": {manyGroups(maxGroups + 1), true},
+	} {
+		c, _ := answering(t, queryPath, tc.body)
+		if _, err := c.HostTotals(t.Context(), statsStart, statsEnd); (err != nil) != tc.fail {
+			t.Errorf("%s: HostTotals: %v", name, err)
+		}
+	}
+}
+
 func TestServiceOf(t *testing.T) {
 	for name, want := range map[string]string{
 		"ipverse-core-run-0a1b2c3d4e5f": "ipverse-core",
