@@ -2,10 +2,12 @@ import { act, fireEvent, render, screen } from "@testing-library/react";
 
 import {
   Link,
+  navigate,
   parseRoute,
   sep,
   setQuery,
   usePageTitle,
+  usePath,
   useQuery,
   useRoute,
 } from "./router";
@@ -19,8 +21,31 @@ test("parses every route", () => {
   expect(parseRoute("/overview")).toBe("overview");
   expect(parseRoute("/patterns")).toBe("patterns");
   expect(parseRoute("/hosts/")).toBe("hosts");
-  expect(parseRoute("/tokens")).toBe("tokens");
+  expect(parseRoute("/statistics")).toBe("statistics");
+  expect(parseRoute("/settings")).toBe("settings");
+  expect(parseRoute("/settings/tokens")).toBe("settings");
+  expect(parseRoute("/settings/notifications/")).toBe("settings");
+  expect(parseRoute("/tokens")).toBe("settings");
+  expect(parseRoute("/settings/x")).toBe("notfound");
   expect(parseRoute("/hosts/x")).toBe("notfound");
+});
+
+function Path() {
+  return <p data-testid="path">{usePath()}</p>;
+}
+
+test("the path follows navigate, which can replace the entry", () => {
+  window.history.replaceState(null, "", "/settings/");
+  render(<Path />);
+  const shown = screen.getByTestId("path");
+  expect(shown).toHaveTextContent(/^\/settings$/);
+  const entries = window.history.length;
+  act(() => navigate("/settings/notifications"));
+  expect(shown).toHaveTextContent("/settings/notifications");
+  expect(window.history.length).toBe(entries + 1);
+  act(() => navigate("/settings/tokens", { replace: true }));
+  expect(shown).toHaveTextContent("/settings/tokens");
+  expect(window.history.length).toBe(entries + 1);
 });
 
 function Where() {

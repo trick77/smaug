@@ -8,24 +8,49 @@ import {
 } from "react";
 
 export type Route =
-  "overview" | "logs" | "patterns" | "hosts" | "tokens" | "notfound";
+  | "overview"
+  | "logs"
+  | "patterns"
+  | "hosts"
+  | "statistics"
+  | "settings"
+  | "notfound";
 
 const navEvent = "app:navigate";
 
+const trimPath = (pathname: string) => pathname.replace(/\/+$/, "");
+
 // parseRoute maps a path to a route.
 export function parseRoute(pathname: string): Route {
-  const path = pathname.replace(/\/+$/, "");
-  if (path === "") return "logs";
-  if (path === "/overview") return "overview";
-  if (path === "/patterns") return "patterns";
-  if (path === "/hosts") return "hosts";
-  if (path === "/tokens") return "tokens";
-  return "notfound";
+  switch (trimPath(pathname)) {
+    case "":
+      return "logs";
+    case "/overview":
+      return "overview";
+    case "/patterns":
+      return "patterns";
+    case "/hosts":
+      return "hosts";
+    case "/statistics":
+      return "statistics";
+    case "/settings":
+    case "/settings/tokens":
+    case "/settings/notifications":
+    case "/tokens": // the API tokens' old address: the page corrects it
+      return "settings";
+    default:
+      return "notfound";
+  }
 }
 
-// navigate moves to an in-app URL.
-export function navigate(to: string) {
-  window.history.pushState(null, "", to);
+// navigate moves to an in-app URL: as a new history entry, or with replace in
+// the place of this one.
+export function navigate(
+  to: string,
+  { replace = false }: { replace?: boolean } = {},
+) {
+  if (replace) window.history.replaceState(null, "", to);
+  else window.history.pushState(null, "", to);
   window.scrollTo(0, 0);
   window.dispatchEvent(new Event(navEvent));
 }
@@ -39,10 +64,15 @@ function subscribe(onChange: () => void): () => void {
   };
 }
 
-export function useRoute(): Route {
-  return parseRoute(
-    useSyncExternalStore(subscribe, () => window.location.pathname),
+// usePath is the URL's path without trailing slashes, "" for the root.
+export function usePath(): string {
+  return useSyncExternalStore(subscribe, () =>
+    trimPath(window.location.pathname),
   );
+}
+
+export function useRoute(): Route {
+  return parseRoute(usePath());
 }
 
 // useQuery is the URL's query, the same object until it changes.

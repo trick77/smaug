@@ -346,6 +346,136 @@ export async function deleteApiToken(id: number): Promise<void> {
   await send(`/tokens/${id}`, { method: "DELETE" });
 }
 
+export type StatsRange = "24h" | "7d" | "30d";
+
+// LevelTotals is how many lines there are of each level, none those without a
+// known one.
+export type LevelTotals = {
+  error: number;
+  warn: number;
+  info: number;
+  debug: number;
+  none: number;
+};
+
+// VolumeStats is how many lines were logged over time and by whom, counted in
+// the log store.
+export type VolumeStats = {
+  // The chosen range, RFC 3339.
+  start: string;
+  end: string;
+  // 1800, 7200 or 43200, by range.
+  stepSeconds: number;
+  // How many buckets lie before start, so that a moving line is full from
+  // there on: 4, 12 or 14.
+  leadSteps: number;
+  // leadSteps and then the range's, oldest first.
+  buckets: HistogramBucket[];
+  // Whole hours, whatever the range starts at: the last 7 days for 24h and 7d,
+  // 28 days for 30d.
+  hourly: { start: string; buckets: HistogramBucket[] };
+  // Every app and host with lines in the range, most lines first.
+  apps: ({ app: string } & LevelTotals)[];
+  hosts: ({ host: string } & LevelTotals)[];
+};
+
+// Delay is how long lines took from their timestamp until they were stored.
+export type Delay = {
+  // The median and the 95th percentile, null without lines.
+  p50Ms: number | null;
+  p95Ms: number | null;
+  // One of them is above what the hub measures: it is at least the number
+  // given.
+  over: boolean;
+};
+
+// SystemStats is how the hub, its agents and the log store are doing.
+export type SystemStats = {
+  // migration is the number of the database's newest one.
+  hub: { version: string; startedAt: string; migration: number };
+  // As last read, at at; null when it never was.
+  logStore: {
+    at: string;
+    version: string;
+    bytes: number;
+    lines: number;
+    retentionSeconds: number;
+    maxBytes: number;
+  } | null;
+  // lastSeen is null for a host that never reported.
+  agents: { host: string; version: string; lastSeen: string | null }[];
+  hosts: { reporting: number; total: number; containers: number };
+  patterns: {
+    total: number;
+    withLevel: number;
+    muted: number;
+    new24h: number;
+    // First seen per hour over 30 days, oldest first.
+    newHourly: { start: string; counts: number[] };
+  };
+  // Since when the hub measures what follows, null before the first sample.
+  samplesSince: string | null;
+  // linesPerSecond is the mean of the last 10 minutes; recent has one mean per
+  // 10 minutes of the last 6 hours, oldest first.
+  rate: { linesPerSecond: number; recent: number[] };
+  // One per step of the range, oldest first.
+  delay: ({ time: string } & Delay)[];
+  // Over the whole range.
+  delayTotal: Delay;
+  // The log store's size, one per day over 30 days, oldest first.
+  storage: { time: string; bytes: number }[];
+  // The last 24 hours.
+  pipeline: {
+    batchesAccepted: number;
+    batchesRefused: number;
+    lines: number;
+    // Delivered again and dropped.
+    duplicates: number;
+    // Lines the agents took a secret out of, about.
+    masked: number;
+    // Lines in the common log format, and the others.
+    ecs: number;
+    raw: number;
+    notifySent: number;
+    notifyFailed: number;
+  };
+};
+
+export function getVolumeStats(range: StatsRange): Promise<VolumeStats> {
+  return get<VolumeStats>(`/stats/volume?${new URLSearchParams({ range })}`);
+}
+
+export function getSystemStats(range: StatsRange): Promise<SystemStats> {
+  return get<SystemStats>(`/stats/system?${new URLSearchParams({ range })}`);
+}
+
+// NotificationChannel is one place notifications go to. Its URL holds secrets
+// and stays in the hub.
+export type NotificationChannel = {
+  // The service, such as "pushover".
+  type: string;
+  label: string;
+  on: boolean;
+};
+
+export async function getNotificationChannels(): Promise<
+  NotificationChannel[]
+> {
+  return (
+    await get<{ channels: NotificationChannel[] }>("/settings/notifications")
+  ).channels;
+}
+
+// sendTestNotification sends a message to every channel that is on and answers
+// with the labels of those it reached and those it did not.
+export async function sendTestNotification(): Promise<{
+  sent: string[];
+  failed: string[];
+}> {
+  const res = await send("/settings/notifications/test", { method: "POST" });
+  return (await res.json()) as { sent: string[]; failed: string[] };
+}
+
 export function getLogFacets(start: string, end: string): Promise<LogFacets> {
   return get<LogFacets>(`/logs/facets?${new URLSearchParams({ start, end })}`);
 }

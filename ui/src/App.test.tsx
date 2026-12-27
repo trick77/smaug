@@ -2,6 +2,7 @@ import { fireEvent, render, screen, within } from "@testing-library/react";
 
 import { App } from "./App";
 import {
+  getApiTokens,
   getAppStats,
   getHosts,
   getLogFacets,
@@ -14,6 +15,7 @@ import {
 } from "./api/client";
 
 vi.mock("./api/client", () => ({
+  getApiTokens: vi.fn(),
   getAppStats: vi.fn(),
   getHosts: vi.fn(),
   getLogFacets: vi.fn(),
@@ -35,6 +37,7 @@ const counted = {
 
 beforeEach(() => {
   hosts.mockReset();
+  vi.mocked(getApiTokens).mockReset().mockResolvedValue([]);
   vi.mocked(getAppStats)
     .mockReset()
     .mockResolvedValue({ ...counted, previous: true, apps: [] });
@@ -107,7 +110,7 @@ test("the nav leads to the patterns, between the logs and the hosts", async () =
     "Logs",
     "Patterns",
     "Hosts",
-    "API tokens",
+    "Statistics",
   ]);
   fireEvent.click(nav.getByRole("link", { name: "Patterns" }));
   expect(await screen.findByText("No patterns match")).toBeInTheDocument();
@@ -125,7 +128,7 @@ test("the overview is the nav's first page, the wordmark leads to the logs", asy
     "Logs",
     "Patterns",
     "Hosts",
-    "API tokens",
+    "Statistics",
   ]);
   expect(await screen.findByText("No lines in this range")).toBeInTheDocument();
   fireEvent.click(nav.getByRole("link", { name: "Overview" }));
@@ -138,6 +141,29 @@ test("the overview is the nav's first page, the wordmark leads to the logs", asy
   );
   fireEvent.click(screen.getByRole("link", { name: "Smaug" }));
   expect(await screen.findByText("No lines match")).toBeInTheDocument();
+});
+
+test("the nav leads to the statistics, the user area to the settings", async () => {
+  render(<App />);
+  expect(await screen.findByText("jan")).toBeInTheDocument();
+  const nav = within(screen.getByRole("navigation", { name: "Main" }));
+  fireEvent.click(nav.getByRole("link", { name: "Statistics" }));
+  expect(window.location.pathname).toBe("/statistics");
+  expect(
+    screen.getByRole("heading", { name: "Statistics" }),
+  ).toBeInTheDocument();
+  expect(nav.getByRole("link", { current: "page" })).toHaveTextContent(
+    "Statistics",
+  );
+
+  const settings = screen.getByRole("link", { name: "Settings" });
+  expect(settings).not.toHaveAttribute("aria-current");
+  fireEvent.click(settings);
+  expect(window.location.pathname).toBe("/settings");
+  expect(await screen.findByText("No API tokens")).toBeInTheDocument();
+  expect(settings).toHaveAttribute("aria-current", "page");
+  expect(nav.queryByRole("link", { current: "page" })).toBeNull();
+  expect(nav.queryByRole("link", { name: "API tokens" })).toBeNull();
 });
 
 test("lists hosts with state, agent and containers", async () => {
@@ -188,6 +214,7 @@ test("without log-in there is no log-out", async () => {
   render(<App />);
   expect(await screen.findByText("Log-in is off")).toBeInTheDocument();
   expect(screen.queryByRole("button", { name: "Log out" })).toBeNull();
+  expect(screen.getByRole("link", { name: "Settings" })).toBeInTheDocument();
 });
 
 test("an unknown path says so", () => {

@@ -1609,6 +1609,95 @@ body {
       min-width: 760px;
     }
   }
+
+  /* Settings. Its link in the user area is built like the nav's; the negative
+     margin gives the padding back to the area's gap. */
+  .user-link {
+    margin: 0 -10px;
+    padding: 0 10px;
+    line-height: 32px;
+    white-space: nowrap;
+  }
+  .user-link:hover {
+    color: var(--color-ink);
+    text-decoration: none;
+  }
+  .user-link.on {
+    box-shadow: inset 0 -1px 0 var(--color-accent);
+    color: var(--color-accent);
+  }
+  /* The sections' list on the left, the one shown on the right. */
+  .set {
+    display: grid;
+    grid-template-columns: 200px minmax(0, 1fr);
+    gap: 0 40px;
+    align-items: start;
+    margin-top: 8px;
+  }
+  .set-nav {
+    position: sticky;
+    top: 12px;
+    display: flex;
+    flex-direction: column;
+    gap: 2px;
+    font-size: 14px;
+  }
+  .set-nav a {
+    padding: 0 12px;
+    color: var(--color-muted);
+    line-height: 36px;
+    white-space: nowrap;
+  }
+  .set-nav a:hover {
+    color: var(--color-ink);
+    text-decoration: none;
+  }
+  .set-nav a.on {
+    box-shadow: inset 1px 0 0 var(--color-accent);
+    color: var(--color-accent);
+  }
+  .set-body {
+    min-width: 0;
+    max-width: 960px;
+  }
+  .set-body > .sec-title {
+    margin: 0 2px 12px;
+  }
+  /* A name on the left, what holds on the right. */
+  .kv {
+    display: grid;
+    grid-template-columns: 200px minmax(0, 1fr);
+    gap: 4px 24px;
+    padding: 14px 18px;
+  }
+  .kv > dt {
+    padding-top: 3px;
+  }
+  .kv > dd {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+  .kv li + li {
+    margin-top: 8px;
+  }
+  .kv .l2 {
+    margin-top: 6px;
+  }
+  .kv-act {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 10px 16px;
+    align-items: center;
+  }
+  .kv-act .l2 {
+    margin-top: 0;
+  }
+  .test-result {
+    margin-top: 12px;
+  }
+  .test-result .failed {
+    color: var(--color-bad);
+  }
 }
 
 @keyframes pulse {
@@ -1712,13 +1801,39 @@ body {
   .clist > li > :nth-child(2) {
     text-align: right;
   }
+  /* The settings' sections: a row on top. */
+  .set {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .set-nav {
+    position: static;
+    flex-flow: row wrap;
+    gap: 4px;
+    margin: 0 -10px 20px;
+    border-bottom: 1px solid var(--color-raised);
+  }
+  .set-nav a {
+    padding: 0 10px;
+  }
+  .set-nav a.on {
+    box-shadow: inset 0 -1px 0 var(--color-accent);
+  }
+  .kv {
+    grid-template-columns: minmax(0, 1fr);
+  }
 }
 
-/* The nav's entries do not fit beside the wordmark: a line of their own. */
-@media (max-width: 480px) {
+/* The nav's entries do not fit beside the wordmark and the user area: a line of
+   their own. */
+@media (max-width: 610px) {
   .nav {
     order: 3;
     flex: 1 0 100%;
-    margin-left: -10px;
+    flex-wrap: wrap;
+    gap: 0 2px;
+    margin-left: -8px;
+  }
+  .nav a {
+    padding: 0 8px;
   }
 }

@@ -6,7 +6,8 @@ import { HostsPage } from "./pages/Hosts";
 import { LogsPage } from "./pages/Logs";
 import { OverviewPage } from "./pages/Overview";
 import { PatternsPage } from "./pages/Patterns";
-import { TokensPage } from "./pages/Tokens";
+import { SettingsPage } from "./pages/Settings";
+import { StatisticsPage } from "./pages/Statistics";
 import { Link, usePageTitle, useRoute, type Route } from "./router";
 
 function NotFoundPage() {
@@ -24,7 +25,8 @@ const pages: Record<Route, () => React.JSX.Element> = {
   logs: LogsPage,
   patterns: PatternsPage,
   hosts: HostsPage,
-  tokens: TokensPage,
+  statistics: StatisticsPage,
+  settings: SettingsPage,
   notfound: NotFoundPage,
 };
 

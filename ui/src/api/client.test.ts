@@ -10,10 +10,19 @@ import {
   getLogs,
   getMe,
   getMessageStats,
+  getNotificationChannels,
+  getSystemStats,
+  getVolumeStats,
+  sendTestNotification,
   type Host,
   type LogPage,
   type LogQuery,
+  type SystemStats,
+  type VolumeStats,
 } from "./client";
+import notifications from "../test/fixtures/notifications.json";
+import systemStats from "../test/fixtures/stats-system.json";
+import volumeStats from "../test/fixtures/stats-volume.json";
 
 function stubFetch(status: number, body: string, statusText = "") {
   const fetched = vi.fn(async () => new Response(body, { status, statusText }));
@@ -165,6 +174,43 @@ test("the statistics are asked for since a duration ago", async () => {
   expect(messages).toHaveBeenLastCalledWith(
     "/api/v1/stats/messages?since=24h&app=a+b&limit=50",
     expect.anything(),
+  );
+});
+
+// A GET is a request without a method.
+const plainGet = { headers: { Accept: "application/json" } };
+
+test("volume and system statistics are asked for a range", async () => {
+  // The annotations check the fixtures, which the hub's tests read too.
+  const volume: VolumeStats = volumeStats;
+  const system: SystemStats = systemStats;
+  let fetched = stubFetch(200, JSON.stringify(volume));
+  expect(await getVolumeStats("24h")).toEqual(volume);
+  expect(fetched).toHaveBeenCalledExactlyOnceWith(
+    "/api/v1/stats/volume?range=24h",
+    plainGet,
+  );
+  fetched = stubFetch(200, JSON.stringify(system));
+  expect(await getSystemStats("30d")).toEqual(system);
+  expect(fetched).toHaveBeenCalledExactlyOnceWith(
+    "/api/v1/stats/system?range=30d",
+    plainGet,
+  );
+});
+
+test("the notification channels are read and tested", async () => {
+  let fetched = stubFetch(200, JSON.stringify(notifications));
+  expect(await getNotificationChannels()).toEqual(notifications.channels);
+  expect(fetched).toHaveBeenCalledExactlyOnceWith(
+    "/api/v1/settings/notifications",
+    plainGet,
+  );
+  const result = { sent: ["pushover"], failed: [] };
+  fetched = stubFetch(200, JSON.stringify(result));
+  expect(await sendTestNotification()).toEqual(result);
+  expect(fetched).toHaveBeenCalledExactlyOnceWith(
+    "/api/v1/settings/notifications/test",
+    { ...plainGet, method: "POST" },
   );
 });
 
