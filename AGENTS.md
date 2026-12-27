@@ -14,7 +14,7 @@ Collects the app logs of self-hosted services (netra, ipverse-core, trakk, flow,
 - Agents follow every container live and ship lines in batches, the hub stores them in VictoriaLogs. The Logs page searches a time range by app, host, container, level, stream, exact fields and whole words; no live tail, refresh by hand.
 - Each line gets a pattern at ingest; the "Patterns" page lists them (new, count, mute).
 - Read API for scripts and agents: `docs/api.md`, opened by API tokens (`api_…`, made on the "API tokens" page).
-- Common log format: ECS Logging as `kit/logging`'s `ECS` writes it (kit's `ecs.go` holds the field names), app fields under `labels`; other containers' lines stay raw.
+- Common log format: ECS Logging as `kit/logging`'s `ECS` writes it (kit's `ecs.go` holds the field names), app fields under `labels`; other containers' lines stay raw, of them the hub reads only the level.
 - ipverse-core runs as `docker compose run --rm`: such a container's logs are gone when it ends, so the agent must follow containers live, never collect afterwards; hence also one read on `die`. Under ~20 ms of life it is lost: Docker answers 409 while removing it.
 
 ## Rules
@@ -55,13 +55,14 @@ Collects the app logs of self-hosted services (netra, ipverse-core, trakk, flow,
 - A line without a trigger skips the masking regexps (clean ECS line: 78 → 1.1 µs). Kit's triggers stay in kit beside its patterns (`logging.MayRedact`): a copy here would drift on a bump and pass a new secret shape, silently. `\u`, `\/`, `\\`, `\b`, `\f` → full path: only these escapes can hide a trigger.
 - API without `level` = `warn`, without `limit` = 100 (owner's choice): lines without a level are left out, so the answer names what was applied and the UI sends `level=all`.
 - Pattern = masked variables + hash, owner's choice over Drain: stateless, stable ids. Price: a variable that is a word splits patterns, raw JSON lines of non-ECS apps collapse into few.
-- A changed masking rule changes the ids: mutes on old ones are lost. Lines stored before patterns existed have none.
+- A changed masking or level rule changes the ids: mutes on old ones are lost. Lines stored before patterns existed have none.
+- A raw line's level: only where the line names it before its first quote, else none. Behind a quote stand URLs, user agents and messages; an access log's user name stands before it, so a line with that log's date gets none at all. Exception: the quoted `time="…"` logfmt begins with. None either with n > 0: the rest of a line Docker cut begins inside a URL, a client would pick its level. The first piece's length proves nothing, masking changes it.
 - ANSI codes are dropped before masking: a colour code's `m` glued to the timestamp made a new pattern every hour.
 - A one-off container's `-run-<hex>` suffix is cut from the pattern's app (new on every `compose run`, no mute would last), not from the line's `container`. So `/patterns?app=` compares the pattern's row, never the lines.
 - Mute only hides, lines stay stored and searchable (owner).
 - 2000 patterns per app, the rest share one catch-all (memory, list length). 300 muted: all their ids go into one query, the store refuses above 16 KiB (~860 ids measured).
 - Pattern row before its line. Prune spares what was assigned in the last hour: such a line may not be visible in the store yet.
 - `new` = hub's clock at first arrival, not the line's timestamp.
-- Patterns without a level show at every level filter, unlike lines in the search: foreign containers' errors must not go under (owner).
+- Patterns without a level show at every level filter, unlike lines in the search: errors of foreign containers whose level the hub cannot read must not go under (owner).
 - `BACKEND_AUTH_DISABLED` is refused with a public URL: one leftover env line would otherwise put every log on the internet.
 - Sign-in: `BACKEND_ADMIN_TOKEN` is the fallback login, the `/api/v1` Bearer and the session-cookie key (rotation signs everyone out; API tokens outlive it, revoke them apart). OIDC issuer kept byte for byte (go-oidc compares exactly, Authentik's ends in `/`). An IdP down at start must not stop Smaug: token-only until discovery succeeds in the background.

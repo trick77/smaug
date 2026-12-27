@@ -164,6 +164,31 @@ func TestConvert_format(t *testing.T) {
 	}
 }
 
+// The rest of a line the runtime cut begins inside whatever a client sent: no level, whether its first piece is in the
+// same batch or not. A line in the common format names its level itself.
+func TestConvert_levelOfPieces(t *testing.T) {
+	const text = "ERROR of a client's choice"
+	for _, tt := range []struct {
+		name string
+		last agentwire.Line
+		want string
+	}{
+		{"a line of its own", line(t0.Add(1), 0, text), "error"},
+		{"a rest", line(t0, 1, text), ""},
+		{"a common one", line(t0, 1, ecs(`,"log.level":"error"`)), "error"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			full := line(t0, 0, strings.Repeat("x", agentwire.MaxLineBytes))
+			for _, in := range [][]agentwire.Line{{full, tt.last}, {tt.last}} {
+				res := Convert("h", batch(container("c", in...)), nil)
+				if got := res.Records[len(in)-1].Fields["log.level"]; got != tt.want {
+					t.Errorf("level behind %d lines = %q, want %q", len(in)-1, got, tt.want)
+				}
+			}
+		})
+	}
+}
+
 func TestConvert_patterns(t *testing.T) {
 	tooMany := ecs(`,"service.name":"flow","log.level":"error","` + strings.Repeat("k", logdb.MaxFieldName+1) + `":1`)
 	lines := []struct {
@@ -174,14 +199,15 @@ func TestConvert_patterns(t *testing.T) {
 			pattern.Candidate{App: "flow", Level: "warn", Template: "took <*>"}},
 		{ecs(`,"service.name":"","log.level":"loud","pattern":"x"`), pattern.Candidate{App: "name-c", Template: "m"}},
 		{"", pattern.Candidate{}}, // not stored
-		{"ERROR after 3 tries", pattern.Candidate{App: "name-c", Template: "ERROR after <*> tries", Raw: true}},
+		{"ERROR after 3 tries", pattern.Candidate{App: "name-c", Level: "error", Template: "ERROR after <*> tries", Raw: true}},
+		{"no error after 3 tries", pattern.Candidate{App: "name-c", Template: "no error after <*> tries", Raw: true}},
 		// The store would garble it: raw, so neither its app nor its level counts.
 		{tooMany, pattern.Candidate{App: "name-c", Template: pattern.Mask(tooMany), Raw: true}},
 	}
 	var in []agentwire.Line
 	var want []pattern.Candidate
 	for i, l := range lines {
-		in = append(in, line(t0, i, l.text))
+		in = append(in, line(t0.Add(time.Duration(i)), 0, l.text))
 		if l.text != "" {
 			want = append(want, l.want)
 		}

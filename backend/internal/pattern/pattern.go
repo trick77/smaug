@@ -53,7 +53,7 @@ const (
 // Mask replaces the variables of a message by Placeholder. It reads msg once, left to right, and stops as soon as the
 // template is full.
 func Mask(msg string) string {
-	msg = printable(msg)
+	msg = Printable(msg)
 	m := masker{s: msg}
 	out := make([]byte, 0, min(len(msg), MaxTemplate)+maxToken)
 	space := false
@@ -84,9 +84,9 @@ func Mask(msg string) string {
 	return strings.TrimRightFunc(cut(string(out)), unicode.IsSpace)
 }
 
-// printable drops a terminal's control sequences (colours) and the other control characters except whitespace. Left in,
+// Printable drops a terminal's control sequences (colours) and the other control characters except whitespace. Left in,
 // the m of a colour code is a letter glued to the timestamp behind it, which is then no longer found.
-func printable(s string) string {
+func Printable(s string) string {
 	i := strings.IndexFunc(s, isDropped)
 	if i < 0 {
 		return s
