@@ -113,14 +113,20 @@ export function useQuery(): URLSearchParams {
   return useMemo(() => new URLSearchParams(search), [search]);
 }
 
-// setQuery puts params, without its empty values, into the URL of the page
-// shown: as a new history entry, or with replace in the place of this one.
+// setQuery puts params, without its empty values but those of keepEmpty, into
+// the URL of the page shown: as a new history entry, or with replace in the
+// place of this one.
 export function setQuery(
   params: URLSearchParams,
-  { replace = false }: { replace?: boolean } = {},
+  {
+    replace = false,
+    keepEmpty = [],
+  }: { replace?: boolean; keepEmpty?: string[] } = {},
 ) {
   const query = new URLSearchParams(
-    [...params].filter(([, value]) => value !== ""),
+    [...params].filter(
+      ([name, value]) => value !== "" || keepEmpty.includes(name),
+    ),
   ).toString();
   const to = window.location.pathname + (query && `?${query}`);
   if (replace) window.history.replaceState(null, "", to);
