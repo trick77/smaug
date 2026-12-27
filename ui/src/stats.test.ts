@@ -54,13 +54,19 @@ test("a bucket's total counts the visible levels only", () => {
   expect(shareOf(bucket("2026-12-27T00:00:00Z", 0), "warn")).toBeNull();
 });
 
+// Long after every bucket.
+const later = Date.parse("2027-01-10T00:00:00Z");
+
 test("weekday and hour are local ones, a cell is the mean of its hours", () => {
   // Sunday 23:00 UTC is Monday 00:00 in Zurich.
-  const cells = foldWeekHour([
-    bucket("2026-12-20T23:00:00Z", 10),
-    bucket("2026-12-27T23:00:00Z", 20),
-    bucket("2026-12-22T13:00:00Z", 7),
-  ]);
+  const cells = foldWeekHour(
+    [
+      bucket("2026-12-20T23:00:00Z", 10),
+      bucket("2026-12-22T13:00:00Z", 7),
+      bucket("2026-12-27T23:00:00Z", 20),
+    ],
+    later,
+  );
   expect(cells).toHaveLength(7);
   expect(cells[0]).toHaveLength(24);
   expect(cells[0][0]).toBe(15);
@@ -70,11 +76,35 @@ test("weekday and hour are local ones, a cell is the mean of its hours", () => {
 
 test("a day the clock changes has an hour twice or not at all", () => {
   // Sunday 25 October 2026: 02:00 comes twice.
-  const autumn = foldWeekHour(hours("2026-10-24T22:00:00Z", [1, 1, 10, 20, 1]));
+  const autumn = foldWeekHour(
+    hours("2026-10-24T22:00:00Z", [1, 1, 10, 20, 1]),
+    later,
+  );
   expect(autumn[6].slice(0, 5)).toEqual([1, 1, 15, 1, null]);
   // Sunday 29 March 2026: 02:00 is skipped.
-  const spring = foldWeekHour(hours("2026-03-28T23:00:00Z", [1, 2, 3, 4]));
+  const spring = foldWeekHour(
+    hours("2026-03-28T23:00:00Z", [1, 2, 3, 4]),
+    later,
+  );
   expect(spring[6].slice(0, 5)).toEqual([1, 2, null, 3, 4]);
+});
+
+test("the running hour and those before the first line are no silence", () => {
+  // Monday from local midnight, the fifth hour still running at 04:59.
+  const hourly = hours("2026-12-20T23:00:00Z", [0, 0, 8, 0, 3]);
+  const at = Date.parse("2026-12-21T03:59:00Z");
+  expect(foldWeekHour(hourly, at)[0].slice(0, 6)).toEqual([
+    null,
+    null,
+    8,
+    0,
+    null,
+    null,
+  ]);
+  expect(foldWeekHour(hourly, at + 60_000)[0][4]).toBe(3);
+  expect(foldWeekHour(hours("2026-12-20T23:00:00Z", [0, 0]), later)[0][0]).toBe(
+    null,
+  );
 });
 
 test("hourly counts fold into local days, a long one too", () => {

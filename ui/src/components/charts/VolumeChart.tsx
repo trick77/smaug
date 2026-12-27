@@ -5,6 +5,7 @@ import type { HistogramBucket } from "../../api/client";
 import { sep } from "../../router";
 import {
   compact,
+  firstFilled,
   full,
   lastOf,
   levels,
@@ -53,6 +54,7 @@ export function VolumeChart({
   buckets,
   lead,
   stepSeconds,
+  now,
   hidden,
   line,
 }: {
@@ -61,6 +63,9 @@ export function VolumeChart({
   // The moving window too.
   lead: number;
   stepSeconds: number;
+  // When the buckets were counted, in the browser's milliseconds: the last
+  // column may still be running then.
+  now: number;
   hidden: readonly LevelKey[];
   line: MovingLine;
 }) {
@@ -77,13 +82,28 @@ export function VolumeChart({
   );
   const drawn = buckets.slice(lead);
   const totals = all.slice(lead);
-  const moving = (line === "average" ? movingAverage : movingMedian)(
-    all,
+  // Only whole columns since the first line make the moving line, the median
+  // and the peak: from first up to done.
+  const running =
+    Date.parse(lastOf(buckets).time) + stepSeconds * 1000 > now
+      ? drawn.length - 1
+      : -1;
+  const first = firstFilled(buckets);
+  const done = running >= 0 ? all.length - 1 : all.length;
+  const known = (line === "average" ? movingAverage : movingMedian)(
+    all.slice(first, done),
     lead,
-  ).slice(lead);
-  const middle = median(totals);
+  );
+  // The moving line at a drawn column, undefined where there is none.
+  const movingAt = (i: number): number | undefined => known[i + lead - first];
+  const moving = known.slice(Math.max(0, lead - first));
+  const settled = all.slice(Math.max(first, lead), done);
+  const hasLine = settled.length > 0;
+  // The last column with a value of the moving line.
+  const lineEnd = done - 1 - lead;
+  const middle = median(settled);
   const total = sum(totals);
-  const peak = Math.max(0, ...totals);
+  const peak = Math.max(0, ...settled);
   const peakAt = totals.indexOf(peak);
   const step = spanText(stepSeconds);
   const lineName = `${spanText(lead * stepSeconds)} ${line}`;
@@ -111,7 +131,7 @@ export function VolumeChart({
           </>
         )}
       </span>
-      {!wide && total > 0 && (
+      {!wide && total > 0 && hasLine && (
         <EndsLegend
           ends={[
             { tone: "ink", text: lineName },
@@ -137,12 +157,29 @@ export function VolumeChart({
   const band = plot / count;
   const column = columnWidth(band);
   const gap = column >= 4 ? 2 : 1;
-  const ticks = yTicks(Math.max(peak, ...moving), true);
+  const ticks = yTicks(Math.max(...totals, ...moving), true);
   const xOf = (i: number) => left + (i + 0.5) * band;
   const yOf = (v: number) => base - (v / lastOf(ticks)) * plotHeight;
-  const points = moving.map((v, i) => `${px(xOf(i))},${px(yOf(v))}`).join(" ");
+  const lineStart = lineEnd + 1 - moving.length;
+  const points = moving
+    .map((v, i) => `${px(xOf(lineStart + i))},${px(yOf(v))}`)
+    .join(" ");
   const middleY = px(yOf(middle));
   const at = active !== undefined && active < count ? active : undefined;
+  const dot = (i: number, value: number | undefined) =>
+    value !== undefined && (
+      <circle
+        className="c-dot f-ink"
+        cx={px(xOf(i))}
+        cy={px(yOf(value))}
+        r="4"
+      />
+    );
+  const orNone = (value: number | undefined) =>
+    value === undefined ? "—" : full(value);
+  const summary = hasLine
+    ? `at most ${full(peak)}, ${rangeText(startOf(peakAt), endOf(peakAt), " to ")}, median ${full(middle)}; ${lineName} at the end ${full(lastOf(moving))}`
+    : "no whole column yet";
 
   const segments = (b: HistogramBucket, i: number) => {
     let below = 0;
@@ -174,7 +211,7 @@ export function VolumeChart({
         boxRef={ref}
         width={width}
         height={height}
-        label={`Lines over time, stacked by level: ${full(total)} lines, ${step} per column, at most ${full(peak)}, ${rangeText(startOf(peakAt), endOf(peakAt), " to ")}, median ${full(middle)}; ${lineName} at the end ${full(moving[count - 1])}`}
+        label={`Lines over time, stacked by level: ${full(total)} lines, ${step} per column, ${summary}`}
         onPoint={(p) => setActive(p && indexIn(p.x, left, plot, count))}
         above={
           at !== undefined && (
@@ -183,7 +220,10 @@ export function VolumeChart({
               from={left + at * band}
               to={left + (at + 1) * band}
             >
-              <TipRow label="lines" value={full(totals[at])} />
+              <TipRow
+                label={at === running ? "lines so far" : "lines"}
+                value={full(totals[at])}
+              />
               {shown.map(({ key, label }) => (
                 <TipRow
                   key={key}
@@ -197,12 +237,12 @@ export function VolumeChart({
                 <TipRow
                   mark={<LineKey tone="ink" />}
                   label={lineName}
-                  value={full(moving[at])}
+                  value={orNone(movingAt(at))}
                 />
                 <TipRow
                   mark={<LineKey tone="ref" />}
                   label="median of all"
-                  value={full(middle)}
+                  value={orNone(hasLine ? middle : undefined)}
                 />
               </div>
             </Tip>
@@ -251,33 +291,34 @@ export function VolumeChart({
           base={base}
           width={width}
         />
-        <line
-          className="c-ref"
-          x1={left}
-          x2={left + plot}
-          y1={middleY}
-          y2={middleY}
-        />
-        <polyline className="c-halo" points={points} />
-        <polyline className="c-ln s-ink" points={points} />
-        <circle
-          className="c-dot f-ink"
-          cx={px(xOf(count - 1))}
-          cy={px(yOf(moving[count - 1]))}
-          r="4"
-        />
-        <text
-          className="c-tick is-peak"
-          x={px(Math.max(left + 16, Math.min(left + plot - 16, xOf(peakAt))))}
-          y={px(yOf(peak) - 6)}
-          textAnchor="middle"
-        >
-          {compact(peak)}
-        </text>
-        {wide && (
+        {hasLine && (
+          <>
+            <line
+              className="c-ref"
+              x1={left}
+              x2={left + plot}
+              y1={middleY}
+              y2={middleY}
+            />
+            <polyline className="c-halo" points={points} />
+            <polyline className="c-ln s-ink" points={points} />
+            {dot(lineEnd, lastOf(moving))}
+          </>
+        )}
+        {peak > 0 && (
+          <text
+            className="c-tick is-peak"
+            x={px(Math.max(left + 16, Math.min(left + plot - 16, xOf(peakAt))))}
+            y={px(yOf(peak) - 6)}
+            textAnchor="middle"
+          >
+            {compact(peak)}
+          </text>
+        )}
+        {wide && hasLine && (
           <Ends
             ends={[
-              { y: yOf(moving[count - 1]), tone: "ink", text: lineName },
+              { y: yOf(lastOf(moving)), tone: "ink", text: lineName },
               { y: yOf(middle), tone: "ref", text: middleName },
             ]}
             x={left + plot}
@@ -285,14 +326,7 @@ export function VolumeChart({
             base={base}
           />
         )}
-        {at !== undefined && (
-          <circle
-            className="c-dot f-ink"
-            cx={px(xOf(at))}
-            cy={px(yOf(moving[at]))}
-            r="4"
-          />
-        )}
+        {at !== undefined && dot(at, movingAt(at))}
       </Frame>
     </>
   );

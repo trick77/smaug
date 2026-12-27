@@ -19,6 +19,9 @@ import { px, timeTicks, useWidth, yTicks } from "./scale";
 const top = 12;
 const plotHeight = 150;
 const base = top + plotHeight;
+// Between the scale's highest tick and the top edge, where points beyond it
+// stand.
+const beyondHeight = 22;
 
 export type Series = {
   // At its line's right end; label names it in the legend and the tooltip
@@ -26,7 +29,8 @@ export type Series = {
   name: string;
   label?: string;
   tone: Tone;
-  // null is a gap, Infinity a point beyond the chart, at its top edge.
+  // null is a gap, Infinity a point beyond the scale: a dot alone at the top
+  // edge, which gets valueText's name for it.
   values: (number | null)[];
 };
 
@@ -42,6 +46,9 @@ export function runs(values: (number | null)[]): number[][] {
   });
   return out;
 }
+
+const onScale = (values: (number | null)[]) =>
+  values.map((v) => (v === Infinity ? null : v));
 
 // lastPlace is where a line ends, -1 without a value.
 const lastPlace = (values: (number | null)[]) =>
@@ -96,12 +103,15 @@ export function LineChart({
   const right = wide ? endsWidth(names.map((n) => n.text)) : 6;
   const plot = Math.max(40, width - left - right);
   const finite = series
-    .flatMap((s) => s.values)
-    .filter((v): v is number => v !== null && v !== Infinity);
+    .flatMap((s) => onScale(s.values))
+    .filter((v) => v !== null);
+  const beyond = series.some((s) => s.values.includes(Infinity));
+  const scaleHeight = plotHeight - (beyond ? beyondHeight : 0);
   const ticks = yTicks(Math.max(0, ...finite, reference?.value ?? 0));
   const most = lastOf(ticks);
   const xOf = (i: number) => left + (places?.[i] ?? (i + 0.5) / count) * plot;
-  const yOf = (v: number) => base - (Math.min(v, most) / most) * plotHeight;
+  const yOf = (v: number) =>
+    v === Infinity ? top : base - (v / most) * scaleHeight;
   const point = (values: (number | null)[], i: number) =>
     `${px(xOf(i))},${px(yOf(values[i]!))}`;
 
@@ -114,7 +124,7 @@ export function LineChart({
   };
   const dot = (s: Series, i: number) => (
     <circle
-      key={s.name}
+      key={`${s.name} ${i}`}
       className={`c-dot f-${s.tone}`}
       cx={px(xOf(i))}
       cy={px(yOf(s.values[i]!))}
@@ -174,6 +184,25 @@ export function LineChart({
           right={left + plot}
           text={tickText}
         />
+        {beyond && (
+          <g>
+            <line
+              className="c-grid"
+              x1={left}
+              x2={left + plot}
+              y1={top + 0.5}
+              y2={top + 0.5}
+            />
+            <text
+              className="c-tick is-peak"
+              x={left - 8}
+              y={top + 4}
+              textAnchor="end"
+            >
+              {valueText(Infinity)}
+            </text>
+          </g>
+        )}
         {area &&
           runs(series[0].values).map((run) => (
             <path
@@ -208,7 +237,7 @@ export function LineChart({
           />
         )}
         {series.map((s) =>
-          runs(s.values).map((run) => (
+          runs(onScale(s.values)).map((run) => (
             <path
               key={`${s.name} ${run[0]}`}
               className={`c-ln s-${s.tone}`}
@@ -221,7 +250,9 @@ export function LineChart({
         )}
         {series.map((s) => {
           const last = lastPlace(s.values);
-          return last >= 0 && dot(s, last);
+          return s.values.map(
+            (v, i) => (i === last || v === Infinity) && dot(s, i),
+          );
         })}
         {at !== undefined &&
           series.map((s) => s.values[at] !== null && dot(s, at))}

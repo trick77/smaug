@@ -5,6 +5,7 @@ import (
 	"errors"
 	"net/http"
 	"net/url"
+	"slices"
 	"sync"
 	"time"
 
@@ -385,31 +386,44 @@ func (a *api) patternStats(ctx context.Context, now time.Time) (patternStats, er
 // samples is the measurements of [from, to), the oldest first, with those not saved yet; since is when the first ever
 // was made, zero without one.
 func (a *api) samples(ctx context.Context, from, to time.Time) (samples []store.StatSample, since time.Time, err error) {
-	if samples, err = a.d.Store.StatSamples(ctx, from, to); err != nil {
-		return nil, since, err
+	read := func() (err error) {
+		if samples, err = a.d.Store.StatSamples(ctx, from, to); err != nil {
+			return err
+		}
+		since, _, err = a.d.Store.OldestStatSample(ctx)
+		return err
 	}
-	if since, _, err = a.d.Store.OldestStatSample(ctx); err != nil || a.d.Meter == nil {
+	if a.d.Meter == nil {
+		err = read()
 		return samples, since, err
 	}
-	// Read after the database: an interval that ends in between is missing for a moment, the other way round it would
-	// count twice.
-	cur := a.d.Meter.Current()
-	if cur.BatchesOK == 0 && cur.BatchesRefused == 0 && cur.NotifySent == 0 && cur.NotifyFailed == 0 {
-		return samples, since, nil
+	// The meter saves nothing while read runs: no interval is missing for a moment or counted twice.
+	unsaved, err := a.d.Meter.Unsaved(read)
+	if err != nil {
+		return nil, since, err
 	}
-	if since.IsZero() {
-		since = cur.Time
+	for _, s := range unsaved {
+		if since.IsZero() || s.Time.Before(since) {
+			since = s.Time
+		}
+		if s.Time.Before(from) || !s.Time.Before(to) {
+			continue
+		}
+		i, saved := slices.BinarySearchFunc(samples, s.Time, func(a store.StatSample, at time.Time) int { return a.Time.Compare(at) })
+		if saved { // after a restart the database has the interval's first part
+			samples[i] = sumOf(samples[i], s)
+		} else {
+			samples = slices.Insert(samples, i, s)
+		}
 	}
-	// After a restart the database has the interval's first part.
-	if n := len(samples); n > 0 && samples[n-1].Time.Equal(cur.Time) {
-		samples[n-1] = sumOf(samples[n-1], cur)
-		return samples, since, nil
-	}
-	return append(samples, cur), since, nil
+	return samples, since, nil
 }
 
-// sumOf adds the counters of two samples. The rest is a's.
+// sumOf adds the counters of two samples. The store's size is b's, the later one, if it was read; the time is a's.
 func sumOf(a, b store.StatSample) store.StatSample {
+	if b.StoreBytes != nil {
+		a.StoreBytes = b.StoreBytes
+	}
 	a.BatchesOK += b.BatchesOK
 	a.BatchesRefused += b.BatchesRefused
 	a.Lines += b.Lines

@@ -26,8 +26,8 @@ function Channels({ channels }: { channels: NotificationChannel[] }) {
         // Two channels may share type and label.
         <li key={i} className={c.on ? undefined : "text-muted"}>
           <Dot tone={c.on ? "ok" : undefined} />
-          {c.type}
-          {c.label !== c.type && ` (${c.label})`}{" "}
+          {/* A second one of a type is labelled "ntfy 2". */}
+          {c.label.startsWith(c.type) ? c.label : `${c.type} (${c.label})`}{" "}
           <span className="text-muted">{c.on ? "on" : "off"}</span>
         </li>
       ))}

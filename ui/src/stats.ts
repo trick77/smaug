@@ -56,14 +56,26 @@ export function shareOf(bucket: LevelTotals, level: LevelKey): number | null {
   return total > 0 ? (100 * bucket[level]) / total : null;
 }
 
+// firstFilled is the place of the first bucket with a line, the list's length
+// without one. Before it the store held nothing yet: that is not silence.
+export function firstFilled(buckets: HistogramBucket[]): number {
+  const first = buckets.findIndex((b) => totalOf(b) > 0);
+  return first < 0 ? buckets.length : first;
+}
+
 // foldWeekHour is the mean lines per hour by weekday, Monday first, and hour
 // of day; null where no hour fell, as in the night the clock springs ahead.
-export function foldWeekHour(hourly: HistogramBucket[]): (number | null)[][] {
+// The hour still running at now and those before the first line do not count.
+export function foldWeekHour(
+  hourly: HistogramBucket[],
+  now: number,
+): (number | null)[][] {
   const cells = Array.from({ length: 7 }, () =>
     Array.from({ length: 24 }, () => ({ lines: 0, hours: 0 })),
   );
-  for (const bucket of hourly) {
+  for (const bucket of hourly.slice(firstFilled(hourly))) {
     const at = new Date(bucket.time);
+    if (at.getTime() + hour > now) continue;
     const cell = cells[(at.getDay() + 6) % 7][at.getHours()];
     cell.lines += totalOf(bucket);
     cell.hours++;

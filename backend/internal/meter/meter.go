@@ -87,9 +87,13 @@ type Options struct {
 type Meter struct {
 	o Options
 
+	// saving is held for writing from before a sample is written until it has left pending, and by Unsaved for reading.
+	// Taken before mu.
+	saving sync.RWMutex
+
 	mu  sync.Mutex
 	cur store.StatSample // the running interval
-	// pending are ended intervals not saved yet, the oldest first.
+	// pending are ended intervals not saved yet, the oldest first. One being written stays until that succeeded.
 	pending []store.StatSample
 }
 
@@ -136,15 +140,33 @@ func (m *Meter) Notified(sent, failed int) {
 	})
 }
 
-// Current is a copy of the running interval so far: what was counted since it began, or since the start if that was
-// later.
-func (m *Meter) Current() store.StatSample {
-	var out store.StatSample
-	m.count(func(s *store.StatSample) {
-		out = *s
-		out.DelayCounts = slices.Clone(s.DelayCounts)
-	})
-	return out
+// Unsaved calls read, which reads the saved samples, and returns a copy of those that were not saved then, the oldest
+// first: the ended intervals still waiting, then the running one if anything was counted in it. No save runs meanwhile,
+// so each count is in exactly one of the two. Without that no order of the two reads is safe: with the saved ones first,
+// a save in between is missing in both, the other way round it is in both. It waits for a running save, saveTimeout at
+// most. An error is read's.
+func (m *Meter) Unsaved(read func() error) ([]store.StatSample, error) {
+	m.saving.RLock()
+	defer m.saving.RUnlock()
+	if err := read(); err != nil {
+		return nil, err
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.roll()
+	out := slices.Clone(m.pending)
+	if counted(&m.cur) {
+		out = append(out, m.cur)
+	}
+	for i := range out {
+		out[i].DelayCounts = slices.Clone(out[i].DelayCounts)
+	}
+	return out, nil
+}
+
+// counted reports whether s counts anything. Lines come only with a batch.
+func counted(s *store.StatSample) bool {
+	return s.BatchesOK != 0 || s.BatchesRefused != 0 || s.NotifySent != 0 || s.NotifyFailed != 0
 }
 
 // count calls add with the interval the clock says, under the lock.
@@ -166,16 +188,15 @@ func (m *Meter) roll() {
 // end makes the running interval pending, unless nothing was counted, and begins the one at next. The caller holds the
 // lock.
 func (m *Meter) end(next time.Time) {
-	// Lines come only with a batch.
-	if c := &m.cur; c.BatchesOK != 0 || c.BatchesRefused != 0 || c.NotifySent != 0 || c.NotifyFailed != 0 {
-		m.pend(*c)
+	if counted(&m.cur) {
+		m.pend(m.cur)
 	}
 	m.cur = emptySample(next)
 }
 
 // pend appends to pending and drops the oldest beyond maxPending. The caller holds the lock.
-func (m *Meter) pend(ss ...store.StatSample) {
-	m.pending = append(m.pending, ss...)
+func (m *Meter) pend(s store.StatSample) {
+	m.pending = append(m.pending, s)
 	m.pending = slices.Delete(m.pending, 0, max(len(m.pending)-maxPending, 0))
 }
 
@@ -245,22 +266,35 @@ func (m *Meter) flush(ctx context.Context) {
 	// Not cancelled with ctx: a write cut off may have been made, and its retry would count twice.
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), saveTimeout)
 	defer cancel()
-	m.mu.Lock()
-	batch := m.pending
-	m.pending = nil
-	m.mu.Unlock()
-	for i, s := range batch {
-		err := m.o.Store.AddStatSample(ctx, s)
-		if err == nil {
-			continue
+	for {
+		left, err := m.saveOldest(ctx)
+		if err != nil {
+			m.o.Log.Warn("could not save the hub's measurements", "error", err, "pending", left)
+			return
 		}
-		m.mu.Lock()
-		newer := m.pending
-		m.pending = nil
-		m.pend(append(batch[i:], newer...)...)
-		kept := len(m.pending)
-		m.mu.Unlock()
-		m.o.Log.Warn("could not save the hub's measurements", "error", err, "pending", kept)
-		return
+		if left == 0 {
+			return
+		}
 	}
+}
+
+// saveOldest saves the first pending sample, if any, and returns how many are left; one not saved stays.
+func (m *Meter) saveOldest(ctx context.Context) (left int, err error) {
+	m.saving.Lock()
+	defer m.saving.Unlock()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	if len(m.pending) == 0 {
+		return 0, nil
+	}
+	s := m.pending[0]
+	// Counting goes on during the write.
+	m.mu.Unlock()
+	err = m.o.Store.AddStatSample(ctx, s)
+	m.mu.Lock()
+	// An interval that ended meanwhile may have pushed it out.
+	if err == nil && len(m.pending) > 0 && m.pending[0].Time.Equal(s.Time) {
+		m.pending = slices.Delete(m.pending, 0, 1)
+	}
+	return len(m.pending), err
 }

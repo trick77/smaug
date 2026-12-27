@@ -132,7 +132,7 @@ func TestPatternTotals(t *testing.T) {
 		Pattern{ID: "c", FirstSeen: dayAgo.Add(-time.Second)},
 		Pattern{ID: "d", Level: "info", FirstSeen: now, Silent: true})
 	setMuted(t, s, "c", true, now)
-	want := PatternTotals{Total: 4, WithLevel: 3, Muted: 1, New24h: 2}
+	want := PatternTotals{Total: 4, WithLevel: 3, Muted: 1, New24h: 3}
 	if got, err := s.PatternTotals(t.Context(), now); err != nil || got != want {
 		t.Errorf("PatternTotals = %+v, %v, want %+v", got, err, want)
 	}
@@ -153,7 +153,7 @@ func TestNewPatternsHourly(t *testing.T) {
 	}
 	// Half past in a zone that is itself half an hour off: the whole hour is UTC's.
 	from := now.Add(30 * time.Minute).In(time.FixedZone("", 5*3600+1800))
-	for hours, want := range map[int][]int{3: {2, 0, 1}, 0: {}} {
+	for hours, want := range map[int][]int{3: {3, 0, 1}, 0: {}} {
 		if got, err := s.NewPatternsHourly(t.Context(), from, hours); err != nil || !slices.Equal(got, want) {
 			t.Errorf("NewPatternsHourly(%d) = %v, %v, want %v", hours, got, err, want)
 		}

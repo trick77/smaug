@@ -415,8 +415,9 @@ export type SystemStats = {
   };
   // Since when the hub measures what follows, null before the first sample.
   samplesSince: string | null;
-  // linesPerSecond is the mean of the last 10 minutes; recent has one mean per
-  // 10 minutes of the last 6 hours, oldest first.
+  // linesPerSecond is the mean over the running 10-minute interval and the one
+  // before, so of the last 10 to 20 minutes; recent has one mean per interval
+  // of the last 6 hours, oldest first.
   rate: { linesPerSecond: number; recent: number[] };
   // One per step of the range, oldest first.
   delay: ({ time: string } & Delay)[];

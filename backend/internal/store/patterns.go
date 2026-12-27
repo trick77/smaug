@@ -74,7 +74,7 @@ func (s *Store) MutedPatterns(ctx context.Context) ([]Pattern, error) {
 // PatternTotals counts the known patterns.
 type PatternTotals struct {
 	Total, WithLevel, Muted int
-	// New24h leaves out the silent ones: they were known, or arrived while everything was new.
+	// New24h counts the silent ones too: without a notification channel every pattern is silent.
 	New24h int
 }
 
@@ -82,18 +82,18 @@ type PatternTotals struct {
 func (s *Store) PatternTotals(ctx context.Context, now time.Time) (PatternTotals, error) {
 	var t PatternTotals
 	err := s.db.QueryRowContext(ctx, `SELECT count(*), count(*) FILTER (WHERE level != ''), count(muted_at),
-		count(*) FILTER (WHERE first_seen >= ? AND silent = 0) FROM pattern`, now.Add(-24*time.Hour).Unix()).
+		count(*) FILTER (WHERE first_seen >= ?) FROM pattern`, now.Add(-24*time.Hour).Unix()).
 		Scan(&t.Total, &t.WithLevel, &t.Muted, &t.New24h)
 	return t, err
 }
 
-// NewPatternsHourly counts, for each of the hours since the whole hour (UTC) from lies in, the patterns first seen in it
-// that are not silent.
+// NewPatternsHourly counts, for each of the hours since the whole hour (UTC) from lies in, the patterns first seen in it,
+// silent or not.
 func (s *Store) NewPatternsHourly(ctx context.Context, from time.Time, hours int) ([]int, error) {
 	out := make([]int, max(hours, 0))
 	start := from.UTC().Truncate(time.Hour)
 	rows, err := s.db.QueryContext(ctx, `SELECT (first_seen - ?1) / 3600, count(*) FROM pattern
-		WHERE silent = 0 AND first_seen >= ?1 AND first_seen < ?2 GROUP BY 1`,
+		WHERE first_seen >= ?1 AND first_seen < ?2 GROUP BY 1`,
 		start.Unix(), start.Add(time.Duration(len(out))*time.Hour).Unix())
 	if err != nil {
 		return nil, err

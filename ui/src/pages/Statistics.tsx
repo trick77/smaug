@@ -50,27 +50,36 @@ import {
 } from "../stats";
 import { useLoad } from "./Overview";
 
-// stepSeconds is the hub's step in the range.
+// stepSeconds and leadSteps are the hub's in the range: the texts are the same
+// before the answer, or the controls below them would jump.
 const ranges: {
   value: StatsRange;
   label: string;
   days: string;
   stepSeconds: number;
+  leadSteps: number;
 }[] = [
-  { value: "24h", label: "24 h", days: "7 d", stepSeconds: 1800 },
-  { value: "7d", label: "7 d", days: "7 d", stepSeconds: 7200 },
-  { value: "30d", label: "30 d", days: "28 d", stepSeconds: 43_200 },
+  { value: "24h", label: "24 h", days: "7 d", stepSeconds: 1800, leadSteps: 4 },
+  { value: "7d", label: "7 d", days: "7 d", stepSeconds: 7200, leadSteps: 12 },
+  {
+    value: "30d",
+    label: "30 d",
+    days: "28 d",
+    stepSeconds: 43_200,
+    leadSteps: 14,
+  },
 ];
 type Range = (typeof ranges)[number];
 const defaultRange = ranges[1];
 
 const topRows = 8;
 const dayMs = 86_400_000;
+const minGrowthDays = 20 / 24;
 
 // The answers with what they were asked for: while the next one loads, the
 // charts on screen keep the names and links of their own range.
-type Volume = { range: Range; stats: VolumeStats };
 // at is this browser's clock when the answer came.
+type Volume = { range: Range; stats: VolumeStats; at: number };
 type System = { range: Range; stats: SystemStats; at: number };
 
 const endOf = (time: string, seconds: number) =>
@@ -251,11 +260,12 @@ function Versions({ system: { stats, at } }: { system: System }) {
   );
 }
 
-// TodayTile compares with yesterday up to the same hour.
+// TodayTile compares with yesterday up to the same time. The answer's end is no
+// clock: it is the running step's, up to 12 hours ahead.
 function TodayTile({ volume, failed }: { volume?: Volume; failed: boolean }) {
   if (!volume)
     return <StatTile label="Lines today" value={failed ? null : undefined} />;
-  const now = new Date(volume.stats.end);
+  const now = new Date(volume.at);
   const { today, yesterdaySameHour: before } = linesToday(
     volume.stats.hourly.buckets,
     now,
@@ -296,9 +306,11 @@ function Tiles({
     );
   }
   const { logStore, rate, patterns, hosts, samplesSince } = system.stats;
-  // The hub reads the store every 10 minutes: older means it cannot.
+  // The hub reads the store every 10 minutes: older means it cannot, as do
+  // counts that failed.
   const old =
-    logStore && system.at - Date.parse(logStore.at) > 30 * 60_000
+    logStore &&
+    (volumeFailed || system.at - Date.parse(logStore.at) > 30 * 60_000)
       ? `as of ${formatDateTime(logStore.at)}`
       : undefined;
   const [size, unit] = logStore ? bytesText(logStore.bytes).split(" ") : [];
@@ -440,6 +452,8 @@ function DelayChart({ system: { range, stats } }: { system: System }) {
         { name: "p95", tone: "muted", values: p95 },
         { name: "median", tone: "ink", values: p50 },
       ]}
+      // Room for the limit's name on the axis.
+      left={p95.includes(Infinity) ? 64 : undefined}
       start={Date.parse(delay[0].time)}
       end={endOf(lastOf(delay).time, range.stepSeconds).getTime()}
       titleOf={(i) =>
@@ -522,7 +536,8 @@ function StoragePanel({ stats }: { stats: SystemStats }) {
   const [first, last] = [storage[0], lastOf(storage)];
   const used = bytesText(logStore?.bytes ?? last.bytes);
   const days = (Date.parse(last.time) - Date.parse(first.time)) / dayMs;
-  const growth = (last.bytes - first.bytes) / days;
+  // Two points around midnight say nothing about a day.
+  const growth = days >= minGrowthDays ? (last.bytes - first.bytes) / days : 0;
   return (
     <AreaChart
       head={
@@ -657,7 +672,11 @@ function PipelinePanel({ stats }: { stats: SystemStats }) {
       />
       <LineFormat ecs={p.ecs} raw={p.raw} />
       <Figure name="Notifications sent" value={p.notifySent} />
-      <Figure name="Notifications failed" value={p.notifyFailed} />
+      <Figure
+        name="Notifications failed"
+        hint="tried again later"
+        value={p.notifyFailed}
+      />
     </dl>
   );
 }
@@ -676,13 +695,10 @@ export function StatisticsPage() {
   const [hidden, setHidden] = useState<LevelKey[]>([]);
   const [line, setLine] = useState<MovingLine>("average");
   const volume = useLoad(
-    useCallback(
-      async (): Promise<Volume> => ({
-        range,
-        stats: await getVolumeStats(range.value),
-      }),
-      [range],
-    ),
+    useCallback(async (): Promise<Volume> => {
+      const stats = await getVolumeStats(range.value);
+      return { range, stats, at: Date.now() };
+    }, [range]),
     tick,
   );
   const system = useLoad(
@@ -699,11 +715,12 @@ export function StatisticsPage() {
 
   const v = volume.data;
   const s = system.data;
+  const hours = v && foldWeekHour(v.stats.hourly.buckets, v.at);
   // Names what is on screen, else what is asked for.
   const shown = v?.range ?? range;
-  const step = spanText(v?.stats.stepSeconds ?? range.stepSeconds);
-  const lineName =
-    v && `${spanText(v.stats.leadSteps * v.stats.stepSeconds)} ${line}`;
+  const { stepSeconds, leadSteps } = v?.stats ?? range;
+  const step = spanText(stepSeconds);
+  const lineName = `${spanText(leadSteps * stepSeconds)} ${line}`;
   const seconds =
     v && (Date.parse(v.stats.end) - Date.parse(v.stats.start)) / 1000;
   const rankSub =
@@ -738,11 +755,7 @@ export function StatisticsPage() {
 
       <Section
         title="Lines over time"
-        sub={`Lines per ${step}, stacked by level.${
-          lineName
-            ? ` The line is their ${lineName}, dashed the median of all columns.`
-            : ""
-        }`}
+        sub={`Lines per ${step}, stacked by level. The line is their ${lineName}, dashed the median of all columns.`}
         controls={
           <div className="ctl-row">
             <Choice
@@ -807,6 +820,7 @@ export function StatisticsPage() {
             buckets={v.stats.buckets}
             lead={v.stats.leadSteps}
             stepSeconds={v.stats.stepSeconds}
+            now={v.at}
             hidden={hidden}
             line={line}
           />
@@ -839,8 +853,10 @@ export function StatisticsPage() {
       >
         {!v ? (
           <Missing loading={volume.loading} />
+        ) : hours?.some((day) => day.some((lines) => lines !== null)) ? (
+          <Heatmap cells={hours} />
         ) : v.stats.hourly.buckets.some((b) => totalOf(b) > 0) ? (
-          <Heatmap cells={foldWeekHour(v.stats.hourly.buckets)} />
+          <Empty>No whole hour yet</Empty>
         ) : (
           <Empty>No lines in the last {shown.days}</Empty>
         )}
@@ -904,7 +920,7 @@ export function StatisticsPage() {
         </Section>
         <Section
           title="Patterns"
-          sub="New patterns per day over 30 days. Silent ones, first seen in a host's first 24 h, are not counted."
+          sub="New patterns per day over 30 days, by their first line."
         >
           {s ? (
             <PatternsPanel stats={s.stats} />

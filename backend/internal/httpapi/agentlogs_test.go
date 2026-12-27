@@ -864,10 +864,17 @@ func withMeter(m **meter.Meter) func(*Deps) {
 	}
 }
 
-// wantCounted compares the meter's running interval, delays by bucket.
+// wantCounted compares what the meter counted in its first interval, delays by bucket.
 func wantCounted(t *testing.T, when string, m *meter.Meter, want store.StatSample, delays map[int]int64) {
 	t.Helper()
-	got := m.Current()
+	unsaved, err := m.Unsaved(func() error { return nil })
+	if err != nil || len(unsaved) > 1 {
+		t.Fatalf("%s: unsaved %+v, %v", when, unsaved, err)
+	}
+	got := store.StatSample{DelayCounts: make([]int64, meter.Buckets)}
+	if len(unsaved) > 0 {
+		got = unsaved[0]
+	}
 	want.Time, want.DelayCounts = got.Time, make([]int64, meter.Buckets)
 	for i, n := range delays {
 		want.DelayCounts[i] = n
@@ -915,6 +922,34 @@ func TestLogs_countedRefused(t *testing.T) {
 	fx.do(http.MethodPost, agentwire.LogsPath, "{}", "Authorization", "Bearer "+hostToken) // not compressed
 	fx.post(hostToken, pack(t, make([]byte, agentwire.MaxLogsRaw+1), gzip.BestSpeed))
 	wantCounted(t, "four bad ones", m, store.StatSample{BatchesRefused: 4}, nil)
+	good := encode(t, batch())
+	fx.post(hostToken, good[:len(good)/2]) // half a batch, received whole
+	wantCounted(t, "a fifth", m, store.StatSample{BatchesRefused: 5}, nil)
+}
+
+// A connection that broke says nothing about the batch.
+func TestLogs_brokenConnectionNotCounted(t *testing.T) {
+	var m *meter.Meter
+	fx := newFixture(t, withInsert(func(context.Context, []string, []logdb.Record) error { return nil }), withMeter(&m))
+	good := encode(t, batch())
+	cut := func(err error) io.Reader {
+		return io.MultiReader(bytes.NewReader(good[:len(good)/2]), iotest.ErrReader(err))
+	}
+	gone, cancel := context.WithCancel(t.Context())
+	cancel()
+	for name, req := range map[string]*http.Request{
+		"body cut off":     logsRequest(t.Context(), hostToken, cut(io.ErrUnexpectedEOF)),
+		"connection reset": logsRequest(t.Context(), hostToken, cut(errors.New("connection reset by peer"))),
+		"deadline":         logsRequest(t.Context(), hostToken, cut(os.ErrDeadlineExceeded)),
+		"agent gone":       logsRequest(gone, hostToken, strings.NewReader("garbage")),
+	} {
+		rec := httptest.NewRecorder()
+		fx.h.ServeHTTP(rec, req)
+		if rec.Code < 400 {
+			t.Errorf("%s = %d, want an error", name, rec.Code)
+		}
+		wantCounted(t, name, m, store.StatSample{}, nil)
+	}
 }
 
 // BenchmarkTallyOf measures what counting adds to a full batch.
