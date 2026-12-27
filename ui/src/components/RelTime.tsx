@@ -44,16 +44,24 @@ export function formatDateTime(iso: string): string {
   return `${formatDate(d)} ${pad(d.getHours())}:${pad(d.getMinutes())}`;
 }
 
-// relative says how long ago iso is, falling back to the date beyond a month.
-// A time slightly ahead (the hub's clock against the browser's) is now.
-export function relative(iso: string, at: number): string {
+// relativeShort is how long ago iso is, without the "ago", falling back to the
+// date beyond a month. A time slightly ahead (the hub's clock against the
+// browser's) is now.
+export function relativeShort(iso: string, at: number): string {
   const diff = at - Date.parse(iso);
   if (diff < minute) return "just now";
-  if (diff < hour) return `${Math.floor(diff / minute)} min ago`;
-  if (diff < day) return `${Math.floor(diff / hour)} h ago`;
+  if (diff < hour) return `${Math.floor(diff / minute)} min`;
+  if (diff < day) return `${Math.floor(diff / hour)} h`;
   if (diff >= 30 * day) return formatDate(new Date(iso));
   const days = Math.floor(diff / day);
-  return `${days} day${days === 1 ? "" : "s"} ago`;
+  return `${days} day${days === 1 ? "" : "s"}`;
+}
+
+// relative says how long ago iso is.
+export function relative(iso: string, at: number): string {
+  const diff = at - Date.parse(iso);
+  const short = relativeShort(iso, at);
+  return diff < minute || diff >= 30 * day ? short : `${short} ago`;
 }
 
 // spanSince is the time from iso to at in its largest unit: "3 h", "12 days".

@@ -1,6 +1,6 @@
 import { act, render, screen } from "@testing-library/react";
 
-import { formatDateTime, relative, RelTime } from "./RelTime";
+import { formatDateTime, relative, relativeShort, RelTime } from "./RelTime";
 
 const at = Date.parse("2026-12-04T12:00:00Z");
 const min = 60_000;
@@ -14,6 +14,17 @@ test("relative", () => {
   expect(ago(24 * 60 * min)).toBe("1 day ago");
   expect(ago(5 * 24 * 60 * min)).toBe("5 days ago");
   expect(relative("2026-10-01T10:00:00Z", at)).toBe("01.10.2026");
+});
+
+test("relativeShort", () => {
+  const short = (ms: number) =>
+    relativeShort(new Date(at - ms).toISOString(), at);
+  expect(short(10_000)).toBe("just now");
+  expect(short(4 * min)).toBe("4 min");
+  expect(short(5 * 60 * min)).toBe("5 h");
+  expect(short(24 * 60 * min)).toBe("1 day");
+  expect(short(3 * 24 * 60 * min)).toBe("3 days");
+  expect(short(30 * 24 * 60 * min)).toBe("04.11.2026");
 });
 
 test("dates are local", () => {

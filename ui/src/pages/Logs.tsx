@@ -35,8 +35,8 @@ import { toError } from "../load";
 import { setQuery, usePageTitle, useQuery } from "../router";
 
 const minute = 60_000;
-const defaultRange = "1h";
-const ranges = [
+export const defaultRange = "1h";
+export const ranges = [
   { value: "15m", label: "Last 15 minutes", ms: 15 * minute },
   { value: "1h", label: "Last hour", ms: 60 * minute },
   { value: "24h", label: "Last 24 hours", ms: 24 * 60 * minute },

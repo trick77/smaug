@@ -2,6 +2,7 @@ import { act, fireEvent, render, screen } from "@testing-library/react";
 
 import {
   Link,
+  logsUrl,
   movedTo,
   navigate,
   parseRoute,
@@ -64,6 +65,18 @@ test("the path follows navigate, which can replace the entry", () => {
   act(() => navigate("/settings/tokens", { replace: true }));
   expect(shown).toHaveTextContent("/settings/tokens");
   expect(window.history.length).toBe(entries + 1);
+});
+
+test("an empty value stays in the URL only where asked for", () => {
+  window.history.replaceState(null, "", "/hosts");
+  setQuery(new URLSearchParams("q=&open="), { keepEmpty: ["open"] });
+  expect(window.location.search).toBe("?open=");
+});
+
+test("logsUrl encodes its filters", () => {
+  expect(logsUrl({ host: "web 1", range: "1h" })).toBe(
+    "/logs?host=web+1&range=1h",
+  );
 });
 
 function Where() {

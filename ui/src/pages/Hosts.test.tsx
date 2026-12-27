@@ -1,4 +1,4 @@
-import { render, screen, within } from "@testing-library/react";
+import { fireEvent, render, screen, within } from "@testing-library/react";
 
 import type { Container, Host } from "../api/client";
 import { HostsPage } from "./Hosts";
@@ -10,9 +10,19 @@ function stubHosts(...hosts: Host[]) {
   );
 }
 
+beforeEach(() => {
+  window.history.replaceState(null, "", "/hosts");
+});
 afterEach(() => {
   vi.unstubAllGlobals();
+  window.history.replaceState(null, "", "/");
 });
+
+const min = 60_000;
+const hour = 60 * min;
+const day = 24 * hour;
+// Half a minute off the step, so a slow run stays inside it.
+const ago = (ms: number) => new Date(Date.now() - ms - min / 2).toISOString();
 
 function container(over: Partial<Container>): Container {
   return {
@@ -29,8 +39,8 @@ function container(over: Partial<Container>): Container {
 
 function host(over: Partial<Host>): Host {
   return {
-    name: "web1",
-    reportedName: "web1",
+    name: "ark",
+    reportedName: over.name ?? "ark",
     state: "ok",
     lastSeen: new Date().toISOString(),
     agentVersion: "0.1.0",
@@ -40,39 +50,207 @@ function host(over: Partial<Host>): Host {
   };
 }
 
-test("each container says how its log is doing", async () => {
-  const lastLog = new Date(Date.now() - 5.5 * 60_000).toISOString();
-  stubHosts(
-    host({
-      containers: [
-        container({ name: "flow", lastLog }),
-        container({ name: "trakk" }),
-        container({ name: "netra", excluded: true, lastLog }),
-        container({ name: "db", lastLog, error: "log driver none" }),
-      ],
-    }),
-  );
-  render(<HostsPage />);
-  const itemOf = (name: string) => screen.getByText(name).closest("li")!;
+const noDriver = "logging driver none";
+const containers = [
+  container({ name: "loom-web-1", lastLog: ago(5 * min) }),
+  container({ name: "loom-db-1", lastLog: ago(3 * day) }),
+  container({ name: "loom-off-1", excluded: true, lastLog: ago(0) }),
+  container({ name: "loom-bad-1", error: noDriver }),
+  container({ name: "traefik", lastLog: ago(5 * hour) }),
+  container({ name: "ntfy" }),
+];
+const ark = host({ containers });
+const vault = host({
+  name: "vault",
+  containers: [container({ name: "syncthing", lastLog: ago(0) })],
+});
 
-  await screen.findByText("flow");
-  expect(screen.getByRole("cell", { name: /^4/ })).toBeInTheDocument();
-  expect(itemOf("flow")).toHaveTextContent(/last log 5 min ago$/);
-  expect(itemOf("trakk")).toHaveTextContent(/no logs yet$/);
-  expect(within(itemOf("netra")).getByText("excluded")).toHaveClass(
-    "text-faint",
+const toggle = (name: string) => screen.findByRole("button", { name });
+const rowOf = async (name: string) => (await toggle(name)).closest("tr")!;
+const links = () => screen.queryAllByRole("link").map((a) => a.textContent);
+// The section under a heading, from the open host's detail.
+const section = (name: RegExp) =>
+  screen.getByRole("heading", { name }).closest("section")!;
+const linksIn = (el: HTMLElement) =>
+  within(el)
+    .getAllByRole("link")
+    .map((a) => a.textContent);
+const pick = (name: RegExp) =>
+  fireEvent.click(screen.getByRole("radio", { name }));
+const filter = (value: string) =>
+  fireEvent.change(screen.getByRole("searchbox"), { target: { value } });
+
+test("a host's row counts its containers, one tick each", async () => {
+  stubHosts(ark, vault);
+  render(<HostsPage />);
+  const row = await rowOf("ark");
+  const cell = within(row).getAllByRole("cell")[4];
+  expect(within(cell).getByText("6")).toBeInTheDocument();
+  expect(within(cell).getByText("1 unreadable")).toHaveClass("warn-t");
+  expect(within(cell).getByText("1 no logs yet")).toBeInTheDocument();
+  // What the row leaves to the strip's colours.
+  expect(
+    within(cell).getByText("2 logging, 1 quiet over 24 h, 1 excluded"),
+  ).toHaveClass("sr-only");
+
+  const strip = cell.querySelector(".strip")!;
+  expect(strip).toHaveAttribute("aria-hidden", "true");
+  expect([...strip.children].map((t) => t.getAttribute("title"))).toEqual([
+    "loom-web-1, last log 5 min ago",
+    "traefik, last log 5 h ago",
+    "loom-db-1, last log 3 days ago",
+    "ntfy, no logs yet",
+    `loom-bad-1, ${noDriver}`,
+    "loom-off-1, excluded",
+  ]);
+
+  const other = await rowOf("vault");
+  expect(other.querySelectorAll(".tick")).toHaveLength(1);
+  expect(other).not.toHaveTextContent(/unreadable|no logs yet/);
+});
+
+test("a host opens and closes, and the URL keeps it over a reload", async () => {
+  stubHosts(ark, vault);
+  const { unmount } = render(<HostsPage />);
+  // Several hosts: all closed.
+  expect(await toggle("ark")).toHaveAttribute("aria-expanded", "false");
+  expect(links()).toEqual([]);
+
+  fireEvent.click(await toggle("vault"));
+  expect(await toggle("vault")).toHaveAttribute("aria-expanded", "true");
+  expect(links()).toEqual(["syncthing"]);
+  // The row around the button does the same.
+  fireEvent.click(await rowOf("ark"));
+  expect(window.location.search).toBe("?open=vault&open=ark");
+
+  unmount();
+  render(<HostsPage />);
+  expect(await toggle("vault")).toHaveAttribute("aria-expanded", "true");
+  expect(await toggle("ark")).toHaveAttribute("aria-expanded", "true");
+  fireEvent.click(await toggle("vault"));
+  expect(window.location.search).toBe("?open=ark");
+  expect(links()).not.toContain("syncthing");
+});
+
+test("a single host is open until it is closed", async () => {
+  stubHosts(vault);
+  const { unmount } = render(<HostsPage />);
+  expect(await toggle("vault")).toHaveAttribute("aria-expanded", "true");
+  fireEvent.click(await toggle("vault"));
+  expect(await toggle("vault")).toHaveAttribute("aria-expanded", "false");
+  expect(window.location.search).toBe("?open=");
+
+  unmount();
+  render(<HostsPage />);
+  expect(await toggle("vault")).toHaveAttribute("aria-expanded", "false");
+  expect(links()).toEqual([]);
+});
+
+test("what needs a look comes first and stays in its group", async () => {
+  stubHosts(ark);
+  render(<HostsPage />);
+  await toggle("ark");
+  expect(
+    screen.getAllByRole("heading", { level: 2 }).map((h) => h.textContent),
+  ).toEqual([
+    "Needs a look",
+    "loom 4 containers, newest 5 min",
+    "Other 2 containers, newest 5 h",
+  ]);
+  const needs = section(/^Needs a look/);
+  expect(linksIn(needs)).toEqual(["loom-bad-1", "ntfy"]);
+  expect(within(needs).getByText(noDriver)).toHaveClass("warn-t");
+  expect(within(needs).getByText("no logs yet")).toBeInTheDocument();
+
+  const items = within(section(/^loom/)).getAllByRole("listitem");
+  expect(items.map((li) => li.textContent)).toEqual([
+    "loom-bad-1unreadable",
+    "loom-db-13 days",
+    "loom-off-1excluded",
+    "loom-web-15 min",
+  ]);
+  expect(linksIn(section(/^Other/))).toEqual(["ntfy", "traefik"]);
+});
+
+test("filter, switch and sort act on the host's list and outlive closing it", async () => {
+  stubHosts(ark, vault);
+  render(<HostsPage />);
+  fireEvent.click(await toggle("ark"));
+
+  pick(/^Last log/);
+  expect(linksIn(section(/^loom/))[0]).toBe("loom-web-1");
+  filter("WEB");
+  expect(links()).toEqual(["loom-web-1"]);
+  expect(section(/^loom/)).toHaveTextContent("1 of 4 containers");
+  // The switch counts the host's containers, not the filter's.
+  expect(screen.getByRole("radio", { name: "All 6" })).toBeChecked();
+
+  fireEvent.click(await toggle("ark"));
+  expect(screen.queryByRole("searchbox")).toBeNull();
+  fireEvent.click(await toggle("ark"));
+  expect(screen.getByRole("searchbox")).toHaveValue("WEB");
+  expect(screen.getByRole("radio", { name: "Last log" })).toBeChecked();
+
+  pick(/^Needs a look 2/);
+  expect(screen.getByText("No container matches “WEB”.")).toBeInTheDocument();
+  filter("");
+  expect(linksIn(section(/^Needs a look/))).toEqual(["loom-bad-1", "ntfy"]);
+  expect(linksIn(section(/^loom/))).toEqual(["loom-bad-1"]);
+
+  pick(/^Quiet over 24 h 1/);
+  expect(links()).toEqual(["loom-db-1"]);
+});
+
+test("each host has a view of its own, and an empty switch says so", async () => {
+  stubHosts(ark, vault);
+  window.history.replaceState(null, "", "/hosts?open=ark&open=vault");
+  render(<HostsPage />);
+  await toggle("vault");
+  const detail = screen
+    .getByRole("searchbox", { name: "Filter the containers of vault" })
+    .closest("tr")!;
+  const inVault = within(detail);
+  fireEvent.click(inVault.getByRole("radio", { name: "Needs a look 0" }));
+  expect(inVault.getByText("No container needs a look.")).toBeInTheDocument();
+  fireEvent.click(inVault.getByRole("radio", { name: "Quiet over 24 h 0" }));
+  expect(
+    inVault.getByText("No container has been quiet for over 24 h."),
+  ).toBeInTheDocument();
+  expect(screen.getByRole("radio", { name: "All 6" })).toBeChecked();
+});
+
+test("a container leads to its lines", async () => {
+  stubHosts(ark);
+  render(<HostsPage />);
+  await toggle("ark");
+  const hrefIn = (group: RegExp, name: string) =>
+    within(section(group)).getByRole("link", { name }).getAttribute("href");
+  expect(hrefIn(/^loom/, "loom-web-1")).toBe(
+    "/logs?host=ark&container=loom-web-1&range=1h",
   );
-  expect(itemOf("netra")).not.toHaveTextContent("last log");
-  expect(itemOf("db")).toHaveTextContent("last log 5 min ago");
-  expect(within(itemOf("db")).getByText("log driver none")).toHaveClass(
-    "warn-t",
+  expect(hrefIn(/^loom/, "loom-db-1")).toBe(
+    "/logs?host=ark&container=loom-db-1&range=7d",
+  );
+  expect(hrefIn(/^Needs a look/, "ntfy")).toBe(
+    "/logs?host=ark&container=ntfy&range=1h",
   );
 });
 
-test("a host that never reported lists no containers", async () => {
+test("a host that never reported has nothing to open", async () => {
   stubHosts(host({ state: "never", lastSeen: null, agentVersion: "" }));
   render(<HostsPage />);
   expect(await screen.findByText("never reported")).toBeInTheDocument();
   expect(screen.getAllByText("—")).toHaveLength(3);
-  expect(screen.queryByRole("listitem")).toBeNull();
+  expect(screen.queryByRole("button")).toBeNull();
+  expect(screen.queryByText(/One tick per container/)).toBeNull();
+});
+
+test("a host's error and its other name stand under state and name", async () => {
+  stubHosts(host({ error: "docker: permission denied", reportedName: "ark2" }));
+  render(<HostsPage />);
+  expect(await screen.findByText("docker: permission denied")).toHaveClass(
+    "l2",
+    "warn-t",
+  );
+  expect(screen.getByText("ark2")).toHaveClass("l2");
 });

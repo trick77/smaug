@@ -223,7 +223,7 @@ test("lists hosts with state, agent and containers", async () => {
   expect(await screen.findByText("web1.lan")).toBeInTheDocument();
   expect(rowOf("web1").getByText("reporting")).toBeInTheDocument();
   expect(rowOf("web1").getByText("just now")).toBeInTheDocument();
-  expect(rowOf("web1").getByText("flow")).toBeInTheDocument();
+  expect(screen.getAllByRole("link", { name: "flow" })).toHaveLength(2);
   expect(rowOf("db1").getByText("silent")).toHaveClass("warn-t");
   expect(rowOf("db1").getByText("socket /x.sock: down")).toBeInTheDocument();
   expect(rowOf("new1").getByText("never reported")).toBeInTheDocument();
