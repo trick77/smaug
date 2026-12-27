@@ -1972,7 +1972,7 @@ body {
   /* The tiles: one panel, lines between its cells. */
   .tiles {
     display: grid;
-    grid-template-columns: repeat(5, minmax(0, 1fr));
+    grid-template-columns: repeat(6, minmax(0, 1fr));
     overflow: hidden;
   }
   .tile {
@@ -2377,7 +2377,7 @@ body {
   .rank-row a {
     display: block;
   }
-  @media (max-width: 1100px) {
+  @media (max-width: 1280px) {
     .tiles {
       grid-template-columns: repeat(3, minmax(0, 1fr));
     }

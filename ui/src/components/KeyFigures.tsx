@@ -93,13 +93,14 @@ export function KeyFigures({ trigger }: { trigger: unknown }) {
         <StatTile label="Hosts reporting" value={value} />
         {todayTile}
         <StatTile label="Ingest rate now" value={value} />
+        <StatTile label="Agent requests" value={value} />
         <StatTile label="Lines stored" value={value} />
         <StatTile label="Store size on disk" value={value} />
       </section>
     );
   }
   const { stats, at } = system.data;
-  const { logStore, rate, hosts, samplesSince, storage } = stats;
+  const { logStore, rate, requests, hosts, samplesSince, storage } = stats;
   const old =
     logStore && at - Date.parse(logStore.at) > oldAfter
       ? `as of ${formatDateTime(logStore.at)}`
@@ -124,6 +125,21 @@ export function KeyFigures({ trigger }: { trigger: unknown }) {
             <TileSpark
               values={rate.recent}
               label="Lines per second, last 6 hours"
+            />
+          )
+        }
+      >
+        {samplesSince ? "last 6 h" : "nothing collected yet"}
+      </StatTile>
+      <StatTile
+        label="Agent requests"
+        value={samplesSince ? rateText(requests.perMinute) : null}
+        unit="/min"
+        spark={
+          samplesSince && (
+            <TileSpark
+              values={requests.recent}
+              label="Agent requests per minute, last 6 hours"
             />
           )
         }

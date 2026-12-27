@@ -393,6 +393,8 @@ export type SystemStats = {
   // before, so of the last 10 to 20 minutes; recent has one mean per interval
   // of the last 6 hours, oldest first.
   rate: { linesPerSecond: number; recent: number[] };
+  // The agents' requests, over the same times as rate.
+  requests: { perMinute: number; recent: number[] };
   // One per step of the range, oldest first.
   delay: ({ time: string } & Delay)[];
   // Over the whole range.
