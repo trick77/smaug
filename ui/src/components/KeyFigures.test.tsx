@@ -77,6 +77,7 @@ test("the figures, and a course where the hub knows one", async () => {
     "Hosts reporting",
     "Lines today",
     "Ingest rate now",
+    "Agent requests",
     "Lines stored",
     "Store size on disk",
   ]);
@@ -86,6 +87,7 @@ test("the figures, and a course where the hub knows one", async () => {
     "895+5.9 % vs. yesterday by 14:05",
   );
   expect(tile("Ingest rate now")).toHaveTextContent("0.1lines/slast 6 h");
+  expect(tile("Agent requests")).toHaveTextContent("84/minlast 6 h");
   expect(tile("Lines stored")).toHaveTextContent("4.8M30 d retention");
   expect(tile("Store size on disk")).toHaveTextContent(
     "830MB172 bytes per line",
@@ -99,6 +101,9 @@ test("the figures, and a course where the hub knows one", async () => {
       .split(" "),
   ).toHaveLength(14);
   expect(course("Ingest rate now")).toHaveAccessibleName(/last 6 hours/);
+  expect(course("Agent requests")).toHaveAccessibleName(
+    "Agent requests per minute, last 6 hours",
+  );
   expect(course("Store size on disk")).toHaveAccessibleName(/last 30 days/);
   expect(course("Hosts reporting")).toBeNull();
   expect(course("Lines stored")).toBeNull();
@@ -131,6 +136,7 @@ test("without the hub's figures the count stays", async () => {
   await loaded();
   expect(tile("Lines today")).toHaveTextContent("895");
   expect(tile("Hosts reporting")).toHaveTextContent("Hosts reporting—");
+  expect(tile("Agent requests")).toHaveTextContent("Agent requests—");
 });
 
 test("a log store never read shows no figures, an old reading its time", async () => {
@@ -139,6 +145,7 @@ test("a log store never read shows no figures, an old reading its time", async (
   expect(tile("Lines stored")).toHaveTextContent("Lines stored—");
   expect(tile("Store size on disk")).toHaveTextContent("Store size on disk—");
   expect(tile("Ingest rate now")).toHaveTextContent("—nothing collected yet");
+  expect(tile("Agent requests")).toHaveTextContent("—nothing collected yet");
   unmount();
 
   loadSystem.mockResolvedValue(
