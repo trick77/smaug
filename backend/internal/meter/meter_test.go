@@ -211,7 +211,7 @@ func oneLine() (t Tally) {
 }
 
 func TestRun_savesAtTheBoundary(t *testing.T) {
-	run(t, func(t *testing.T, fx *fixture) {
+	run(t, func(_ *testing.T, fx *fixture) {
 		wait(3 * time.Minute)
 		batch := Tally{Lines: 5, Duplicates: 1, ECS: 3, Raw: 2, Masked: 4}
 		batch.Observe(time.Second)
@@ -237,7 +237,7 @@ func TestRun_savesAtTheBoundary(t *testing.T) {
 
 // An ended interval is unsaved while the size is read and as long as the database refuses it.
 func TestUnsaved_endedIntervals(t *testing.T) {
-	run(t, func(t *testing.T, fx *fixture) {
+	run(t, func(_ *testing.T, fx *fixture) {
 		hold := make(chan struct{})
 		fx.set(func() { fx.hold, fx.err = hold, errors.New("disk full") })
 		fx.m.Accepted(oneLine())
@@ -311,7 +311,7 @@ func TestUnsaved_readFails(t *testing.T) {
 }
 
 func TestRun_nothingCounted(t *testing.T) {
-	run(t, func(t *testing.T, fx *fixture) {
+	run(t, func(_ *testing.T, fx *fixture) {
 		wait(Interval)
 		fx.wantSaved("without a size")
 		size := int64(1)
@@ -326,7 +326,7 @@ func TestRun_nothingCounted(t *testing.T) {
 }
 
 func TestRun_savesTheRunningIntervalAtTheEnd(t *testing.T) {
-	run(t, func(t *testing.T, fx *fixture) {
+	run(t, func(_ *testing.T, fx *fixture) {
 		fx.set(func() { fx.size = 1 })
 		wait(time.Minute)
 		fx.m.Accepted(oneLine())
@@ -336,7 +336,7 @@ func TestRun_savesTheRunningIntervalAtTheEnd(t *testing.T) {
 }
 
 func TestRun_retries(t *testing.T) {
-	run(t, func(t *testing.T, fx *fixture) {
+	run(t, func(_ *testing.T, fx *fixture) {
 		fx.set(func() { fx.err = errors.New("disk full") })
 		fx.m.Accepted(oneLine())
 		wait(Interval)
@@ -356,7 +356,7 @@ func TestRun_retries(t *testing.T) {
 }
 
 func TestRun_dropsTheOldest(t *testing.T) {
-	run(t, func(t *testing.T, fx *fixture) {
+	run(t, func(_ *testing.T, fx *fixture) {
 		fx.set(func() { fx.err = errors.New("disk full") })
 		for range maxPending + 2 {
 			fx.m.Accepted(oneLine())
@@ -374,7 +374,7 @@ func TestRun_dropsTheOldest(t *testing.T) {
 
 // A save that hangs over a boundary and then fails: what was counted meanwhile lies in the clock's interval, in order.
 func TestRun_countsDuringAFlush(t *testing.T) {
-	run(t, func(t *testing.T, fx *fixture) {
+	run(t, func(_ *testing.T, fx *fixture) {
 		block := make(chan struct{})
 		fx.set(func() { fx.block = block })
 		fx.m.Accepted(oneLine())

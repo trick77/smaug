@@ -80,11 +80,14 @@ type PatternTotals struct {
 
 // PatternTotals counts the patterns as they are at now.
 func (s *Store) PatternTotals(ctx context.Context, now time.Time) (PatternTotals, error) {
-	var t PatternTotals
+	var total, withLevel, muted, new24h int
 	err := s.db.QueryRowContext(ctx, `SELECT count(*), count(*) FILTER (WHERE level != ''), count(muted_at),
 		count(*) FILTER (WHERE first_seen >= ?) FROM pattern`, now.Add(-24*time.Hour).Unix()).
-		Scan(&t.Total, &t.WithLevel, &t.Muted, &t.New24h)
-	return t, err
+		Scan(&total, &withLevel, &muted, &new24h)
+	if err != nil {
+		return PatternTotals{}, err
+	}
+	return PatternTotals{Total: total, WithLevel: withLevel, Muted: muted, New24h: new24h}, nil
 }
 
 // NewPatternsHourly counts, for each of the hours since the whole hour (UTC) from lies in, the patterns first seen in it,
