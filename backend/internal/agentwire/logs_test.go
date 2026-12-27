@@ -95,6 +95,48 @@ func TestBatch_plainFormat(t *testing.T) {
 	}
 }
 
+func TestBatch_masked(t *testing.T) {
+	for masked, field := range map[int]string{0: "", 2: `,"masked":2`} {
+		b := Batch{Schema: LogsSchema, Containers: []ContainerLines{{ID: "c1", Lines: []Line{{Text: "x", Masked: true}}}}, Masked: masked}
+		body, err := EncodeBatch(b)
+		if err != nil {
+			t.Fatal(err)
+		}
+		zr, err := gzip.NewReader(bytes.NewReader(body))
+		if err != nil {
+			t.Fatal(err)
+		}
+		raw, err := io.ReadAll(zr)
+		if err != nil {
+			t.Fatal(err)
+		}
+		want := `{"schema":1,"containers":[{"id":"c1","name":"","image":"","runtime":"","lines":[` +
+			`{"ts":"0001-01-01T00:00:00Z","n":0,"stream":"","text":"x"}]}]` + field + "}\n"
+		if string(raw) != want {
+			t.Errorf("%d masked: got %swant %s", masked, raw, want)
+		}
+		if got, err := DecodeBatch(bytes.NewReader(body)); err != nil || got.Masked != masked || got.Lines() != 1 {
+			t.Errorf("%d masked: came back as %+v, %v", masked, got, err)
+		}
+	}
+}
+
+// An older agent sends no count, a newer one may send fields this hub does not know.
+func TestDecodeBatch_otherVersions(t *testing.T) {
+	for name, tc := range map[string]struct {
+		doc    string
+		masked int
+	}{
+		"older": {`{"schema":1,"containers":[{"id":"c1","lines":[{"n":0,"text":"x"}]}]}`, 0},
+		"newer": {`{"schema":1,"containers":[{"id":"c1","lines":[{"n":0,"text":"x","new":1}]}],"masked":1,"new":{"a":1}}`, 1},
+	} {
+		got, err := DecodeBatch(bytes.NewReader(pack(t, strings.NewReader(tc.doc))))
+		if err != nil || got.Masked != tc.masked || got.Lines() != 1 {
+			t.Errorf("%s: got %+v, %v, want %d masked", name, got, err, tc.masked)
+		}
+	}
+}
+
 // numbered is a batch no other number has.
 func numbered(n int) Batch {
 	b := sample()
