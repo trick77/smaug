@@ -28,7 +28,7 @@
 
 /* Warm charcoal, dark only. Red and ochre are the only loud colours; orange
    marks the active page, green is a small confirmation, everything else a warm
-   grey. The sign-in page copies this palette
+   grey. The sign-in page copies some of it
    (backend/internal/httpapi/templates/layout.gohtml). */
 @theme {
   --color-bg: #1f1f1e;

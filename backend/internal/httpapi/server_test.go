@@ -11,6 +11,7 @@ import (
 	"net/http/httptest"
 	"net/url"
 	"path/filepath"
+	"regexp"
 	"strings"
 	"testing"
 	"testing/fstest"
@@ -169,6 +170,33 @@ func TestSignedOut(t *testing.T) {
 	}
 	if body := rec.Body.String(); !strings.Contains(body, "Log in") || strings.Contains(body, "Sign in") {
 		t.Errorf("/login = %s, want the wording Log in", body)
+	}
+}
+
+// The page asks for its picture and fonts before anyone is signed in.
+func TestLoginStatic(t *testing.T) {
+	fx := newFixture(t)
+	page := fx.do(http.MethodGet, "/login", "").Body.String()
+	urls := regexp.MustCompile(`url\("([^"]+)"\)`).FindAllStringSubmatch(page, -1)
+	if len(urls) != 3 {
+		t.Fatalf("the page names %d files, want 3: %v", len(urls), urls)
+	}
+	for _, m := range urls {
+		rec := fx.do(http.MethodGet, m[1], "")
+		want := "font/woff2"
+		if strings.Contains(m[1], ".webp") {
+			want = "image/webp"
+		}
+		if rec.Code != http.StatusOK || rec.Header().Get("Content-Type") != want || rec.Body.Len() == 0 {
+			t.Errorf("%s = %d %q, %d bytes, want 200 %s", m[1], rec.Code, rec.Header().Get("Content-Type"),
+				rec.Body.Len(), want)
+		}
+		if !strings.Contains(m[1], "?v=") || !strings.Contains(rec.Header().Get("Cache-Control"), "immutable") {
+			t.Errorf("%s: Cache-Control %q, want a hashed URL kept for good", m[1], rec.Header().Get("Cache-Control"))
+		}
+	}
+	if rec := fx.do(http.MethodGet, loginStaticPath+"nope.webp", ""); rec.Code != http.StatusNotFound {
+		t.Errorf("an unknown file = %d, want 404", rec.Code)
 	}
 }
 

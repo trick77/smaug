@@ -33,6 +33,7 @@ type loginHandler struct {
 	adminToken string
 	sessions   *kitauth.Sessions
 	login      *template.Template
+	static     loginStatic
 	// oidc holds the provider once discovery succeeded; nil, or empty while the provider is unreachable or when
 	// BACKEND_OIDC_ISSUER is unset. Every OIDC route then answers 404: a server without sign-in available should look
 	// like it has no such endpoint, not like it has a broken one.
@@ -50,12 +51,14 @@ func NewLoginHandler(adminToken string, svc *atomic.Pointer[kitauth.OIDC], trust
 		trustedHops: trustedHops,
 		sessions:    NewSessions(adminToken),
 		login:       template.Must(template.ParseFS(loginFS, "templates/layout.gohtml", "templates/login.gohtml")),
+		static:      newLoginStatic(),
 		oidc:        svc,
 	}
 
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /login", h.form)
 	mux.Handle("POST /login", httpx.MaxBody(maxLoginBodyBytes)(http.HandlerFunc(h.submit)))
+	mux.Handle("GET "+loginStaticPath+"{file}", h.static)
 	mux.HandleFunc("POST /logout", h.logout)
 	mux.HandleFunc("GET /auth/login", h.oidcStart)
 	mux.HandleFunc("GET /auth/callback", h.oidcCallback)
@@ -155,6 +158,7 @@ func (h *loginHandler) fail(w http.ResponseWriter, r *http.Request, status int, 
 // render executes into a buffer before writing: executing straight to the ResponseWriter commits the status on the
 // first byte, so a template failing halfway would leave a truncated page.
 func (h *loginHandler) render(w http.ResponseWriter, r *http.Request, status int, data map[string]any) {
+	data["Static"] = h.static.urls
 	var buf bytes.Buffer
 	if err := h.login.ExecuteTemplate(&buf, "layout", data); err != nil {
 		httpx.ServerError(w, r, fmt.Errorf("login: render: %w", err), "the page could not be rendered")
