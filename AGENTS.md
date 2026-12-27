@@ -62,7 +62,9 @@ Collects the app logs of self-hosted services (netra, ipverse-core, trakk, flow,
 - API without `level` = `warn`, without `limit` = 100 (owner's choice): lines without a level are left out, so the answer names what was applied and the UI sends `level=all`.
 - Pattern = masked variables + hash, owner's choice over Drain: stateless, stable ids. Price: a variable that is a word splits patterns, raw JSON lines of non-ECS apps collapse into few.
 - No page of patterns: there was one, and nobody knew what to do with it (owner). It showed how Smaug groups lines, not what is broken.
-- Known only by button, never by age (owner's choice). A done problem is back when a line is dated over an hour after "Done" (owner's choice): the line's own time, not its arrival, or an agent catching up brings back what is fixed.
+- Known only by button, never by age (owner's choice). A done problem is back when a line is dated over an hour after "Done" (owner's choice): the line's own time, not its arrival, or an agent catching up brings back what is fixed. The hub's clock must be past that hour too: an app's may run ahead.
+- Done and known outlive their lines by up to 90 days: with a short retention a recurring problem would be news each time. Not for ever, they count for the 2000 below.
+- The problems' list comes without its lines when the log store is slow (10 s): the decisions stand in SQLite.
 - A pattern first seen in the first 24 h of its host is born known, with or without a notification channel: else a new host fills the list.
 - Old links stay valid, notifications already sent hold them: `/?field=…` leads to `/logs`, `/patterns` to `/`.
 - A changed masking or level rule changes the ids: decisions on old ones are lost. Lines stored before patterns existed have none.
