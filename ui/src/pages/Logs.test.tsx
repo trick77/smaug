@@ -390,6 +390,27 @@ test("selects apply at once, the search on submit; back returns", async () => {
   await waitFor(() => expect(button("Refresh")).toBeEnabled());
 });
 
+test("the Stream select offers the host's journal", async () => {
+  open();
+  await screen.findByText("No lines match");
+  expect(
+    within(select("Stream"))
+      .getAllByRole("option")
+      .map((o) => o.textContent),
+  ).toEqual(["All streams", "stdout", "stderr", "journal"]);
+  choose("Stream", "journal");
+  expect(url().get("stream")).toBe("journal");
+  expect(lastQuery().stream).toBe("journal");
+  await waitFor(() => expect(button("Refresh")).toBeEnabled());
+});
+
+test("stream=journal in the URL is searched for and shown selected", async () => {
+  open("/logs?stream=journal");
+  await screen.findByText("No lines match");
+  expect(select("Stream")).toHaveValue("journal");
+  expect(lastQuery().stream).toBe("journal");
+});
+
 test("chips drop one filter, Clear all drops them all but the range", async () => {
   open("/?q=a&range=24h&host=web1&field=x%3D1&field=y%3D2");
   await screen.findByText("No lines match");
