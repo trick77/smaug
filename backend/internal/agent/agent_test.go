@@ -84,6 +84,23 @@ func TestCollect_status(t *testing.T) {
 	}
 }
 
+func TestCollect_journal(t *testing.T) {
+	reads := func(is bool) func() bool { return func() bool { return is } }
+	for name, tc := range map[string]struct {
+		journal []func() bool
+		want    bool
+	}{
+		"off":     {nil, false},
+		"nil":     {[]func() bool{nil}, false},
+		"not yet": {[]func() bool{reads(false)}, false},
+		"reads":   {[]func() bool{reads(true)}, true},
+	} {
+		if hello := Collect(t.Context(), config.Config{}, nil, "v", nil, tc.journal...); hello.Journal != tc.want {
+			t.Errorf("%s: Journal = %t", name, hello.Journal)
+		}
+	}
+}
+
 func TestCollect_keepsTheHubsLimits(t *testing.T) {
 	names := []string{strings.Repeat("x", agentwire.MaxField+1)}
 	for i := range agentwire.MaxContainers + 1 {

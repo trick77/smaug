@@ -39,7 +39,7 @@ func compileOwnTokens() *regexp.Regexp {
 	return regexp.MustCompile(`(?:` + strings.Join(patterns, "|") + `)\b`)
 }
 
-// redact masks what looks like a secret in a line's text before it leaves the host. A shape it does not know passes,
+// Redact masks what looks like a secret in a line's text before it leaves the host. A shape it does not know passes,
 // and so does a secret the runtime cut in two (runtimePiece).
 //
 // In a JSON line each string is masked on its own: a password in a URL may hold a quote, so over the whole line the
@@ -48,7 +48,7 @@ func compileOwnTokens() *regexp.Regexp {
 // The result stays within agentwire.MaxLineBytes: the hub stores a longer ECS line raw, its level and fields lost.
 //
 // changed reports whether the result differs from text.
-func redact(text string) (masked string, changed bool) {
+func Redact(text string) (masked string, changed bool) {
 	if !mayMask(text) {
 		return text, false
 	}
@@ -103,7 +103,7 @@ func hidesTrigger(text string) bool {
 	return false
 }
 
-// redactSlow is redact without the shortcut.
+// redactSlow is Redact without the shortcut.
 func redactSlow(text string) string {
 	masked := redactLine(text)
 	if len(masked) > agentwire.MaxLineBytes {

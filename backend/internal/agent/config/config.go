@@ -2,6 +2,9 @@
 package config
 
 import (
+	"errors"
+	"io/fs"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -16,6 +19,8 @@ const (
 	// DefaultHostnameFile is the host's /etc/hostname as mounted into the agent container: inside it, os.Hostname()
 	// is the container id.
 	DefaultHostnameFile = "/host/etc/hostname"
+	// DefaultJournalDir is the host's /var/log/journal as mounted into the agent container.
+	DefaultJournalDir = "/host/journal"
 	// TokenPrefix starts every agent token; the hub's enroll.Prefix, which the agent must not import.
 	TokenPrefix = "agt_"
 
@@ -40,11 +45,16 @@ type Config struct {
 	Backfill time.Duration
 	// Buffer is how many bytes of log lines are held while the hub does not take them.
 	Buffer int
+	// JournalDir is the host's systemd journal, "" = not read.
+	JournalDir string
 }
 
 // Load reads the configuration through lookup (os.Getenv in production, a map in tests) and reports every fault at
 // once. DOCKER_HOST is deliberately not read: the sockets are AGENT_SOCKETS alone.
-func Load(lookup func(string) string) (Config, error) {
+func Load(lookup func(string) string) (Config, error) { return LoadWith(lookup, os.Stat) }
+
+// LoadWith is Load with stat in place of os.Stat.
+func LoadWith(lookup func(string) string, stat func(string) (fs.FileInfo, error)) (Config, error) {
 	r := env.New(lookup)
 	cfg := Config{
 		HubURL:       hubURL(r, "AGENT_HUB_URL"),
@@ -53,8 +63,36 @@ func Load(lookup func(string) string) (Config, error) {
 		HostnameFile: r.String("AGENT_HOSTNAME_FILE", DefaultHostnameFile),
 		Backfill:     backfill(r, "AGENT_BACKFILL"),
 		Buffer:       buffer(r, "AGENT_BUFFER_MIB"),
+		JournalDir:   journalDir(r, "AGENT_JOURNAL_DIR", stat),
 	}
 	return cfg, r.Err()
+}
+
+// journalDir reads the journal's directory. The default one may be missing: not every host has a journal, or shares it.
+// One that is there but cannot be read, or is empty, is a fault of reading it: the host shows it, the containers' logs
+// go on.
+func journalDir(r *env.Reader, name string, stat func(string) (fs.FileInfo, error)) string {
+	dir := r.String(name, "")
+	chosen := dir != ""
+	if !chosen {
+		dir = DefaultJournalDir
+	}
+	if !filepath.IsAbs(dir) {
+		r.Fail("%s: %q is not an absolute path", name, dir)
+		return ""
+	}
+	info, err := stat(dir)
+	missing := errors.Is(err, fs.ErrNotExist)
+	if !missing && (err != nil || info.IsDir()) {
+		return dir
+	}
+	switch {
+	case chosen && missing:
+		r.Fail("%s: %q does not exist", name, dir)
+	case chosen:
+		r.Fail("%s: %q is not a directory", name, dir)
+	}
+	return ""
 }
 
 // backfill reads a duration that may be 0: nothing from before the start.

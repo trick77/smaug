@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"maps"
 	"slices"
 	"strings"
 	"sync"
@@ -15,7 +16,10 @@ import (
 	"time"
 
 	"github.com/trick77/smaug/internal/agent/collect"
+	"github.com/trick77/smaug/internal/agent/journal"
 	"github.com/trick77/smaug/internal/agentwire"
+	"github.com/trick77/smaug/internal/ingest"
+	"github.com/trick77/smaug/internal/logdb"
 )
 
 // The tests run in a synctest bubble: its clock moves only when every goroutine waits, synctest.Wait returns when all
@@ -33,6 +37,10 @@ type fakeHub struct {
 	mostOpen   int
 	cursors    agentwire.Cursors
 	cursorErrs []error // one per call, then success
+
+	stores    bool // PostLogs does what the real hub does: it moves the cursors and drops what is not above them
+	stored    []logdb.Record
+	duplicate int
 }
 
 func (h *fakeHub) PostLogs(ctx context.Context, body []byte) (agentwire.BatchResult, error) {
@@ -59,6 +67,19 @@ func (h *fakeHub) PostLogs(ctx context.Context, body []byte) (agentwire.BatchRes
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.accepted = append(h.accepted, b)
+	if h.stores {
+		if err := ingest.Check(b); err != nil {
+			panic(err)
+		}
+		res := ingest.Convert("host", b, h.cursors.Containers)
+		h.stored, h.duplicate = append(h.stored, res.Records...), h.duplicate+res.Duplicate
+		cursors := maps.Clone(h.cursors.Containers) // an agent may hold the old one
+		if cursors == nil {
+			cursors = map[string]agentwire.StreamCursors{}
+		}
+		maps.Copy(cursors, res.Cursors)
+		h.cursors.Containers = cursors
+	}
 	return agentwire.BatchResult{Stored: b.Lines()}, nil
 }
 
@@ -100,6 +121,96 @@ func (h *fakeHub) texts(id string) []string {
 		}
 	}
 	return out
+}
+
+// messages is what a hub that stores has of a container or journal source, and how many lines came once more.
+func (h *fakeHub) messages(name string) (out []string, duplicate int) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for _, r := range h.stored {
+		if r.Fields["container"] == name {
+			out = append(out, r.Msg)
+		}
+	}
+	return out, h.duplicate
+}
+
+// written is one entry of a fakeJournal; one without a text is below warn.
+type written struct {
+	source string
+	line   agentwire.Line
+}
+
+// fakeJournal is a host's journal and the journalctl on it.
+type fakeJournal struct {
+	add chan written // to the open Follow
+	end chan error   // ends it
+
+	mu      sync.Mutex
+	entries []written // in the order they were written, whatever their time
+	since   []time.Time
+	at      []time.Time // of the Follow calls
+}
+
+func newJournal(entries ...written) *fakeJournal {
+	return &fakeJournal{entries: entries, add: make(chan written), end: make(chan error)}
+}
+
+// append writes entries nobody is told of.
+func (j *fakeJournal) append(entries ...written) {
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	j.entries = append(j.entries, entries...)
+}
+
+// follow is a journal.Follow: from the first entry at or after Since on, then everything behind it.
+func (j *fakeJournal) follow(ctx context.Context, opt journal.Options,
+	emit func(journal.Source, agentwire.Line) error) error {
+	j.mu.Lock()
+	j.since, j.at = append(j.since, opt.Since), append(j.at, time.Now())
+	from := time.Unix(opt.Since.Unix(), 0)
+	entries := slices.Clone(j.entries)
+	j.mu.Unlock()
+	read := func(w written) error {
+		opt.Entry()
+		if w.line.Text == "" {
+			return nil
+		}
+		return emit(journal.Source{ID: agentwire.JournalIDPrefix + w.source, Name: w.source}, w.line)
+	}
+	if first := slices.IndexFunc(entries, func(w written) bool { return !w.line.TS.Before(from) }); first >= 0 {
+		for _, w := range entries[first:] {
+			if err := read(w); err != nil {
+				return err
+			}
+		}
+	}
+	for {
+		select {
+		case w := <-j.add:
+			j.append(w)
+			if err := read(w); err != nil {
+				return err
+			}
+		case err := <-j.end:
+			return err
+		case <-ctx.Done():
+			return ctx.Err()
+		}
+	}
+}
+
+// opened is the Since and the time of each Follow call, once everything has come to rest.
+func (j *fakeJournal) opened() (since, at []time.Time) {
+	synctest.Wait()
+	j.mu.Lock()
+	defer j.mu.Unlock()
+	return slices.Clone(j.since), slices.Clone(j.at)
+}
+
+// options makes a pipeline read j.
+func (j *fakeJournal) options(o *Options) {
+	o.Journal = &JournalOptions{Dir: "/journal", Follow: j.follow}
 }
 
 // session is one Logs call, driven by the test.

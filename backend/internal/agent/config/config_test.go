@@ -1,17 +1,68 @@
 package config
 
 import (
+	"io/fs"
 	"maps"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strings"
 	"testing"
 	"time"
 )
 
+// load reads the configuration on a host without a journal.
 func load(over map[string]string) (Config, error) {
+	return loadOn(func(string) (fs.FileInfo, error) { return nil, fs.ErrNotExist }, over)
+}
+
+func loadOn(stat func(string) (fs.FileInfo, error), over map[string]string) (Config, error) {
 	m := map[string]string{"AGENT_HUB_URL": "https://logs.example.com/", "AGENT_TOKEN": "agt_topsecret"}
 	maps.Copy(m, over)
-	return Load(func(k string) string { return m[k] })
+	return LoadWith(func(k string) string { return m[k] }, stat)
+}
+
+func TestLoad_journalDir(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "file")
+	if err := os.WriteFile(file, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	// at is a host whose default directory is path.
+	at := func(path string) func(string) (fs.FileInfo, error) {
+		return func(name string) (fs.FileInfo, error) {
+			if name == DefaultJournalDir {
+				name = path
+			}
+			return os.Stat(name)
+		}
+	}
+	none := filepath.Join(dir, "none")
+	denied := func(string) (fs.FileInfo, error) { return nil, fs.ErrPermission }
+	for name, tc := range map[string]struct {
+		stat        func(string) (fs.FileInfo, error)
+		value       string
+		want, fault string
+	}{
+		"default there":      {at(dir), "", DefaultJournalDir, ""},
+		"default missing":    {at(none), "", "", ""},
+		"default a file":     {at(file), "", "", ""},
+		"default unreadable": {denied, "", DefaultJournalDir, ""},
+		"set":                {at(none), dir, dir, ""},
+		"set, unreadable":    {denied, "/x", "/x", ""},
+		"set, missing":       {at(dir), none, "", "does not exist"},
+		"set, a file":        {at(dir), file, "", "not a directory"},
+		"set, default path":  {at(none), DefaultJournalDir, "", "does not exist"},
+		"set, relative":      {at(dir), "journal", "", "not an absolute path"},
+	} {
+		cfg, err := loadOn(tc.stat, map[string]string{"AGENT_JOURNAL_DIR": tc.value})
+		if cfg.JournalDir != tc.want {
+			t.Errorf("%s: JournalDir = %q, want %q", name, cfg.JournalDir, tc.want)
+		}
+		if tc.fault == "" && err != nil || tc.fault != "" && (err == nil || !strings.Contains(err.Error(), tc.fault)) {
+			t.Errorf("%s: err = %v, want %q", name, err, tc.fault)
+		}
+	}
 }
 
 func TestLoad(t *testing.T) {
