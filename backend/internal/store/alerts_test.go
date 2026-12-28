@@ -71,8 +71,8 @@ func TestPendingPatterns(t *testing.T) {
 	p := func(id, level string, age time.Duration, silent bool) Pattern {
 		return Pattern{ID: id, App: "flow", Level: level, Template: id, FirstSeen: now.Add(-age), Silent: silent}
 	}
-	addPatterns(t, s, p("a", "warn", 0, false), p("b", "error", time.Hour, false), p("c", "info", 0, false), p("d", "", 0, false),
-		p("e", "error", 0, true), p("f", "error", 0, false), p("g", "error", time.Hour, false))
+	addPatterns(t, s, p("a", "error", 0, false), p("b", "error", time.Hour, false), p("c", "info", 0, false), p("d", "", 0, false),
+		p("e", "error", 0, true), p("f", "error", 0, false), p("g", "error", time.Hour, false), p("w", "warn", 0, false))
 	check := func(name string, list func() ([]Pattern, error), want ...string) {
 		t.Helper()
 		if ps, err := list(); err != nil || !slices.Equal(patternIDs(ps), want) {
@@ -88,7 +88,8 @@ func TestPendingPatterns(t *testing.T) {
 	setMuted(t, s, "f", false, now)
 	check("pending after the mute was taken off", pending, "b", "g", "a")
 
-	if err := s.SetPatternsNotified(ctx, []string{"a", "b"}, now); err != nil {
+	// The warning as an older version announced it.
+	if err := s.SetPatternsNotified(ctx, []string{"a", "b", "w"}, now); err != nil {
 		t.Fatal(err)
 	}
 	check("pending after two were announced", pending, "g")

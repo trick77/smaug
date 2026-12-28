@@ -1,5 +1,6 @@
-// Package alert sends a message when a new problem appears (a pattern of warnings or errors), when one called done comes
-// back, when a host falls silent and when it is back, and once a day a reminder of the announced problems that go on.
+// Package alert sends a message when a new problem appears (a pattern of errors, never one of warnings), when one called
+// done comes back, when a host falls silent and when it is back, and once a day a reminder of the announced problems that
+// go on.
 //
 // What was said is in the database, marked only after a channel took the message: a failed one is tried again, less and
 // less often, and a restart neither repeats nor forgets any.

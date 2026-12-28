@@ -83,7 +83,9 @@ test("lists the channels and says which are on", async () => {
   ).toEqual(["pushover on", "ntfy off", "ntfy (phone) on", "ntfy 2 on"]);
   expect(screen.getByText("BACKEND_NOTIFY_URLS")).toBeInTheDocument();
   expect(
-    screen.getByText("New problems, and done ones that come back"),
+    screen.getByText(
+      "New problems of level error, and done ones that come back",
+    ),
   ).toBeInTheDocument();
   expect(testButton()).toBeEnabled();
 });
