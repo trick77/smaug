@@ -48,7 +48,7 @@ const levels: { value: Level; label: string }[] = [
   { value: "info", label: "Info and above" },
   { value: "debug", label: "Debug and above" },
 ];
-const streams = ["stdout", "stderr"];
+const streams = ["stdout", "stderr", "journal"];
 
 // Filters is what the URL says. start and end are a fixed range, both "" when
 // range counts back from now instead.
