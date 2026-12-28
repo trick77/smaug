@@ -144,6 +144,7 @@ type written struct {
 // fakeJournal is a host's journal and the journalctl on it.
 type fakeJournal struct {
 	add chan written // to the open Follow
+	say chan string  // it complains
 	end chan error   // ends it
 
 	mu      sync.Mutex
@@ -153,7 +154,7 @@ type fakeJournal struct {
 }
 
 func newJournal(entries ...written) *fakeJournal {
-	return &fakeJournal{entries: entries, add: make(chan written), end: make(chan error)}
+	return &fakeJournal{entries: entries, add: make(chan written), say: make(chan string), end: make(chan error)}
 }
 
 // append writes entries nobody is told of.
@@ -192,6 +193,8 @@ func (j *fakeJournal) follow(ctx context.Context, opt journal.Options,
 			if err := read(w); err != nil {
 				return err
 			}
+		case line := <-j.say:
+			opt.Complaint(line)
 		case err := <-j.end:
 			return err
 		case <-ctx.Done():

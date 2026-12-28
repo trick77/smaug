@@ -53,6 +53,13 @@ func TestLevel(t *testing.T) {
 		"ecs over err":         {"3", `{"log.level":"info","message":"x"}`, ""},
 		"json without a level": {"4", `{"message":"ERROR x"}`, "warn"},
 		"level in a quote":     {"6", `x "ERROR y"`, ""},
+		"client's word, info":  {"6", "Invalid user ERROR from 203.0.113.9 port 4022", ""},
+		"client's word, err": {"3", "error: maximum authentication attempts exceeded for invalid user DEBUG from 1.2.3.4",
+			"error"},
+		"plain json level":                        {"6", `{"level":"error","ts":1798000000.1,"logger":"tls.obtain","msg":"could not get certificate"}`, "error"},
+		"first word raises":                       {"6", "ERROR: disk full", "error"},
+		"first word is no less than the priority": {"3", "INFO: all good", "error"},
+		"brackets over info":                      {"6", "[ERROR] x", "error"},
 	} {
 		_, lines := convert(t, `"PRIORITY":`+quoted(tc.priority)+`,"MESSAGE":`+quoted(tc.message))
 		got := ""
@@ -66,6 +73,21 @@ func TestLevel(t *testing.T) {
 	if _, lines := convert(t, `"MESSAGE":"x"`); lines != nil {
 		t.Errorf("no priority: %+v, want nothing", lines)
 	}
+	const hung = `"_TRANSPORT":"kernel","MESSAGE":"INFO: task jbd2/sda1-8:312 blocked for more than 120 seconds."`
+	if _, lines := convert(t, `"PRIORITY":"3",`+hung); len(lines) != 1 || lines[0].Level != "error" {
+		t.Errorf("the kernel's hung task: %+v, want an error", lines)
+	}
+	if _, lines := convert(t, `"PRIORITY":"6","_TRANSPORT":"kernel","MESSAGE":"[ERROR] x"`); lines != nil {
+		t.Errorf("the kernel's text counts: %+v", lines)
+	}
+}
+
+func TestLines_container(t *testing.T) {
+	for _, name := range []string{"CONTAINER_ID", "CONTAINER_ID_FULL"} {
+		if _, lines := convert(t, `"PRIORITY":"3","MESSAGE":"x","`+name+`":"0123456789ab"`); lines != nil {
+			t.Errorf("%s: %+v, want nothing", name, lines)
+		}
+	}
 }
 
 func TestSource(t *testing.T) {
@@ -77,13 +99,19 @@ func TestSource(t *testing.T) {
 		"instance with a dot": {`"_SYSTEMD_UNIT":"openvpn@a.b.service"`, "openvpn@.service"},
 		"at without a type":   {`"_SYSTEMD_UNIT":"a.b@c"`, "a.b@c"},
 		"scope":               {`"_SYSTEMD_UNIT":"session-3.scope","SYSLOG_IDENTIFIER":"sshd","_COMM":"x"`, "sshd"},
-		"comm":                {`"_COMM":"cron"`, "cron"},
-		"unfit identifier":    {`"SYSLOG_IDENTIFIER":"my job 17","_COMM":"job_a-b.c@d"`, "job_a-b.c@d"},
-		"long identifier":     {`"SYSLOG_IDENTIFIER":"` + strings.Repeat("i", 65) + `"`, "journal"},
-		"line end":            {`"SYSLOG_IDENTIFIER":"a\n"`, "journal"},
-		"nothing":             {`"_SYSTEMD_UNIT":null`, "journal"},
-		"field twice":         {`"SYSLOG_IDENTIFIER":["a","b"]`, "a"},
-		"long unit":           {`"_SYSTEMD_UNIT":"` + long + `"`, long[:agentwire.MaxField-len("journal:")]},
+		"systemd-run":         {`"_SYSTEMD_UNIT":"run-u1234.service","SYSLOG_IDENTIFIER":"backup"`, "backup"},
+		"systemd-run, random": {`"_SYSTEMD_UNIT":"run-r0f3a9c.service","_COMM":"backup"`, "backup"},
+		"systemd-run, by pid": {`"_SYSTEMD_UNIT":"run-p812-i4711.service","_COMM":"backup"`, "backup"},
+		"health check": {`"_SYSTEMD_UNIT":"` + strings.Repeat("0a", 32) + `-5d1e.service","SYSLOG_IDENTIFIER":"podman"`,
+			"podman"},
+		"like systemd-run's": {`"_SYSTEMD_UNIT":"run-upgrade.service"`, "run-upgrade.service"},
+		"comm":               {`"_COMM":"cron"`, "cron"},
+		"unfit identifier":   {`"SYSLOG_IDENTIFIER":"my job 17","_COMM":"job_a-b.c@d"`, "job_a-b.c@d"},
+		"long identifier":    {`"SYSLOG_IDENTIFIER":"` + strings.Repeat("i", 65) + `"`, "journal"},
+		"line end":           {`"SYSLOG_IDENTIFIER":"a\n"`, "journal"},
+		"nothing":            {`"_SYSTEMD_UNIT":null`, "journal"},
+		"field twice":        {`"SYSLOG_IDENTIFIER":["a","b"]`, "a"},
+		"long unit":          {`"_SYSTEMD_UNIT":"` + long + `"`, long[:agentwire.MaxField-len("journal:")]},
 	} {
 		src, _ := convert(t, `"PRIORITY":"3","MESSAGE":"x",`+tc.fields)
 		if src != (Source{ID: "journal:" + tc.want, Name: tc.want}) || len(src.ID) > agentwire.MaxField {
@@ -95,7 +123,16 @@ func TestSource(t *testing.T) {
 func TestText(t *testing.T) {
 	const command = "user : PWD=/root ; COMMAND=/usr/bin/mysql -psecret COMMAND=x"
 	for name, tc := range map[string]struct{ fields, message, want string }{
-		"clean":            {`"_COMM":"x"`, "COMMAND=ls proctitle=ls", "COMMAND=ls proctitle=ls"},
+		"clean": {`"_COMM":"x"`, "a ENV=b proctitle=ls (command continued) c", "a ENV=b proctitle=ls (command continued) c"},
+		"sudo env": {`"SYSLOG_IDENTIFIER":"sudo"`, "user : 3 incorrect password attempts ; TTY=pts/0 ; PWD=/root ; USER=root ; " +
+			"ENV=PGPASSWORD=hunter2 ; COMMAND=/usr/bin/psql",
+			"user : 3 incorrect password attempts ; TTY=pts/0 ; PWD=/root ; USER=root ; ENV=<masked> ; COMMAND=<masked>"},
+		"sudo env, cut off": {`"_COMM":"sudo"`, "user : USER=root ; ENV=A=1 PGPASSWORD=hunter2", "user : USER=root ; ENV=<masked>"},
+		"sudo continued": {`"SYSLOG_IDENTIFIER":"sudo"`, "user : (command continued) --password hunter2",
+			"user : (command continued) <masked>"},
+		"pkexec": {`"PRIORITY":"2","_COMM":"pkexec"`, "user: Error executing command as another user: Not authorized " +
+			"[USER=root] [TTY=unknown] [CWD=/] [COMMAND=/usr/bin/mysql -psecret]", "user: Error executing command as another " +
+			"user: Not authorized [USER=root] [TTY=unknown] [CWD=/] [COMMAND=<masked>"},
 		"secret":           {`"_COMM":"x"`, "dial postgres://user:pw@host/db", "dial postgres://[redacted]@host/db"},
 		"sudo":             {`"SYSLOG_IDENTIFIER":"sudo"`, command, "user : PWD=/root ; COMMAND=<masked>"},
 		"sudo in a unit":   {`"_SYSTEMD_UNIT":"backup.service","_COMM":"sudo"`, command, "user : PWD=/root ; COMMAND=<masked>"},

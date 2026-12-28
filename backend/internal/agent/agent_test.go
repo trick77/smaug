@@ -53,7 +53,7 @@ func docker(t *testing.T, names ...string) *collect.Runtime {
 func TestCollect(t *testing.T) {
 	missing := collect.New(filepath.Join(t.TempDir(), "none.sock"))
 	collectFrom := func(rts ...*collect.Runtime) agentwire.Hello {
-		return Collect(t.Context(), config.Config{HostnameFile: "/nonexistent"}, rts, "1.0.0", nil)
+		return Collect(t.Context(), config.Config{HostnameFile: "/nonexistent"}, rts, "1.0.0", nil, nil)
 	}
 	hello := collectFrom(docker(t, "flow"), missing)
 	if hello.Schema != agentwire.Schema || hello.AgentVersion != "1.0.0" || len(hello.Containers) != 1 ||
@@ -74,7 +74,7 @@ func TestCollect_status(t *testing.T) {
 	hello := Collect(t.Context(), config.Config{}, []*collect.Runtime{docker(t, "a", "b")}, "v",
 		func() (map[string]string, []string) {
 			return map[string]string{"id-b": long, "id-gone": "x"}, []string{"1 batches refused"}
-		})
+		}, nil)
 	if len(hello.Containers) != 2 || hello.Containers[0].Error != "" ||
 		hello.Containers[1].Error != long[:agentwire.MaxField] {
 		t.Errorf("containers %+v, want the error on b, cut", hello.Containers)
@@ -87,15 +87,14 @@ func TestCollect_status(t *testing.T) {
 func TestCollect_journal(t *testing.T) {
 	reads := func(is bool) func() bool { return func() bool { return is } }
 	for name, tc := range map[string]struct {
-		journal []func() bool
+		journal func() bool
 		want    bool
 	}{
 		"off":     {nil, false},
-		"nil":     {[]func() bool{nil}, false},
-		"not yet": {[]func() bool{reads(false)}, false},
-		"reads":   {[]func() bool{reads(true)}, true},
+		"not yet": {reads(false), false},
+		"reads":   {reads(true), true},
 	} {
-		if hello := Collect(t.Context(), config.Config{}, nil, "v", nil, tc.journal...); hello.Journal != tc.want {
+		if hello := Collect(t.Context(), config.Config{}, nil, "v", nil, tc.journal); hello.Journal != tc.want {
 			t.Errorf("%s: Journal = %t", name, hello.Journal)
 		}
 	}
@@ -112,7 +111,7 @@ func TestCollect_keepsTheHubsLimits(t *testing.T) {
 	}
 	hello := Collect(t.Context(), config.Config{}, rts, "v", func() (map[string]string, []string) {
 		return nil, []string{"refused " + strings.Repeat("x", agentwire.MaxField)}
-	})
+	}, nil)
 	if len(hello.Containers) != agentwire.MaxContainers || len(hello.Errors) != agentwire.MaxErrors {
 		t.Fatalf("%d containers, %d errors", len(hello.Containers), len(hello.Errors))
 	}

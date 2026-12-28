@@ -113,6 +113,7 @@ type status struct {
 	last    string
 
 	journalErr  string // why the journal cannot be read
+	journalSaid string // what the running journalctl complained of last
 	journalNote string // the latest clock step in it
 	journalOf   string // the source id journalNote is about
 }
@@ -155,6 +156,9 @@ func (s *status) get() (map[string]string, []string) {
 	if s.journalErr != "" {
 		notes = append(notes, "journal: "+s.journalErr)
 	}
+	if s.journalSaid != "" {
+		notes = append(notes, "journal: "+s.journalSaid)
+	}
 	if s.journalNote != "" {
 		notes = append(notes, "journal: "+s.journalNote)
 	}
@@ -169,11 +173,20 @@ func (s *status) journalFailed(reason string) {
 }
 
 // journalReads says that an entry arrived.
-func (s *status) journalReads() {
-	s.reading.Store(true)
+func (s *status) journalReads() { s.reading.Store(true) }
+
+// journalWorks drops why the journal could not be read.
+func (s *status) journalWorks() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	s.journalErr = ""
+}
+
+// journalComplains records what journalctl said, "" for one that has just started.
+func (s *status) journalComplains(line string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.journalSaid = line
 }
 
 // journalWentBack records a clock step in the journal, in place of an earlier one.

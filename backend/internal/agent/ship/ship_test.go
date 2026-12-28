@@ -172,7 +172,7 @@ func TestRun_bufferFull(t *testing.T) {
 		defer cancel()
 		go agent.Run(ctx, func(_ context.Context, h agentwire.Hello) error { hellos <- h; return nil },
 			func(ctx context.Context) agentwire.Hello {
-				return agent.Collect(ctx, config.Config{}, nil, "v", p.Status)
+				return agent.Collect(ctx, config.Config{}, nil, "v", p.Status, nil)
 			}, p.opt.Log)
 
 		time.Sleep(5 * time.Minute)

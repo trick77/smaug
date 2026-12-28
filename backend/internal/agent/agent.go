@@ -29,14 +29,11 @@ type Status func() (containerErrors map[string]string, notes []string)
 // Collect builds one hello. Containers is nil only when no socket answered, so the hub keeps what it has; with one of
 // several sockets down it holds the others' containers and Errors says which failed. What the hub would refuse is
 // left out with a note: one odd container must not silence the host. A nil status adds nothing. journal says whether the
-// host's journal is being read; none, or nil, when it is not.
+// host's journal is being read, nil: it is not.
 func Collect(ctx context.Context, cfg config.Config, runtimes []*collect.Runtime, version string,
-	status Status, journal ...func() bool) agentwire.Hello {
+	status Status, journal func() bool) agentwire.Hello {
 	hello := agentwire.Hello{Schema: agentwire.Schema, AgentVersion: cut(version),
-		Hostname: cut(collect.Hostname(cfg.HostnameFile))}
-	for _, reading := range journal {
-		hello.Journal = hello.Journal || reading != nil && reading()
-	}
+		Hostname: cut(collect.Hostname(cfg.HostnameFile)), Journal: journal != nil && journal()}
 	var logErrs map[string]string
 	var notes []string
 	if status != nil {

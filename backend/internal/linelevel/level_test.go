@@ -79,6 +79,53 @@ func TestRaw(t *testing.T) {
 	}
 }
 
+func TestStated(t *testing.T) {
+	const access = ` [02/Jan/2026:03:04:05 +0000] "GET / HTTP/1.1" 401 0`
+	for _, tt := range []struct {
+		name, text, want string
+		structured       bool
+	}{
+		{"log.level", `{"level":"info","log.level":"error"}`, Error, true},
+		{"nested log.level", `{"log":{"level":"warn"},"lvl":"info"}`, Warn, true},
+		{"unknown log.level", `{"log.level":"loud","level":"error"}`, Error, true},
+		{"level", `{"level":"error","ts":1798000000.1,"msg":"INFO"}`, Error, true},
+		{"lvl", `{"lvl":"TRACE"}`, Debug, true},
+		{"level too deep", `{"request":{"level":"error"},"log":{"lvl":"error"}}`, "", false},
+		{"level as a number", `{"level":50}`, "", false},
+		{"truncated JSON", `{"level":"error","msg":"x`, "", false},
+		{"logfmt", `time="2026-01-02T03:04:05Z" level=info msg="[ERROR]"`, Info, true},
+		{"logfmt, lvl", "ts=1 lvl=warn", Warn, true},
+		{"bracketed", "2026/01/02 03:04:05 [error] 29#29: x", Error, true},
+		{"structured behind a word", "INFO x [ERROR] y", Error, true},
+		{"first word", "ERROR: disk full", Error, false},
+		{"first word, coloured", "\x1b[33mWARN\x1b[0m slow", Warn, false},
+		{"first word, indented", "  FATAL x", Error, false},
+		{"later word", "Invalid user ERROR from 203.0.113.9", "", false},
+		{"word behind a time", `time="2026-01-02T03:04:05Z" ERROR x`, "", false},
+		{"word in a bracket", "[ERROR x]", "", false},
+		{"small first word", "error: x", "", false},
+		{"behind a quote", `x "[ERROR] level=error"`, "", false},
+		{"access log, user", "192.0.2.7 - [ERROR]" + access, "", false},
+		{"access log, first word", "ERROR" + access, "", false},
+		{"empty", "", "", false},
+	} {
+		if got, structured := Stated(tt.text); got != tt.want || structured != tt.structured {
+			t.Errorf("%s: Stated(%q) = %q, %t, want %q, %t", tt.name, tt.text, got, structured, tt.want, tt.structured)
+		}
+	}
+}
+
+func TestAbove(t *testing.T) {
+	order := []string{"", Debug, Info, Warn, Error}
+	for i, a := range order {
+		for j, b := range order {
+			if got := Above(a, b); got != (i > j) {
+				t.Errorf("Above(%q, %q) = %t", a, b, got)
+			}
+		}
+	}
+}
+
 func TestPrintable_clean(t *testing.T) {
 	const s = "2026-12-24 [32m é\tup\n"
 	if got := Printable(s); got != s {

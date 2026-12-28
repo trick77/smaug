@@ -15,9 +15,6 @@ var (
 	b52 = strings.Repeat("ab27", 13)
 )
 
-// redact is the name this package's older tests and benchmarks call it by.
-var redact = Redact
-
 type redactCase struct{ in, want string }
 
 func redactCases() map[string]redactCase {
@@ -189,15 +186,15 @@ func TestSecretParams(t *testing.T) {
 	}
 }
 
-// redacted is redact's text alone.
+// redacted is Redact's text alone.
 func redacted(text string) string {
-	masked, _ := redact(text)
+	masked, _ := Redact(text)
 	return masked
 }
 
 func TestRedact(t *testing.T) {
 	for name, tc := range redactCases() {
-		got, changed := redact(tc.in)
+		got, changed := Redact(tc.in)
 		if got != tc.want {
 			t.Errorf("%s: redact(%s) =\n%s, want\n%s", name, tc.in, got, tc.want)
 		}
@@ -222,7 +219,7 @@ func TestRedact_changed(t *testing.T) {
 		if got := mayMask(tc.in); got != tc.mayMask {
 			t.Errorf("%s: mayMask(%s) = %t, want %t", name, tc.in, got, tc.mayMask)
 		}
-		if got, changed := redact(tc.in); changed != tc.want {
+		if got, changed := Redact(tc.in); changed != tc.want {
 			t.Errorf("%s: redact(%s) = %s, %t, want %t", name, tc.in, got, changed, tc.want)
 		}
 	}
@@ -321,7 +318,7 @@ func FuzzRedact(f *testing.F) {
 
 func TestRedact_cleanLineAllocatesNothing(t *testing.T) {
 	line := benchECS(4711, "request served from the session cache")
-	if n := testing.AllocsPerRun(100, func() { redact(line) }); n != 0 {
+	if n := testing.AllocsPerRun(100, func() { Redact(line) }); n != 0 {
 		t.Errorf("%v allocations, want 0", n)
 	}
 }
