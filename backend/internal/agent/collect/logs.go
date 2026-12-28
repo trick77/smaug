@@ -419,7 +419,7 @@ func (m *message) line() error {
 	if !m.after.Of(m.stream).Less(pos) {
 		return nil
 	}
-	l.Text, l.Masked = redact(l.Text)
+	l.Text, l.Masked = Redact(l.Text)
 	return m.emit(l)
 }
 

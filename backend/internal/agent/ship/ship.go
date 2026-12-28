@@ -46,6 +46,7 @@ type Options struct {
 	Backfill time.Duration // how far before the start a container the hub does not know is read
 	Buffer   int           // bytes held while the hub is away
 	Log      *slog.Logger
+	Journal  *JournalOptions // nil: the host's journal is not read
 }
 
 // Pipeline reads logs and sends them.
@@ -67,6 +68,9 @@ func (p *Pipeline) Status() (containerErrors map[string]string, notes []string) 
 	return p.status.get()
 }
 
+// Journal reports whether the host's journal is being read: true from its first entry on, whatever its level.
+func (p *Pipeline) Journal() bool { return p.status.reading.Load() }
+
 // Run ships until ctx ends, then stops the readers and flushes what is buffered for at most flushTimeout. What does
 // not arrive is read again after the next start: the hub's cursors are behind it. To be called once.
 func (p *Pipeline) Run(ctx context.Context) {
@@ -83,6 +87,9 @@ func (p *Pipeline) Run(ctx context.Context) {
 	for _, rt := range p.opt.Runtimes {
 		reading.Go(func() { newSupervisor(rt, p, begun).run(ctx) })
 	}
+	if p.opt.Journal != nil {
+		reading.Go(func() { newJournalFollower(*p.opt.Journal, p, begun).run(ctx) })
+	}
 	<-ctx.Done()
 	reading.Wait() // nothing may enter the buffer behind the sender's back
 	defer time.AfterFunc(flushTimeout, stopSending).Stop()
@@ -95,7 +102,8 @@ func (p *Pipeline) Run(ctx context.Context) {
 
 // status is what the hello reports about the pipeline.
 type status struct {
-	steps atomic.Int64 // len(behind), for reached: every line of every reader asks
+	steps   atomic.Int64 // len(behind), for reached: every line of every reader asks
+	reading atomic.Bool  // the journal gave a first entry
 
 	mu      sync.Mutex
 	errs    map[string]string // by container id
@@ -103,6 +111,10 @@ type status struct {
 	batches int // refused by the hub
 	lines   int
 	last    string
+
+	journalErr  string // why the journal cannot be read
+	journalNote string // the latest clock step in it
+	journalOf   string // the source id journalNote is about
 }
 
 // stream is one stream of one container.
@@ -136,10 +148,48 @@ func (s *status) get() (map[string]string, []string) {
 		}
 		errs[of.id] = text
 	}
-	if s.batches == 0 {
-		return errs, nil
+	var notes []string
+	if s.batches > 0 {
+		notes = append(notes, fmt.Sprintf("%d batches (%d lines) refused by the hub, last: %s", s.batches, s.lines, s.last))
 	}
-	return errs, []string{fmt.Sprintf("%d batches (%d lines) refused by the hub, last: %s", s.batches, s.lines, s.last)}
+	if s.journalErr != "" {
+		notes = append(notes, "journal: "+s.journalErr)
+	}
+	if s.journalNote != "" {
+		notes = append(notes, "journal: "+s.journalNote)
+	}
+	return errs, notes
+}
+
+// journalFailed records why the journal cannot be read.
+func (s *status) journalFailed(reason string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.journalErr = reason
+}
+
+// journalReads says that an entry arrived.
+func (s *status) journalReads() {
+	s.reading.Store(true)
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.journalErr = ""
+}
+
+// journalWentBack records a clock step in the journal, in place of an earlier one.
+func (s *status) journalWentBack(id, note string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.journalOf, s.journalNote = id, note
+}
+
+// journalReached drops the clock step of a source that is past its mark, unless a later one took its place.
+func (s *status) journalReached(id string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.journalOf == id {
+		s.journalOf, s.journalNote = "", ""
+	}
 }
 
 func (s *status) refused(lines int, reason string) {

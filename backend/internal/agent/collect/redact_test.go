@@ -15,6 +15,9 @@ var (
 	b52 = strings.Repeat("ab27", 13)
 )
 
+// redact is the name this package's older tests and benchmarks call it by.
+var redact = Redact
+
 type redactCase struct{ in, want string }
 
 func redactCases() map[string]redactCase {

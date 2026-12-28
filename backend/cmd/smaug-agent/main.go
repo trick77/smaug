@@ -44,13 +44,20 @@ func main() {
 	ctx, stop := run.Context(context.Background())
 	defer stop()
 	log.Info("started", "version", version.String(), "url", cfg.HubURL, "sockets", cfg.Sockets,
-		"backfill", cfg.Backfill.String(), "buffer_bytes", cfg.Buffer)
+		"backfill", cfg.Backfill.String(), "buffer_bytes", cfg.Buffer, "journal", cfg.JournalDir)
+	if cfg.JournalDir == "" {
+		log.Info("the host's journal is not mounted, only the containers' logs are read", "default", config.DefaultJournalDir)
+	}
 	hub := client.New(cfg.HubURL, cfg.Token, version.String(), nil)
-	logs := ship.New(ship.Options{Hub: hub, Runtimes: readers, Backfill: cfg.Backfill, Buffer: cfg.Buffer, Log: log})
+	shipping := ship.Options{Hub: hub, Runtimes: readers, Backfill: cfg.Backfill, Buffer: cfg.Buffer, Log: log}
+	if cfg.JournalDir != "" {
+		shipping.Journal = &ship.JournalOptions{Dir: cfg.JournalDir}
+	}
+	logs := ship.New(shipping)
 	var hello sync.WaitGroup
 	hello.Go(func() {
 		agent.Run(ctx, hub.Post, func(ctx context.Context) agentwire.Hello {
-			return agent.Collect(ctx, cfg, runtimes, version.String(), logs.Status)
+			return agent.Collect(ctx, cfg, runtimes, version.String(), logs.Status, logs.Journal)
 		}, log)
 	})
 	logs.Run(ctx)
