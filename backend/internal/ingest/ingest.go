@@ -48,7 +48,8 @@ var (
 // Result is what became of a batch.
 type Result struct {
 	Records   []logdb.Record
-	Patterns  []pattern.Candidate                // Patterns[i] is Records[i]'s; its id is the caller's to get and set
+	Patterns  []pattern.Candidate                // Patterns[i] is Records[i]'s; its Arrival and id are the caller's to set
+	Journal   []bool                             // Journal[i] is Records[i]'s: the line came from a journal source
 	Cursors   map[string]agentwire.StreamCursors // by container id: only where a cursor moved, both streams' values
 	Stored    int                                // == len(Records)
 	Duplicate int                                // lines not above their stream's cursor
@@ -107,6 +108,7 @@ func Convert(host string, b agentwire.Batch, cursors map[string]agentwire.Stream
 	}
 	p := newParser()
 	for _, c := range b.Containers {
+		journal := c.Runtime == agentwire.RuntimeJournal
 		cur, moved := res.Cursors[c.ID] // the same container earlier in this batch
 		if !moved {
 			cur = cursors[c.ID] // none = zero Cursors, below every checked line
@@ -121,17 +123,22 @@ func Convert(host string, b agentwire.Batch, cursors map[string]agentwire.Stream
 			if l.Text == "" {
 				continue
 			}
-			rec := p.parse(l)
+			rec := p.parse(l, journal)
 			rec.Fields["host"] = host
 			rec.Fields["container"] = c.Name
 			rec.Fields["container_id"] = c.ID
 			rec.Fields["image"] = c.Image
-			rec.Fields["stream"] = agentwire.StreamStdout
-			if l.Stream == agentwire.StreamStderr {
+			switch {
+			case journal:
+				rec.Fields["stream"] = agentwire.StreamJournal
+			case l.Stream == agentwire.StreamStderr:
 				rec.Fields["stream"] = agentwire.StreamStderr
+			default:
+				rec.Fields["stream"] = agentwire.StreamStdout
 			}
 			res.Records = append(res.Records, rec)
 			res.Patterns = append(res.Patterns, candidate(rec))
+			res.Journal = append(res.Journal, journal)
 		}
 		if moved {
 			res.Cursors[c.ID] = cur
@@ -170,8 +177,8 @@ func newParser() *parser {
 	return &parser{dec: jsontext.NewDecoder(strings.NewReader(""), decoderOptions...), names: map[string]string{}}
 }
 
-// parse returns the line's record without the fields that name its origin.
-func (p *parser) parse(l agentwire.Line) logdb.Record {
+// parse returns the line's record without the fields that name its origin. journal says that it is a journal source's.
+func (p *parser) parse(l agentwire.Line, journal bool) logdb.Record {
 	if rec, ok := p.parseECS(l); ok {
 		rec.Fields["format"] = formatECS
 		return rec
@@ -179,12 +186,16 @@ func (p *parser) parse(l agentwire.Line) logdb.Record {
 	rec := logdb.Record{
 		Time: l.TS, Msg: cut(l.Text, agentwire.MaxLineBytes), Fields: map[string]string{"format": formatRaw},
 	}
-	// Behind another line of the same time it is most likely the rest of one the runtime cut: it begins anywhere, in a
-	// URL too. Whether the line before was a full piece cannot be seen here, the agent's masking changes its length.
-	if l.N == 0 {
-		if level := linelevel.Raw(l.Text); level != "" {
-			rec.Fields["log.level"] = level
-		}
+	var level string
+	if journal {
+		level = linelevel.Named(l.Level) // the agent knows the entry's priority and which piece is its first
+	} else if l.N == 0 {
+		// Behind another line of the same time it is most likely the rest of one the runtime cut: it begins anywhere, in
+		// a URL too. Whether the line before was a full piece cannot be seen here, the agent's masking changes its length.
+		level = linelevel.Raw(l.Text)
+	}
+	if level != "" {
+		rec.Fields["log.level"] = level
 	}
 	return rec
 }

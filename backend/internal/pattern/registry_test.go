@@ -77,7 +77,7 @@ func (fx *registryFixture) load() {
 
 func (fx *registryFixture) assign(cands ...Candidate) []string {
 	fx.t.Helper()
-	ids, err := fx.reg.Assign(fx.t.Context(), cands, Arrival{})
+	ids, err := fx.reg.Assign(fx.t.Context(), cands)
 	if err != nil || len(ids) != len(cands) {
 		fx.t.Fatalf("Assign = %d ids, %v, want %d", len(ids), err, len(cands))
 	}
@@ -226,14 +226,12 @@ func TestRegistry_silent(t *testing.T) {
 	fx := newRegistryFixture(t)
 	quiet, loud := cand("flow", 0), cand("flow", 1)
 	for _, silent := range []bool{true, false} {
-		if _, err := fx.reg.Assign(t.Context(), []Candidate{quiet}, Arrival{Silent: silent}); err != nil {
-			t.Fatal(err)
-		}
+		quiet.Arrival.Silent = silent
+		fx.assign(quiet)
 	}
 	for _, silent := range []bool{false, true} {
-		if _, err := fx.reg.Assign(t.Context(), []Candidate{loud, quiet}, Arrival{Silent: silent}); err != nil {
-			t.Fatal(err)
-		}
+		loud.Arrival.Silent, quiet.Arrival.Silent = silent, silent
+		fx.assign(loud, quiet)
 	}
 	if rows := fx.rows(); !rows[quiet.id()].Silent || rows[loud.id()].Silent {
 		t.Errorf("rows = %+v, want only %s silent", rows, quiet.id())
@@ -246,7 +244,7 @@ func TestRegistry_storeFails(t *testing.T) {
 	fx.assign(known)
 	fx.st.addErr = errors.New("disk full")
 	for range 2 {
-		if ids, err := fx.reg.Assign(t.Context(), []Candidate{known, fresh}, Arrival{}); !errors.Is(err, fx.st.addErr) || ids != nil {
+		if ids, err := fx.reg.Assign(t.Context(), []Candidate{known, fresh}); !errors.Is(err, fx.st.addErr) || ids != nil {
 			t.Errorf("Assign = %v, %v, want the store's error", ids, err)
 		}
 		fx.wantConsistent()
@@ -368,7 +366,7 @@ func TestRegistry_concurrent(t *testing.T) {
 		wg.Go(func() {
 			for i := range rounds {
 				cs := []Candidate{cand("flow", i%5), cand("netra", w)}
-				ids, err := reg.Assign(t.Context(), cs, Arrival{})
+				ids, err := reg.Assign(t.Context(), cs)
 				if err != nil || !slices.Equal(ids, []string{cs[0].id(), cs[1].id()}) {
 					t.Errorf("Assign = %v, %v", ids, err)
 				}

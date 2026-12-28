@@ -26,12 +26,14 @@ type Candidate struct {
 	Raw                  bool // the line is not in the common log format
 	// Time is the line's own, no part of the pattern: an agent may deliver lines from before a problem was done late.
 	Time time.Time
+	// Arrival is how the pattern begins if it is new, no part of it either.
+	Arrival Arrival
 }
 
-// Arrival is how a batch's new patterns begin.
+// Arrival is how a new pattern begins.
 type Arrival struct {
 	Silent bool // never announced
-	Known  bool // no new problems
+	Known  bool // no new problem
 }
 
 // Store keeps the patterns' rows; *store.Store is one.
@@ -101,10 +103,10 @@ func (r *Registry) add(id string, e entry) {
 }
 
 // Assign returns the ID of each candidate, in order. New patterns are stored first; on an error none of them is known
-// and no ID may be used. Past MaxPerApp an app's new patterns get its overflow ID. New ones begin as how says; the
-// overflow one is always silent, it says nothing about what is new. A done one with a line from after its grace is a
-// new problem again.
-func (r *Registry) Assign(ctx context.Context, cands []Candidate, how Arrival) ([]string, error) {
+// and no ID may be used. Past MaxPerApp an app's new patterns get its overflow ID. New ones begin as the Arrival of
+// their first candidate says; the overflow one is always silent, it says nothing about what is new. A done one with a
+// line from after its grace is a new problem again.
+func (r *Registry) Assign(ctx context.Context, cands []Candidate) ([]string, error) {
 	ids := make([]string, len(cands))
 	for i, c := range cands {
 		ids[i] = ID(c.App, c.Level, c.Template, c.Raw)
@@ -134,8 +136,8 @@ func (r *Registry) Assign(ctx context.Context, cands []Candidate, how Arrival) (
 			continue
 		}
 		row := store.Pattern{ID: ids[i], App: c.App, Level: c.Level, Template: c.Template, Raw: c.Raw, FirstSeen: now,
-			Silent: how.Silent}
-		if how.Known {
+			Silent: c.Arrival.Silent}
+		if c.Arrival.Known {
 			row.KnownAt = &now
 		}
 		of := share{c.App, c.Level != ""}

@@ -11,7 +11,9 @@ import (
 	"time"
 
 	"github.com/trick77/smaug/internal/agentwire"
+	"github.com/trick77/smaug/internal/enroll"
 	"github.com/trick77/smaug/internal/logdb"
+	"github.com/trick77/smaug/internal/store"
 )
 
 func (fx *fixture) hello(t *testing.T, token string, h agentwire.Hello) *httptest.ResponseRecorder {
@@ -60,6 +62,56 @@ func TestHello_showsOnTheHost(t *testing.T) {
 	fx.now = fx.now.Add(time.Second)
 	if got := row().State; got != stateStale {
 		t.Errorf("past the limit: %s, want stale", got)
+	}
+}
+
+// host is web1's row.
+func (fx *fixture) host(t *testing.T) store.Host {
+	t.Helper()
+	h, ok, err := fx.store.HostByToken(t.Context(), enroll.Hash(hostToken))
+	if err != nil || !ok {
+		t.Fatalf("HostByToken = %v, %v", ok, err)
+	}
+	return h
+}
+
+// The first hello from an agent that reads the journal sets the time, a later one does not move it.
+func TestHello_journalSince(t *testing.T) {
+	fx := newFixture(t)
+	hello := func(journal bool) *time.Time {
+		t.Helper()
+		h := validHello()
+		h.Journal = journal
+		if rec := fx.hello(t, hostToken, h); rec.Code != http.StatusNoContent {
+			t.Fatalf("hello = %d %s", rec.Code, rec.Body)
+		}
+		return fx.host(t).JournalSince
+	}
+	if got := hello(false); got != nil {
+		t.Errorf("without the journal: since %v", got)
+	}
+	fx.now = fx.now.Add(time.Hour)
+	first := fx.now
+	for _, journal := range []bool{true, true, false} {
+		if got := hello(journal); got == nil || !got.Equal(first) {
+			t.Errorf("at %v: since %v, want %v", fx.now, got, first)
+		}
+		fx.now = fx.now.Add(time.Hour)
+	}
+}
+
+// It is reported and answered as a hello the database refused, so the agent's next one sets the time.
+func TestHello_journalSinceNotSaved(t *testing.T) {
+	lost := 0
+	fx, writable := refusingFixture(t, "UPDATE OF journal_since ON host", func(d *Deps) { d.HelloFailed = func() { lost++ } })
+	h := validHello()
+	h.Journal = true
+	if rec := fx.hello(t, hostToken, h); rec.Code != http.StatusInternalServerError || lost != 1 {
+		t.Errorf("not saved: hello = %d with %d reported, want 500 and 1", rec.Code, lost)
+	}
+	writable()
+	if rec := fx.hello(t, hostToken, h); rec.Code != http.StatusNoContent || fx.host(t).JournalSince == nil {
+		t.Errorf("saved: hello = %d, journal since %v", rec.Code, fx.host(t).JournalSince)
 	}
 }
 

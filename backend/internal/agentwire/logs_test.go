@@ -121,6 +121,24 @@ func TestBatch_masked(t *testing.T) {
 	}
 }
 
+func TestBatch_journal(t *testing.T) {
+	ts := time.Date(2026, 12, 24, 10, 0, 0, 123456000, time.UTC)
+	want := Batch{Schema: LogsSchema, Containers: []ContainerLines{{ID: JournalIDPrefix + "kernel", Name: "kernel",
+		Runtime: RuntimeJournal, Lines: []Line{{TS: ts, N: 1 << 40, Stream: StreamJournal, Text: "x", Level: "warn"}}}}}
+	body, err := EncodeBatch(want)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, err := DecodeBatch(bytes.NewReader(body)); err != nil || !reflect.DeepEqual(got, want) {
+		t.Errorf("got %+v, %v\nwant %+v", got, err, want)
+	}
+	var s StreamCursors
+	pos := want.Containers[0].Lines[0].Pos()
+	if s.Set(StreamJournal, pos); s != (StreamCursors{Stdout: pos}) || s.Of(StreamJournal) != pos {
+		t.Errorf("the journal's cursor lies in %+v, want it in the stdout slot", s)
+	}
+}
+
 // An older agent sends no count, a newer one may send fields this hub does not know.
 func TestDecodeBatch_otherVersions(t *testing.T) {
 	for name, tc := range map[string]struct {

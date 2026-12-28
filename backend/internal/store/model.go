@@ -19,6 +19,9 @@ type Host struct {
 	CollectError string
 	// SilentNotifiedAt is when the host's silence was announced, nil when it was not or the host is back.
 	SilentNotifiedAt *time.Time
+	// JournalSince is the hub's clock when the host's agent first reported reading the journal, or first sent a journal
+	// line; nil when it never did.
+	JournalSince *time.Time
 }
 
 // APIToken is a read-only API token; the token itself is never stored, only its hash.

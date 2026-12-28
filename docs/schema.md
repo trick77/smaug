@@ -58,6 +58,7 @@ Go types:
 | `containers` | TEXT | no | `'[]'` |  |
 | `collect_error` | TEXT | no | `''` |  |
 | `silent_notified_at` | INTEGER | yes |  |  |
+| `journal_since` | INTEGER | yes |  |  |
 
 Indexes:
 
@@ -168,6 +169,7 @@ erDiagram
         TEXT containers
         TEXT collect_error
         INTEGER silent_notified_at
+        INTEGER journal_since
     }
     log_cursor {
         INTEGER host_id PK, FK

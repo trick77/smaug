@@ -36,7 +36,7 @@ type Hello struct {
 }
 
 const hostCols = `id, name, token_hash, created_at, last_seen, agent_version, reported_name, containers, collect_error,
-	silent_notified_at`
+	silent_notified_at, journal_since`
 
 // scanHost reads a row of hostCols.
 func scanHost(row interface{ Scan(dest ...any) error }) (Host, error) {
@@ -45,13 +45,15 @@ func scanHost(row interface{ Scan(dest ...any) error }) (Host, error) {
 		created    int64
 		lastSeen   sql.NullInt64
 		silent     sql.NullInt64
+		journal    sql.NullInt64
 		containers string
 	)
 	if err := row.Scan(&h.ID, &h.Name, &h.TokenHash, &created, &lastSeen, &h.AgentVersion, &h.ReportedName,
-		&containers, &h.CollectError, &silent); err != nil {
+		&containers, &h.CollectError, &silent, &journal); err != nil {
 		return Host{}, err
 	}
 	h.CreatedAt, h.LastSeen, h.SilentNotifiedAt = time.Unix(created, 0).UTC(), unixOrNil(lastSeen), unixOrNil(silent)
+	h.JournalSince = unixOrNil(journal)
 	if err := json.Unmarshal([]byte(containers), &h.Containers); err != nil {
 		return Host{}, fmt.Errorf("host %s: containers: %w", h.Name, err)
 	}
@@ -91,6 +93,14 @@ func (s *Store) PutHello(ctx context.Context, hostID int64, h Hello, now time.Ti
 	res, err := s.db.ExecContext(ctx, `UPDATE host SET last_seen = ?, agent_version = ?, reported_name = ?,
 		collect_error = ?, containers = coalesce(?, containers) WHERE id = ?`,
 		now.Unix(), h.AgentVersion, h.ReportedName, h.CollectError, containers, hostID)
+	return oneRow(res, err, ErrNoHost)
+}
+
+// SetJournalSince notes that the host's agent reads the journal, the first time only: a later call keeps the stored
+// time. ErrNoHost when the host was removed meanwhile.
+func (s *Store) SetJournalSince(ctx context.Context, hostID int64, now time.Time) error {
+	res, err := s.db.ExecContext(ctx, `UPDATE host SET journal_since = coalesce(journal_since, ?) WHERE id = ?`,
+		now.Unix(), hostID)
 	return oneRow(res, err, ErrNoHost)
 }
 

@@ -88,7 +88,7 @@ func TestRegistry_returnNotSaved(t *testing.T) {
 	fx.now = fx.now.Add(2 * returnGrace)
 	c.Time = fx.now
 	fx.st.returnErr = errors.New("disk full")
-	if ids, err := fx.reg.Assign(t.Context(), []Candidate{c, cand("flow", 1)}, Arrival{}); !errors.Is(err, fx.st.returnErr) || ids != nil {
+	if ids, err := fx.reg.Assign(t.Context(), []Candidate{c, cand("flow", 1)}); !errors.Is(err, fx.st.returnErr) || ids != nil {
 		t.Errorf("Assign = %v, %v, want the store's error", ids, err)
 	}
 	fx.st.returnErr = nil
@@ -100,10 +100,24 @@ func TestRegistry_returnNotSaved(t *testing.T) {
 func TestRegistry_known(t *testing.T) {
 	fx := newRegistryFixture(t)
 	c := cand("flow", 0)
-	if _, err := fx.reg.Assign(t.Context(), []Candidate{c}, Arrival{Known: true}); err != nil {
-		t.Fatal(err)
-	}
+	c.Arrival.Known = true
+	fx.assign(c)
 	if p := fx.rows()[c.id()]; p.State() != store.StateKnown || !p.KnownAt.Equal(fx.now) {
 		t.Errorf("row = %+v, want it known", p)
+	}
+}
+
+// Each candidate of a call brings its own Arrival, and it is no part of the id.
+func TestRegistry_mixedArrivals(t *testing.T) {
+	fx := newRegistryFixture(t)
+	quiet, fresh := cand("docker.service", 0), cand("flow", 0)
+	quiet.Arrival = Arrival{Silent: true, Known: true}
+	fx.assign(fresh, quiet)
+	rows := fx.rows()
+	if p := rows[quiet.id()]; p.State() != store.StateKnown || !p.Silent {
+		t.Errorf("row = %+v, want it known and silent", p)
+	}
+	if p := rows[fresh.id()]; p.State() != store.StateNew || p.Silent {
+		t.Errorf("row = %+v, want it new and not silent", p)
 	}
 }

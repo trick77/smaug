@@ -38,10 +38,19 @@ const (
 	MaxBatchContainers = 500      // hub: containers per batch
 )
 
-// The values of Line.Stream.
+// The values of Line.Stream. StreamJournal is every line's of a journal source; its cursor lies in the Stdout slot of
+// StreamCursors.
 const (
-	StreamStdout = "stdout"
-	StreamStderr = "stderr"
+	StreamStdout  = "stdout"
+	StreamStderr  = "stderr"
+	StreamJournal = "journal"
+)
+
+// A source of the host's systemd journal (a unit, the kernel, …) travels as a ContainerLines with the Runtime
+// RuntimeJournal, its name behind JournalIDPrefix as ID, and no Image.
+const (
+	RuntimeJournal  = "journal"
+	JournalIDPrefix = "journal:"
 )
 
 // ErrTooLarge is DecodeBatch's answer to a document over MaxLogsRaw.
@@ -61,7 +70,7 @@ type ContainerLines struct {
 	ID      string `json:"id"` // the runtime's container id
 	Name    string `json:"name"`
 	Image   string `json:"image"`
-	Runtime string `json:"runtime"` // docker | podman
+	Runtime string `json:"runtime"` // docker | podman | journal
 	Lines   []Line `json:"lines"`
 }
 
@@ -69,9 +78,11 @@ type ContainerLines struct {
 type Line struct {
 	TS     time.Time `json:"ts"`
 	N      int       `json:"n"`
-	Stream string    `json:"stream"` // stdout | stderr
+	Stream string    `json:"stream"` // stdout | stderr | journal
 	Text   string    `json:"text"`
-	Masked bool      `json:"-"` // the agent's own mark for Batch.Masked, never on the wire
+	// Level is set only for journal lines: the level the agent determined, one of linelevel's names.
+	Level  string `json:"level,omitempty"`
+	Masked bool   `json:"-"` // the agent's own mark for Batch.Masked, never on the wire
 }
 
 // Cursor is a position in one stream of one container's log: the runtime's timestamp (nanoseconds) and the running
@@ -80,6 +91,8 @@ type Line struct {
 //
 // Per stream, because only there the runtime's order is the timestamps' order: with both streams busy Docker delivers
 // lines after some of the other stream with a higher timestamp, one cursor for both would drop them.
+//
+// A journal line's N comes from journald's own sequence number instead: it only ascends, neither from 0 nor without gaps.
 type Cursor struct {
 	TS time.Time `json:"ts"`
 	N  int       `json:"n"`
@@ -105,7 +118,7 @@ type BatchResult struct {
 // IsZero reports whether c is no position: every line has a timestamp.
 func (c Cursor) IsZero() bool { return c.TS.IsZero() }
 
-// Of is the cursor of a Line.Stream; what is not stderr counts as stdout.
+// Of is the cursor of a Line.Stream; what is not stderr counts as stdout, the journal too.
 func (s StreamCursors) Of(stream string) Cursor {
 	if stream == StreamStderr {
 		return s.Stderr

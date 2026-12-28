@@ -267,9 +267,9 @@ func logFilter(r *http.Request, now time.Time) (f logdb.Filter, end time.Time, e
 		return f, end, fmt.Errorf("q has more than %d words", maxSearchTerms)
 	}
 	switch f.Stream {
-	case "", agentwire.StreamStdout, agentwire.StreamStderr:
+	case "", agentwire.StreamStdout, agentwire.StreamStderr, agentwire.StreamJournal:
 	default:
-		return f, end, errors.New("stream must be stdout or stderr")
+		return f, end, errors.New("stream must be stdout, stderr or journal")
 	}
 	if f.MinLevel, err = levelParam(q.Get("level")); err != nil {
 		return f, end, err

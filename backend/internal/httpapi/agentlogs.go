@@ -7,6 +7,7 @@ import (
 	"maps"
 	"net/http"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -213,9 +214,16 @@ func (a *api) postLogs(w http.ResponseWriter, r *http.Request) {
 	// pattern id is unknown.
 	// Insert, then move the cursors: a crash in between stores one batch twice, the other order would lose it.
 	if len(res.Records) > 0 {
-		ids, err := a.d.Patterns.Assign(r.Context(), res.Patterns, pattern.Arrival{
-			Silent: a.d.SilentPatterns == nil || a.d.SilentPatterns(h.CreatedAt),
-			Known:  a.d.Now().Before(h.CreatedAt.Add(alert.Learning))})
+		now := a.d.Now()
+		if h.JournalSince == nil && hasJournal(batch) {
+			if err := a.d.Store.SetJournalSince(r.Context(), h.ID, now); err != nil {
+				failed(w, r, err)
+				return
+			}
+			h.JournalSince = &now
+		}
+		a.setArrivals(res, h, now)
+		ids, err := a.d.Patterns.Assign(r.Context(), res.Patterns)
 		if err != nil {
 			failed(w, r, err) // the agent keeps the batch and sends it again
 			return
@@ -250,6 +258,32 @@ func (a *api) postLogs(w http.ResponseWriter, r *http.Request) {
 		a.d.Meter.Accepted(tallyOf(res, batch.Masked, a.d.Now()))
 	}
 	httpx.WriteJSON(w, http.StatusOK, agentwire.BatchResult{Stored: res.Stored, Duplicate: res.Duplicate})
+}
+
+func hasJournal(b agentwire.Batch) bool {
+	return slices.ContainsFunc(b.Containers, func(c agentwire.ContainerLines) bool {
+		return c.Runtime == agentwire.RuntimeJournal
+	})
+}
+
+// setArrivals says how the new ones of h's patterns begin at now. The journal of a host enrolled long ago is as new as a
+// new host is: at first everything in it would be a new problem.
+func (a *api) setArrivals(res ingest.Result, h store.Host, now time.Time) {
+	host := pattern.Arrival{
+		Silent: a.d.SilentPatterns == nil || a.d.SilentPatterns(h.CreatedAt),
+		Known:  now.Before(h.CreatedAt.Add(alert.Learning)),
+	}
+	journal := host
+	if h.JournalSince != nil && now.Before(h.JournalSince.Add(alert.Learning)) {
+		journal = pattern.Arrival{Silent: true, Known: true}
+	}
+	for i := range res.Patterns {
+		if res.Journal[i] {
+			res.Patterns[i].Arrival = journal
+		} else {
+			res.Patterns[i].Arrival = host
+		}
+	}
 }
 
 // tallyOf is what an accepted batch adds to the hub's measurements at now. masked is the batch's sum: a wholly repeated

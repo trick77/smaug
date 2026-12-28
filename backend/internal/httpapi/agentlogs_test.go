@@ -25,6 +25,7 @@ import (
 	"github.com/trick77/ship/kit/waittest"
 
 	"github.com/trick77/smaug/internal/agentwire"
+	"github.com/trick77/smaug/internal/alert"
 	"github.com/trick77/smaug/internal/enroll"
 	"github.com/trick77/smaug/internal/ingest"
 	"github.com/trick77/smaug/internal/logdb"
@@ -812,6 +813,98 @@ func TestLogs_silentPatterns(t *testing.T) {
 			t.Errorf("asked for a host enrolled %v, want %v", enrolled, fx.now)
 		}
 	}
+}
+
+// journalBatch is a line of container flow and one of the journal's docker.service, their patterns named by text.
+func journalBatch(n int, text string) agentwire.Batch {
+	b := batch(line(n, "stdout", "flow "+text))
+	b.Containers = append(b.Containers, agentwire.ContainerLines{ID: agentwire.JournalIDPrefix + "docker.service",
+		Name: "docker.service", Runtime: agentwire.RuntimeJournal, Lines: []agentwire.Line{
+			{TS: lineTS, N: 1<<40 + n, Stream: agentwire.StreamJournal, Level: "error", Text: "docker " + text}}})
+	return b
+}
+
+// notifying is a hub whose own first day of notifications is over.
+func notifying(d *Deps) {
+	d.SilentPatterns = func(enrolled time.Time) bool { return d.Now().Before(enrolled.Add(alert.Learning)) }
+}
+
+// wantBegun checks how the patterns of journalBatch(…, text) began.
+func (fx *fixture) wantBegun(t *testing.T, text string, containerQuiet, journalQuiet bool) {
+	t.Helper()
+	for id, quiet := range map[string]bool{
+		pattern.ID("flow", "", "flow "+text, true):                  containerQuiet,
+		pattern.ID("docker.service", "error", "docker "+text, true): journalQuiet,
+	} {
+		ps, err := fx.store.Patterns(t.Context(), []string{id})
+		if err != nil || len(ps) != 1 {
+			t.Fatalf("%s: patterns = %+v, %v", text, ps, err)
+		}
+		if p := ps[0]; p.Silent != quiet || (p.KnownAt != nil) != quiet {
+			t.Errorf("%s of %s: silent %v, known at %v, want both %v", text, p.App, p.Silent, p.KnownAt, quiet)
+		}
+	}
+}
+
+// The journal of an old host has a first day of its own, which begins with the hello or else with the first line.
+func TestLogs_journalLearning(t *testing.T) {
+	for _, byHello := range []bool{true, false} {
+		var recs []logdb.Record
+		fx := newFixture(t, keep(&recs), notifying)
+		fx.now = fx.now.Add(30 * 24 * time.Hour) // since web1 was enrolled
+		begun := fx.now
+		if byHello {
+			h := validHello()
+			h.Journal = true
+			if rec := fx.hello(t, hostToken, h); rec.Code != http.StatusNoContent {
+				t.Fatalf("hello = %d %s", rec.Code, rec.Body)
+			}
+		}
+		post := func(n int, text string) {
+			t.Helper()
+			wantResult(t, fx.post(hostToken, encode(t, journalBatch(n, text))), agentwire.BatchResult{Stored: 2})
+			if since := fx.host(t).JournalSince; since == nil || !since.Equal(begun) {
+				t.Errorf("hello %v, %s: journal since %v, want %v", byHello, text, since, begun)
+			}
+		}
+		post(0, "first")
+		fx.wantBegun(t, "first", false, true)
+		fx.now = begun.Add(alert.Learning - time.Second)
+		post(1, "early")
+		fx.wantBegun(t, "early", false, true)
+		fx.now = begun.Add(alert.Learning)
+		post(2, "late")
+		fx.wantBegun(t, "late", false, false)
+	}
+}
+
+// A quiet journal's first line comes long after the hello: its day is over, what it says is news.
+func TestLogs_journalFirstLineLate(t *testing.T) {
+	var recs []logdb.Record
+	fx := newFixture(t, keep(&recs), notifying)
+	h := validHello()
+	h.Journal = true
+	if rec := fx.hello(t, hostToken, h); rec.Code != http.StatusNoContent {
+		t.Fatalf("hello = %d %s", rec.Code, rec.Body)
+	}
+	fx.now = fx.now.Add(alert.Learning)
+	wantResult(t, fx.post(hostToken, encode(t, journalBatch(0, "late"))), agentwire.BatchResult{Stored: 2})
+	fx.wantBegun(t, "late", false, false)
+}
+
+// Without its beginning saved the journal's day would start over with a later batch: the agent has to send this one again.
+func TestLogs_journalSinceNotSaved(t *testing.T) {
+	var recs []logdb.Record
+	fx, writable := refusingFixture(t, "UPDATE OF journal_since ON host", keep(&recs))
+	if rec := fx.post(hostToken, encode(t, journalBatch(0, "x"))); rec.Code != http.StatusInternalServerError || len(recs) != 0 {
+		t.Errorf("not saved = %d with %d records, want 500 and none", rec.Code, len(recs))
+	}
+	wantResult(t, fx.post(hostToken, encode(t, batch(line(0, "stdout", "a")))), agentwire.BatchResult{Stored: 1})
+	if since := fx.host(t).JournalSince; since != nil {
+		t.Errorf("journal since %v without a journal line", since)
+	}
+	writable()
+	wantResult(t, fx.post(hostToken, encode(t, journalBatch(1, "x"))), agentwire.BatchResult{Stored: 2})
 }
 
 func TestLogs_patternsNotSaved(t *testing.T) {
