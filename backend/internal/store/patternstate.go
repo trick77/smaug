@@ -32,8 +32,8 @@ func (p Pattern) State() PatternState {
 	}
 }
 
-// Problem reports whether the pattern is one of warnings or errors, or was done and came back: only these are announced
-// and counted as new problems.
+// Problem reports whether the pattern is one of warnings or errors, or was done and came back: only these are counted as
+// new problems. Of them only the errors are announced.
 func (p Pattern) Problem() bool {
 	return p.Level == "warn" || p.Level == "error" || p.ReturnedAt != nil
 }
@@ -57,7 +57,7 @@ func (s *Store) CountNewProblems(ctx context.Context) (int, error) {
 
 // SetPatternState puts a pattern into a state at now; ErrNoPattern when it is unknown, ErrTooManyMuted when
 // MaxMutedPatterns others are ignored. Setting the state it has keeps that one's first time. One ignored before it was
-// announced is silent from then on: taken back later, it is no news. One known before it was announced counts as
+// announced is silent from then on: taken back later, it is no news. An error known before it was announced counts as
 // announced: the owner has seen it, and the daily reminder names it as any other.
 func (s *Store) SetPatternState(ctx context.Context, id string, state PatternState, now time.Time) error {
 	switch state {
@@ -68,7 +68,7 @@ func (s *Store) SetPatternState(ctx context.Context, id string, state PatternSta
 	case StateKnown:
 		res, err := s.db.ExecContext(ctx, `UPDATE pattern SET muted_at = NULL, known_at = coalesce(known_at, ?1),
 			done_at = NULL, returned_at = NULL,
-			notified_at = iif(silent = 0 AND level IN ('warn', 'error'), coalesce(notified_at, ?1), notified_at)
+			notified_at = iif(silent = 0 AND `+announcedLevel+`, coalesce(notified_at, ?1), notified_at)
 			WHERE id = ?2`, now.Unix(), id)
 		return oneRow(res, err, ErrNoPattern)
 	case StateDone:

@@ -228,10 +228,44 @@ func TestNewPattern(t *testing.T) {
 		fx.wantTitles("known by now")
 
 		fx.countErr = errors.New("log store down")
-		fx.line("warn", "without the log store", long)
+		fx.line("error", "without the log store", long)
 		fx.wait(time.Minute)
-		if len(fx.sent) != 1 || !strings.HasPrefix(fx.sent[0].Body, "flow · warn · without the log store\n") {
+		if len(fx.sent) != 1 || !strings.HasPrefix(fx.sent[0].Body, "flow · error · without the log store\n") {
 			t.Errorf("without counts: %+v", fx.sent)
+		}
+	})
+}
+
+// A warning is never announced: not as new, not in the reminder, not when it is back. An error beside it is, each time.
+func TestWarning(t *testing.T) {
+	learned(t, func(t *testing.T, fx *fixture) {
+		only := func(when, title string) {
+			t.Helper()
+			if len(fx.sent) != 1 || fx.sent[0].Title != title || strings.Contains(fx.sent[0].Body, "warn") {
+				t.Errorf("%s: sent %+v, want only %q about the error", when, fx.sent, title)
+			}
+			fx.sent = nil
+		}
+		ids := []string{fx.line("warn", "a", long), fx.line("error", "b", long)}
+		fx.wait(time.Minute)
+		only("new", oneNew)
+
+		fx.set(ids[0], store.StateKnown)
+		later := time.Now().Add(day)
+		fx.counts = []logdb.PatternCount{{ID: ids[0], Count: 2, Last: later}, {ID: ids[1], Count: 1, Last: later}}
+		fx.wait(day)
+		only("a day later", "Smaug: 1 problem goes on")
+
+		for _, id := range ids {
+			fx.set(id, store.StateDone)
+		}
+		fx.wait(2 * time.Hour)
+		fx.line("warn", "a", long)
+		fx.line("error", "b", long)
+		fx.wait(time.Minute)
+		only("back", oneBack)
+		if n, err := fx.st.CountNewProblems(t.Context()); err != nil || n != 2 {
+			t.Errorf("%d new problems on the Overview, %v, want both", n, err)
 		}
 	})
 }
@@ -280,14 +314,14 @@ func TestMuted(t *testing.T) {
 func TestManyPatterns(t *testing.T) {
 	learned(t, func(t *testing.T, fx *fixture) {
 		for i := range maxListed + 2 {
-			fx.line("warn", fmt.Sprintf("kind %c", 'a'+i), long)
+			fx.line("error", fmt.Sprintf("kind %c", 'a'+i), long)
 		}
 		fx.wait(time.Minute)
 		if len(fx.sent) != 1 {
 			t.Fatalf("%d messages, want 1", len(fx.sent))
 		}
 		m := fx.sent[0]
-		if m.Title != "Smaug: 12 new problems" || strings.Count(m.Body, "flow · warn · kind ") != maxListed ||
+		if m.Title != "Smaug: 12 new problems" || strings.Count(m.Body, "flow · error · kind ") != maxListed ||
 			!strings.HasSuffix(m.Body, "\n\nand 2 more\nhttps://logs.example.com/") {
 			t.Errorf("sent %q\n%s", m.Title, m.Body)
 		}
@@ -472,7 +506,7 @@ func TestSaveFails(t *testing.T) {
 
 func TestReminder(t *testing.T) {
 	learned(t, func(t *testing.T, fx *fixture) {
-		ids := []string{fx.line("error", "goes on", long), fx.line("warn", "goes on more", long), fx.line("error", "over", long),
+		ids := []string{fx.line("error", "goes on", long), fx.line("error", "goes on more", long), fx.line("error", "over", long),
 			fx.line("error", "muted later", long)}
 		fx.wait(time.Minute)
 		fx.wantTitles("new", "Smaug: 4 new problems")

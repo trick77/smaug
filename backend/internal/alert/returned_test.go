@@ -50,10 +50,10 @@ func TestReturned(t *testing.T) {
 // Who calls a problem done hears of it again, also of one that was never announced.
 func TestReturned_silent(t *testing.T) {
 	run(t, func(_ *testing.T, fx *fixture) {
-		id := fx.line("", "without a level, while learning", long)
+		id := fx.line("error", "while learning", long)
 		fx.set(id, store.StateDone)
 		fx.wait(2 * time.Hour)
-		fx.line("", "without a level, while learning", long)
+		fx.line("error", "while learning", long)
 		fx.wait(time.Minute)
 		fx.wantTitles("back", oneBack)
 	})

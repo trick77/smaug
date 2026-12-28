@@ -22,19 +22,23 @@ func (s *Store) SetReminded(ctx context.Context, at time.Time) error {
 	return err
 }
 
-// PendingPatterns lists the new problems to be announced, the oldest first: those never announced, and those that came
+// announcedLevel is the condition for a pattern the notifications speak of: warnings are for the Overview only.
+const announcedLevel = `level = 'error'`
+
+// PendingPatterns lists the new errors to be announced, the oldest first: those never announced, and those that came
 // back since. Of the latter the silent ones too: who calls a problem done wants to hear of it again.
 func (s *Store) PendingPatterns(ctx context.Context) ([]Pattern, error) {
-	return s.queryPatterns(ctx, `SELECT `+patternCols+` FROM pattern WHERE `+newProblem+` AND
+	return s.queryPatterns(ctx, `SELECT `+patternCols+` FROM pattern WHERE `+newProblem+` AND `+announcedLevel+` AND
 		((returned_at IS NULL AND silent = 0 AND notified_at IS NULL) OR
 		(returned_at IS NOT NULL AND coalesce(notified_at, 0) < returned_at))
 		ORDER BY coalesce(returned_at, first_seen), id`)
 }
 
-// NotifiedPatterns lists the announced patterns that are neither ignored nor done by id.
+// NotifiedPatterns lists the announced errors that are neither ignored nor done by id. Warnings announced by an older
+// version are left out.
 func (s *Store) NotifiedPatterns(ctx context.Context) ([]Pattern, error) {
 	return s.queryPatterns(ctx, `SELECT `+patternCols+` FROM pattern WHERE notified_at IS NOT NULL AND muted_at IS NULL
-		AND (done_at IS NULL OR returned_at IS NOT NULL) ORDER BY id`)
+		AND `+announcedLevel+` AND (done_at IS NULL OR returned_at IS NOT NULL) ORDER BY id`)
 }
 
 // SetPatternsNotified records that the patterns with these ids were announced at, all or none.

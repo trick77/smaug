@@ -14,7 +14,7 @@ Collects the app logs of self-hosted services (netra, ipverse-core, trakk, flow,
 - Agents follow every container live and ship lines in batches, the hub stores them in VictoriaLogs. The Logs page searches a time range by app, host, container, level, stream, exact fields and whole words; no live tail, refresh by hand.
 - Each line gets a pattern at ingest. The UI says "pattern" only as the field's name on the Logs page: to the user it is a problem, new, known, done or ignored (`muted_at`, "muted" in the API).
 - The "Overview" is the start page: key figures, the new problems to decide on, the apps by errors.
-- Notifications (`internal/alert`, `BACKEND_NOTIFY_URLS`, `smaug notify-test`): new problems, done ones that are back, a daily reminder of those that go on, hosts silent for 10 minutes and back.
+- Notifications (`internal/alert`, `BACKEND_NOTIFY_URLS`, `smaug notify-test`): new problems of level error, done ones that are back, a daily reminder of those that go on, hosts silent for 10 minutes and back.
 - The "Statistics" page: how much is logged (by level, app, host, hour) and how Smaug itself is doing. Volume comes from the log store, as far back as that holds lines; delay, rate, pipeline and the storage curve from the hub's own 10-minute samples, kept 90 days, beginning with the install.
 - The "Settings" page: API tokens; notification channels by type, never their URL, with a test message.
 - Read API for scripts and agents: `docs/api.md`, opened by API tokens (`api_…`, made under Settings).
@@ -96,6 +96,7 @@ Collects the app logs of self-hosted services (netra, ipverse-core, trakk, flow,
 - `new` = hub's clock at first arrival, not the line's timestamp.
 - Patterns without a level show at every level filter, unlike lines in the search: errors of foreign containers whose level the hub cannot read must not go under (owner).
 - No alert flood: a pattern first seen in the first 24 h of notifications or of its host is `silent`, for good. At first everything is new. Same for the overflow pattern (says nothing about what is new) and one muted before it was announced.
+- Only level error is announced, no setting (owner's choice), also of done ones that are back. Price: a done one of another level or none that is back stands only on the Overview.
 - Notifications go out as in the owner's other apps: `toolkit/notify`, `BACKEND_NOTIFY_URLS` read the same way, so one URL line serves them all. No rules or hints per channel type (owner's choice).
 - Announced = marked in SQLite after the send, never before: a failed send is retried (1 min doubling to 1 h: each try scans a day's lines in the log store), a restart repeats nothing. A mark the database refuses is kept in memory and holds all further messages back: a full disk also stops the hellos, every host would be "silent" every minute.
 - No host is called silent within 10 minutes of a hello the database refused: `last_seen` is stale then, healthy hosts look silent.
