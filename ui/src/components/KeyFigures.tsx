@@ -81,7 +81,8 @@ function TodayTile({ today, failed }: { today?: Today; failed: boolean }) {
   );
 }
 
-// trigger loads all of them again when it changes.
+// The tiles stay one row: a narrow screen shows fewer, index.css has as many
+// columns. trigger loads all of them again when it changes.
 export function KeyFigures({ trigger }: { trigger: unknown }) {
   const today = useLoad(loadToday, trigger);
   const system = useLoad(loadSystem, trigger);
@@ -92,10 +93,10 @@ export function KeyFigures({ trigger }: { trigger: unknown }) {
       <section className="panel tiles" aria-label="Key figures">
         <StatTile label="Hosts reporting" value={value} />
         {todayTile}
-        <StatTile label="Ingest rate now" value={value} />
-        <StatTile label="Agent requests" value={value} />
-        <StatTile label="Lines stored" value={value} />
-        <StatTile label="Store size on disk" value={value} />
+        <StatTile label="Ingest rate now" from="tablet" value={value} />
+        <StatTile label="Agent requests" from="desktop" value={value} />
+        <StatTile label="Lines stored" from="desktop" value={value} />
+        <StatTile label="Store size on disk" from="tablet" value={value} />
       </section>
     );
   }
@@ -118,6 +119,7 @@ export function KeyFigures({ trigger }: { trigger: unknown }) {
       {todayTile}
       <StatTile
         label="Ingest rate now"
+        from="tablet"
         value={samplesSince ? rateText(rate.linesPerSecond) : null}
         unit="lines/s"
         spark={
@@ -133,6 +135,7 @@ export function KeyFigures({ trigger }: { trigger: unknown }) {
       </StatTile>
       <StatTile
         label="Agent requests"
+        from="desktop"
         value={samplesSince ? rateText(requests.perMinute) : null}
         unit="/min"
         spark={
@@ -148,6 +151,7 @@ export function KeyFigures({ trigger }: { trigger: unknown }) {
       </StatTile>
       <StatTile
         label="Lines stored"
+        from="desktop"
         value={logStore && compact(logStore.lines)}
         note={old}
       >
@@ -157,6 +161,7 @@ export function KeyFigures({ trigger }: { trigger: unknown }) {
       </StatTile>
       <StatTile
         label="Store size on disk"
+        from="tablet"
         value={logStore && size}
         unit={unit}
         note={old}
