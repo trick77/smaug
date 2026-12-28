@@ -16,6 +16,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/trick77/smaug/internal/linelevel"
 )
 
 const (
@@ -43,30 +45,26 @@ const (
 	LevelError
 )
 
-// levelNames are the spellings of each rank, its own name first.
-var levelNames = [...][]string{
-	LevelNone:  {""},
-	LevelDebug: {"debug"},
-	LevelInfo:  {"info"},
-	LevelWarn:  {"warn", "warning"},
-	LevelError: {"error", "err", "fatal", "critical", "panic"},
+// levelNames are the ranks' own names; the other spellings stand in linelevel.
+var levelNames = [...]string{
+	LevelNone:  "",
+	LevelDebug: linelevel.Debug,
+	LevelInfo:  linelevel.Info,
+	LevelWarn:  linelevel.Warn,
+	LevelError: linelevel.Error,
 }
 
 // LevelOf is the rank of a log.level value, whatever its case.
 func LevelOf(name string) Level {
-	for l := LevelDebug; l <= LevelError; l++ {
-		if slices.ContainsFunc(levelNames[l], func(n string) bool { return strings.EqualFold(n, name) }) {
-			return l
-		}
-	}
-	return LevelNone
+	level, _ := ParseLevel(linelevel.Named(name))
+	return level
 }
 
 func (l Level) String() string {
 	if l < LevelNone || l > LevelError {
 		return ""
 	}
-	return levelNames[l][0]
+	return levelNames[l]
 }
 
 // ParseLevel reads a rank's own name, as String writes it; false for anything else, "" included.
@@ -286,7 +284,7 @@ func logsQL(f Filter) string {
 	if f.MinLevel > LevelNone {
 		var names []string
 		for l := f.MinLevel; l <= LevelError; l++ {
-			for _, n := range levelNames[l] {
+			for _, n := range linelevel.Spellings(l.String()) {
 				names = append(names, regexp.QuoteMeta(n))
 			}
 		}

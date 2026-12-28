@@ -1,13 +1,11 @@
-package ingest
+package linelevel
 
 import (
 	"strings"
 	"testing"
-
-	"github.com/trick77/smaug/internal/logdb"
 )
 
-func TestRawLevel(t *testing.T) {
+func TestRaw(t *testing.T) {
 	const esc = "\x1b["
 	for _, tt := range []struct{ name, text, want string }{
 		{"logfmt", `time=2026-01-02T03:04:05.708Z level=WARN msg="call failed" kind=embed error="status 401"`, "warn"},
@@ -70,12 +68,110 @@ func TestRawLevel(t *testing.T) {
 		{"IPv6", `2001:db8::1 - WARN [02/Jan/2026:03:04:05 +0000] "GET / HTTP/1.1" 200 5`, ""},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
-			got := rawLevel(tt.text)
+			got := Raw(tt.text)
 			if got != tt.want {
-				t.Errorf("rawLevel(%q) = %q, want %q", tt.text, got, tt.want)
+				t.Errorf("Raw(%q) = %q, want %q", tt.text, got, tt.want)
 			}
-			if got != "" && logdb.LevelOf(got).String() != got {
-				t.Errorf("%q is not one of logdb's names", got)
+			if Named(got) != got {
+				t.Errorf("%q is not a canonical name", got)
+			}
+		})
+	}
+}
+
+func TestPrintable_clean(t *testing.T) {
+	const s = "2026-12-24 [32m é\tup\n"
+	if got := Printable(s); got != s {
+		t.Errorf("Printable(%q) = %q", s, got)
+	}
+	if n := testing.AllocsPerRun(100, func() { Printable(s) }); n != 0 {
+		t.Errorf("%v allocations for a message without escapes", n)
+	}
+}
+
+func TestPrintable_control(t *testing.T) {
+	for in, want := range map[string]string{
+		"\x1b[1;38;5;196mred\x1b[m x": "red x",
+		"\x1b[2K\x1b[?25lup":          "up", // no colours, but the same form
+		"up\x1b":                      "up",
+		"up\x1b[32":                   "up",
+		"\x1b[3\x1b[0m up":            "[3 up", // malformed: only its ESC goes
+		"a\x00b\x07\x7f c\u009b":      "ab c",
+		"a\tb\r\nc\u0085d":            "a\tb\r\nc\u0085d",
+		"\xff\x1b[0m\x80":             "\xff\x80",
+	} {
+		if got := Printable(in); got != want {
+			t.Errorf("Printable(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestNamed(t *testing.T) {
+	for name, want := range map[string]string{
+		"debug": Debug, "DEBUG": Debug, "info": Info, "Info": Info, "warn": Warn, "WARNING": Warn,
+		"error": Error, "Err": Error, "fatal": Error, "critical": Error, "PANIC": Error,
+		"": "", "trace": "", "notice": "", "errors": "", " error": "", "30": "",
+	} {
+		if got := Named(name); got != want {
+			t.Errorf("Named(%q) = %q, want %q", name, got, want)
+		}
+	}
+}
+
+func TestSpellings(t *testing.T) {
+	for _, level := range []string{Debug, Info, Warn, Error} {
+		names := Spellings(level)
+		if len(names) == 0 || names[0] != level {
+			t.Errorf("Spellings(%q) = %q, want itself first", level, names)
+		}
+		for _, n := range names {
+			if got := Named(n); got != level {
+				t.Errorf("Named(%q) = %q, want %q", n, got, level)
+			}
+		}
+	}
+	for _, level := range []string{"", "warning", "trace"} {
+		if names := Spellings(level); names != nil {
+			t.Errorf("Spellings(%q) = %q, want none", level, names)
+		}
+	}
+}
+
+func TestOfJSON(t *testing.T) {
+	for _, tt := range []struct{ name, text, want string }{
+		{"flat", `{"@timestamp":"2026-01-02T03:04:05Z","log.level":"error","message":"x"}`, Error},
+		{"nested", `{"message":"x","log":{"logger":"a","level":"warn"},"n":1}`, Warn},
+		{"another spelling", `{"log.level":"WARNING"}`, Warn},
+		{"escaped", `{"log\u002elevel":"\u0065rror"}`, Error},
+		{"whitespace around", " \t{ \"log.level\" : \"info\" }\r\n", Info},
+		{"invalid UTF-8 elsewhere", "{\"message\":\"\xff\",\"log.level\":\"debug\"}", Debug},
+		{"long line", `{"message":"` + strings.Repeat("x", 100_000) + `","log.level":"error"}`, Error},
+
+		{"last wins", `{"log.level":"error","log.level":"info"}`, Info},
+		{"last wins, nested behind flat", `{"log.level":"error","log":{"level":"info"}}`, Info},
+		{"last wins, flat behind nested", `{"log":{"level":"info"},"log.level":"error"}`, Error},
+		{"last wins, unknown", `{"log.level":"error","log.level":"loud"}`, ""},
+		{"null is no value", `{"log.level":"error","log.level":null}`, Error},
+		{"an object is no value", `{"log.level":"error","log":{"level":{"level":"info"}}}`, Error},
+
+		{"unknown value", `{"log.level":"loud"}`, ""},
+		{"number", `{"log.level":30}`, ""}, {"bool", `{"log":{"level":true}}`, ""},
+		{"null", `{"log.level":null}`, ""}, {"array", `{"log.level":["error"]}`, ""},
+		{"log is no object", `{"log":"error"}`, ""},
+		{"no such member", `{"level":"error","message":"log.level"}`, ""},
+		{"too deep", `{"a":{"log.level":"error","log":{"level":"error"}}}`, ""},
+		{"nested twice", `{"log":{"log":{"level":"error"},"log.level":"error"}}`, ""},
+		{"empty object", `{}`, ""},
+
+		{"empty", "", ""}, {"text", `ERROR {"log.level":"error"}`, ""}, {"array of objects", `[{"log.level":"error"}]`, ""},
+		{"truncated", `{"log.level":"error","message":"x`, ""}, {"truncated behind a value", `{"log.level":"error"`, ""},
+		{"truncated in the nested object", `{"log":{"level":"error"`, ""},
+		{"text behind it", `{"log.level":"error"} x`, ""}, {"a second object", `{"log.level":"error"}{}`, ""},
+		{"braces only", "{log.level: error}", ""},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			if got := OfJSON(tt.text); got != tt.want {
+				t.Errorf("OfJSON(%.200q) = %q, want %q", tt.text, got, tt.want)
 			}
 		})
 	}
