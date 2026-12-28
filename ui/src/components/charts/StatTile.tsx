@@ -10,6 +10,7 @@ export function StatTile({
   unit,
   note,
   spark,
+  from,
   children,
 }: {
   label: string;
@@ -20,10 +21,16 @@ export function StatTile({
   note?: string;
   // A small chart to the right of the figure.
   spark?: ReactNode;
+  // The narrowest screen it shows on, a phone without it.
+  from?: "tablet" | "desktop";
   children?: ReactNode;
 }) {
   return (
-    <div className="tile" role="group" aria-label={label}>
+    <div
+      className={from ? `tile from-${from}` : "tile"}
+      role="group"
+      aria-label={label}
+    >
       <div className="tile-l">{label}</div>
       {value === undefined ? (
         <span className="skeleton" />

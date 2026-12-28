@@ -117,6 +117,24 @@ test("the figures, and a course where the hub knows one", async () => {
   );
 });
 
+test("narrow screens drop the same tiles while loading, loaded and failed", async () => {
+  const dropped = () =>
+    screen
+      .getAllByRole("group")
+      .map((g) => /from-(\w+)/.exec(g.className)?.[1] ?? "");
+  const want = ["", "", "tablet", "desktop", "desktop", "tablet"];
+  const { container, unmount } = render(<KeyFigures trigger={0} />);
+  expect(container.querySelector(".skeleton")).not.toBeNull();
+  expect(dropped()).toEqual(want);
+  await waitFor(() => expect(container.querySelector(".skeleton")).toBeNull());
+  expect(dropped()).toEqual(want);
+  unmount();
+
+  loadSystem.mockRejectedValue(new Error("database is locked"));
+  await loaded();
+  expect(dropped()).toEqual(want);
+});
+
 test("the two sources fail apart, a new trigger asks both again", async () => {
   loadLines.mockRejectedValueOnce(new Error("log store down"));
   const { rerender } = await loaded();

@@ -2379,7 +2379,10 @@ body {
   }
   @media (max-width: 1280px) {
     .tiles {
-      grid-template-columns: repeat(3, minmax(0, 1fr));
+      grid-template-columns: repeat(4, minmax(0, 1fr));
+    }
+    .from-desktop {
+      display: none;
     }
   }
   @media (max-width: 900px) {
@@ -2387,17 +2390,23 @@ body {
     .cols-3 {
       grid-template-columns: minmax(0, 1fr);
     }
-  }
-  @media (max-width: 560px) {
-    .tiles {
-      grid-template-columns: repeat(2, minmax(0, 1fr));
-    }
+    /* Four in a row leave a long figure's chart no room otherwise. */
     .tile {
       padding: 12px 14px;
     }
     .tile-v {
       font-size: 23px;
     }
+  }
+  @media (max-width: 720px) {
+    .tiles {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+    }
+    .from-tablet {
+      display: none;
+    }
+  }
+  @media (max-width: 560px) {
     .vstrip .act {
       margin-left: 0;
     }
