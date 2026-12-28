@@ -84,11 +84,17 @@ const known: Action = {
   label: "Known",
   title: "Seen, it goes on for now. It moves to the list below.",
 };
-const done: Action = {
+// ifBack is what happens when a done one is logged again: only errors are
+// announced.
+const ifBack = (p: Problem) =>
+  p.level === "error"
+    ? "You are told if it comes back."
+    : "It is listed as new if it comes back.";
+const doneOf = (p: Problem): Action => ({
   to: "done",
   label: "Done",
-  title: "Gone from here. You are told if it comes back.",
-};
+  title: `Gone from here. ${ifBack(p)}`,
+});
 const ignore: Action = {
   to: "ignored",
   label: "Ignore",
@@ -98,6 +104,7 @@ const ignore: Action = {
 // actionsOf leaves "Known" out where Smaug cannot tell the level: it would
 // change nothing.
 function actionsOf(p: Problem): Action[] {
+  const done = doneOf(p);
   switch (p.state) {
     case "ignored":
       return [{ to: "known", label: "Stop ignoring" }];
@@ -116,7 +123,7 @@ const isProblem = (p: Problem) =>
 const said: Record<ProblemState, string> = {
   new: "New again.",
   known: "Known. It is listed below while it goes on.",
-  done: "Done. You are told if it comes back.",
+  done: "Done.",
   ignored: "Ignored. Its lines stay in the logs.",
 };
 
@@ -288,7 +295,9 @@ function Toast({
   const text =
     problem.state === "ignored" && to === "known"
       ? "No longer ignored."
-      : said[to];
+      : to === "done"
+        ? `${said.done} ${ifBack(problem)}`
+        : said[to];
   return (
     <div className="toast" role="status">
       <span>{error ? `Could not undo: ${error.message}` : text}</span>

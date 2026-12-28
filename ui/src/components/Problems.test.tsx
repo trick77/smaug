@@ -209,6 +209,20 @@ test("a decision is saved, the lists are read again, Undo takes it back", async 
   window.removeEventListener("app:problems", changed);
 });
 
+// Only errors are announced: no message is promised for the others.
+test.each([
+  { level: "error", ifBack: "You are told if it comes back." },
+  { level: "warn", ifBack: "It is listed as new if it comes back." },
+  { level: "", ifBack: "It is listed as new if it comes back." },
+] as const)("what Done says at level '$level'", async ({ level, ifBack }) => {
+  await open(problemList({ new: [problem("a", { level })] }));
+  expect(button("Done")).toHaveAttribute("title", `Gone from here. ${ifBack}`);
+  fireEvent.click(button("Done"));
+  expect((await screen.findByRole("status")).firstChild).toHaveTextContent(
+    `Done. ${ifBack}`,
+  );
+});
+
 test("a decision that failed stays at its row and can be tried again", async () => {
   await open(problemList({ new: [problem("a")] }));
   save.mockRejectedValueOnce(new Error("at most 300 problems can be ignored"));
