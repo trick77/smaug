@@ -439,3 +439,41 @@ func TestJournal_clockWentBack(t *testing.T) {
 		expect("a new step", "a: timestamps went back by 8m0s at 2000-01-01T00:21:00Z", 1)
 	})
 }
+
+// A clock that was ahead before the agent started: no step to see, but the hub drops everything until then.
+func TestJournal_positionInTheFuture(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		ahead := wrote("kernel", 1000*time.Hour, 1)
+		hub := &fakeHub{stores: true, cursors: agentwire.Cursors{Containers: map[string]agentwire.StreamCursors{
+			"journal:kernel": {Stdout: ahead.line.Pos()}}}}
+		j := newJournal()
+		p := launch(t, hub, newRuntime(), j.options)
+		const note = "stored position lies in the future at 2000-02-11T16:00:00Z: lines are dropped until the clock catches up"
+		expect := func(when string, want ...string) {
+			t.Helper()
+			synctest.Wait()
+			if got := notes(p); !slices.Equal(got, want) {
+				t.Errorf("%s: notes %q, want %q", when, got, want)
+			}
+			if n := strings.Count(p.log.String(), "a journal source's "+note); n != 1 {
+				t.Errorf("%s: %d warnings, want 1:\n%s", when, n, p.log)
+			}
+		}
+		j.add <- wrote("kernel", 0, 2)
+		expect("an entry dated now", "journal: kernel: "+note)
+		j.add <- wrote("kernel", 0, 3)
+		expect("another one", "journal: kernel: "+note)
+		j.end <- errDown
+		synctest.Wait()
+		time.Sleep(journalRetryFirst + journalRetryMax) // the fault is a note until then
+		expect("journalctl restarted", "journal: kernel: "+note)
+		if n := p.buf.lines(); n != 0 {
+			t.Errorf("%d lines pushed", n)
+		}
+		hub.expect(t, "below the position", "kernel")
+
+		j.add <- wrote("kernel", 1000*time.Hour+1, 4)
+		expect("past the position")
+		hub.expect(t, "past the position", "kernel", 4)
+	})
+}

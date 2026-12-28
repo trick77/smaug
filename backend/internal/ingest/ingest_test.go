@@ -494,6 +494,12 @@ func TestConvert_journal(t *testing.T) {
 		{"ECS without a level", ecs(""), "error", "error", "ecs"},
 		{"ECS with another logger's level", ecs(`,"level":"warn"`), "WARNING", "warn", "ecs"},
 		{"ECS, no level at all", ecs(""), "", "", "ecs"},
+		{"ECS with syslog's name", `{"@timestamp":"2026-12-28T10:00:00Z","log.level":"alert","message":"db gone"}`,
+			"error", "error", "ecs"},
+		{"ECS with syslog's name, none from the agent", ecs(`,"log.level":"alert"`), "", "alert", "ecs"},
+		{"ECS with another spelling", ecs(`,"log.level":"WARNING"`), "error", "WARNING", "ecs"},
+		{"ECS, unknown level in the last field", ecs(`,"log.level":"alert",` + leaves(0, logdb.MaxFields-hubFields-1)),
+			"error", "error", "ecs"},
 		{"ECS, no room for one more field", ecs("," + leaves(0, logdb.MaxFields-hubFields)), "error", "", "ecs"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {

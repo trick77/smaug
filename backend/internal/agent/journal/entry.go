@@ -40,8 +40,16 @@ var (
 	proctitleRE = regexp.MustCompile(`proctitle=(?:"[^"]*(?:"|$)|[^ "][^ ]*)`)
 	// generatedRE is a unit with a new name for every run: systemd-run's, and podman's health checks, named after the
 	// container's id.
-	generatedRE = regexp.MustCompile(`^(?:run-(?:u\d+|r[0-9a-f]+|p\d+-i\d+)\.service$|[0-9a-f]{64})`)
+	generatedRE = regexp.MustCompile(`^(?:` + transientUnit + `\.service$|[0-9a-f]{64})`)
+	// describedRE is such a unit, or its timer or scope, in systemd's own messages, and the description behind it:
+	// systemd-run's default is the whole command line.
+	describedRE = regexp.MustCompile(`(?s)((?:^|\s)` + transientUnit + `\.[a-z]+ - ).+`)
+	// commandRE is a command line up to the text's end; not SUBCOMMAND= or DB_COMMAND=.
+	commandRE = regexp.MustCompile(`(?s)\bCOMMAND=.*`)
 )
+
+// transientUnit is what systemd-run names a unit, without the type.
+const transientUnit = `run-(?:u\d+|r[0-9a-f]+|p\d+-i\d+)`
 
 // field is the text of a journal field, its first value when it occurs several times.
 type field string
@@ -122,11 +130,11 @@ func (e *entry) lines() (Source, []agentwire.Line) {
 	if e.Container != "" || e.ContainerFull != "" {
 		return Source{}, nil
 	}
-	text, changed := e.text()
-	level := e.level(text)
+	level := e.level()
 	if level != linelevel.Warn && level != linelevel.Error {
 		return Source{}, nil
 	}
+	text, changed := e.text()
 	pieces := split(text)
 	out := make([]agentwire.Line, len(pieces))
 	for i, p := range pieces {
@@ -143,8 +151,9 @@ func (e *entry) text() (text string, changed bool) {
 	if e.Identifier == "sudo" || e.Comm == "sudo" {
 		text = maskSudo(text)
 	}
-	if before, _, found := strings.Cut(text, "COMMAND="); found { // not only sudo's: pkexec logs its command too, at crit
-		text = before + "COMMAND=" + masked
+	text = commandRE.ReplaceAllLiteralString(text, "COMMAND="+masked) // not only sudo's: pkexec logs its command too, at crit
+	if e.Identifier == "systemd" || e.Comm == "systemd" {
+		text = describedRE.ReplaceAllString(text, "${1}"+masked)
 	}
 	if e.Transport == "audit" {
 		text = proctitleRE.ReplaceAllLiteralString(text, "proctitle="+masked)
@@ -169,15 +178,17 @@ func maskSudo(text string) string {
 }
 
 // level weighs the priority against what the text says of itself. A structured level wins either way: what a daemon
-// writes to stderr all gets the same priority. A bare word only raises, and only as the very first: inside a message a
-// client picks the words ("Invalid user ERROR from …" is info, "… for invalid user DEBUG" stays an error). The kernel's
+// writes to stderr all gets the same priority. A bare word only raises. Neither counts behind other text, where a client
+// picks the words ("Invalid user [ERROR] from …" is info, "… for invalid user level=debug" stays an error). The kernel's
 // text never counts: it reports a hung task at err as "INFO: task … blocked".
-func (e *entry) level(text string) string {
+//
+// Read from the message as it was written: masking may end a JSON line early.
+func (e *entry) level() string {
 	level := e.priorityLevel()
 	if e.Transport == "kernel" {
 		return level
 	}
-	if named, structured := linelevel.Stated(text); structured || linelevel.Above(named, level) {
+	if named, structured := linelevel.Stated(string(e.Message)); structured || linelevel.Above(named, level) {
 		return named
 	}
 	return level
