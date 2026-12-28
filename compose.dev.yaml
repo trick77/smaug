@@ -74,6 +74,9 @@ services:
     user: "65532:65532"
     # Docker Desktop and OrbStack hand the socket into containers as root:root.
     group_add: ["0"]
+    # On a Linux host with systemd, instead of the line above, and the bind below; a Mac has no journal.
+    # The gid: getent group systemd-journal | cut -d: -f3
+    # group_add: ["0", "<gid>"]
     read_only: true
     cap_drop: [ALL]
     security_opt:
@@ -84,5 +87,6 @@ services:
       AGENT_TOKEN: ${AGENT_TOKEN:-}
     volumes:
       - /var/run/docker.sock:/var/run/docker.sock:ro
+      # - { type: bind, source: /var/log/journal, target: /host/journal, read_only: true, bind: { create_host_path: false } }
     depends_on:
       - smaug
