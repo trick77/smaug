@@ -17,7 +17,7 @@ import (
 )
 
 // outputFields is what journalctl is asked for; the timestamp and the sequence number come always.
-const outputFields = "MESSAGE,PRIORITY,_SYSTEMD_UNIT,SYSLOG_IDENTIFIER,_COMM,_TRANSPORT"
+const outputFields = "MESSAGE,PRIORITY,_SYSTEMD_UNIT,SYSLOG_IDENTIFIER,_COMM,_TRANSPORT,CONTAINER_ID,CONTAINER_ID_FULL"
 
 const (
 	// maxPieces is how many lines one entry may become. Also the factor between the N of two entries: a position must
@@ -38,6 +38,9 @@ var (
 	identRE = regexp.MustCompile(`^[A-Za-z0-9_.@-]{1,64}$`)
 	// proctitleRE is an audit record's command line, quoted or hex, with the arguments and the secrets in them.
 	proctitleRE = regexp.MustCompile(`proctitle=(?:"[^"]*(?:"|$)|[^ "][^ ]*)`)
+	// generatedRE is a unit with a new name for every run: systemd-run's, and podman's health checks, named after the
+	// container's id.
+	generatedRE = regexp.MustCompile(`^(?:run-(?:u\d+|r[0-9a-f]+|p\d+-i\d+)\.service$|[0-9a-f]{64})`)
 )
 
 // field is the text of a journal field, its first value when it occurs several times.
@@ -79,14 +82,16 @@ func (f *field) UnmarshalJSON(b []byte) error {
 
 // entry is one journal entry.
 type entry struct {
-	Message    field `json:"MESSAGE"`
-	Priority   field `json:"PRIORITY"`
-	Unit       field `json:"_SYSTEMD_UNIT"`
-	Identifier field `json:"SYSLOG_IDENTIFIER"`
-	Comm       field `json:"_COMM"`
-	Transport  field `json:"_TRANSPORT"`
-	Realtime   field `json:"__REALTIME_TIMESTAMP"`
-	Seqnum     field `json:"__SEQNUM"`
+	Message       field `json:"MESSAGE"`
+	Priority      field `json:"PRIORITY"`
+	Unit          field `json:"_SYSTEMD_UNIT"`
+	Identifier    field `json:"SYSLOG_IDENTIFIER"`
+	Comm          field `json:"_COMM"`
+	Transport     field `json:"_TRANSPORT"`
+	Container     field `json:"CONTAINER_ID"`
+	ContainerFull field `json:"CONTAINER_ID_FULL"`
+	Realtime      field `json:"__REALTIME_TIMESTAMP"`
+	Seqnum        field `json:"__SEQNUM"`
 
 	ts  time.Time
 	seq int
@@ -112,6 +117,11 @@ func parse(doc []byte) (entry, bool) {
 
 // lines is what of the entry is shipped: nothing below warn, else its text, in pieces when it is longer than a line.
 func (e *entry) lines() (Source, []agentwire.Line) {
+	// A container's output, from Docker's journald driver or podman: the runtime's reader has it, and a container taken
+	// out of collection must not come in through here.
+	if e.Container != "" || e.ContainerFull != "" {
+		return Source{}, nil
+	}
 	text, changed := e.text()
 	level := e.level(text)
 	if level != linelevel.Warn && level != linelevel.Error {
@@ -131,9 +141,10 @@ func (e *entry) lines() (Source, []agentwire.Line) {
 func (e *entry) text() (text string, changed bool) {
 	text, _ = collect.Redact(string(e.Message))
 	if e.Identifier == "sudo" || e.Comm == "sudo" {
-		if before, _, found := strings.Cut(text, "COMMAND="); found {
-			text = before + "COMMAND=" + masked
-		}
+		text = maskSudo(text)
+	}
+	if before, _, found := strings.Cut(text, "COMMAND="); found { // not only sudo's: pkexec logs its command too, at crit
+		text = before + "COMMAND=" + masked
 	}
 	if e.Transport == "audit" {
 		text = proctitleRE.ReplaceAllLiteralString(text, "proctitle="+masked)
@@ -141,14 +152,38 @@ func (e *entry) text() (text string, changed bool) {
 	return text, text != string(e.Message)
 }
 
-// level is the one the text names, else the priority's: what a daemon writes to stderr all gets the same priority.
+// maskSudo masks what sudo logs besides COMMAND=: the variables set for the command, and the rest of a message over
+// about 980 bytes, which comes in entries of its own without a COMMAND=.
+func maskSudo(text string) string {
+	const env, command, continued = " ENV=", " ; COMMAND=", "(command continued)"
+	if before, rest, found := strings.Cut(text, env); found {
+		text = before + env + masked
+		if strings.Contains(rest, command) {
+			text += command
+		}
+	}
+	if before, _, found := strings.Cut(text, continued); found {
+		text = before + continued + " " + masked
+	}
+	return text
+}
+
+// level weighs the priority against what the text says of itself. A structured level wins either way: what a daemon
+// writes to stderr all gets the same priority. A bare word only raises, and only as the very first: inside a message a
+// client picks the words ("Invalid user ERROR from …" is info, "… for invalid user DEBUG" stays an error). The kernel's
+// text never counts: it reports a hung task at err as "INFO: task … blocked".
 func (e *entry) level(text string) string {
-	if level := linelevel.OfJSON(text); level != "" {
+	level := e.priorityLevel()
+	if e.Transport == "kernel" {
 		return level
 	}
-	if level := linelevel.Raw(text); level != "" {
-		return level
+	if named, structured := linelevel.Stated(text); structured || linelevel.Above(named, level) {
+		return named
 	}
+	return level
+}
+
+func (e *entry) priorityLevel() string {
 	switch e.Priority {
 	case "0", "1", "2", "3":
 		return linelevel.Error
@@ -166,7 +201,8 @@ func (e *entry) source() string {
 	switch {
 	case e.Transport == "kernel":
 		return "kernel"
-	case unit != "" && !strings.HasSuffix(unit, ".scope"): // a scope is one login or container: a new name each time
+	// A scope is one login or container: a new name each time, too.
+	case unit != "" && !strings.HasSuffix(unit, ".scope") && !generatedRE.MatchString(unit):
 		return cut(template(unit), maxName)
 	}
 	for _, name := range []field{e.Identifier, e.Comm} {

@@ -29,8 +29,10 @@ const (
 	maxEntry = 4 << 20
 	// readBuffer is the read-ahead; what is longer is put together from pieces.
 	readBuffer = 64 << 10
-	// stderrTail is how much of the end of journalctl's stderr is kept for the error.
+	// stderrTail is how much of the end of journalctl's stderr is kept for the error, stderrLine how much of the
+	// beginning of a line of it for a complaint.
 	stderrTail = 512
+	stderrLine = 512
 	// reapWait bounds the wait for the pipes of a child that is gone, should something else hold them open.
 	reapWait = 5 * time.Second
 )
@@ -41,6 +43,9 @@ type Options struct {
 	Dir     string    // the journal directory, as journald lays it out
 	Since   time.Time // the first entry's time, exact to the second
 	Entry   func()    // if set, called for every entry read, before emit and whatever its level
+	// Complaint, if set, is called for each line journalctl writes to stderr while it runs: a file it cannot read it only
+	// names there, and waits on. On a goroutine of its own, never after Follow has returned.
+	Complaint func(line string)
 }
 
 // Source is what wrote an entry: a unit, the kernel, or a program without a unit of its own.
@@ -61,7 +66,7 @@ func Follow(ctx context.Context, opt Options, emit func(Source, agentwire.Line) 
 		"--since=@" + strconv.FormatInt(opt.Since.Unix(), 10), "-o", "json", "--output-fields=" + outputFields}
 	cmd := exec.CommandContext(ctx, commandOf(opt), args...) //nolint:gosec // G204: no shell, a path of the operator's
 	cmd.WaitDelay = reapWait
-	fault := &tail{}
+	fault := &stderr{complaint: opt.Complaint}
 	cmd.Stderr = fault
 	out, err := cmd.StdoutPipe()
 	if err != nil {
@@ -203,16 +208,33 @@ func readEntries(r io.Reader, each func(doc []byte) error) error {
 	}
 }
 
-// tail keeps the end of what is written to it. For one writer, read after it is done.
-type tail struct{ end []byte }
+// stderr passes on each whole line written to it and keeps the end of everything. For one writer, read after it is done.
+type stderr struct {
+	complaint func(line string) // may be nil
+	line      []byte            // the beginning of the one being written
+	end       []byte
+}
 
-func (t *tail) Write(p []byte) (int, error) {
-	t.end = append(t.end, p[max(0, len(p)-stderrTail):]...)
-	t.end = append(t.end[:0], t.end[max(0, len(t.end)-stderrTail):]...)
+func (s *stderr) Write(p []byte) (int, error) {
+	s.end = append(s.end, p[max(0, len(p)-stderrTail):]...)
+	s.end = append(s.end[:0], s.end[max(0, len(s.end)-stderrTail):]...)
+	for rest := p; s.complaint != nil && len(rest) > 0; {
+		piece, behind, whole := bytes.Cut(rest, []byte("\n"))
+		s.line = append(s.line, piece[:min(len(piece), stderrLine-len(s.line))]...)
+		if whole {
+			if line := oneLine(s.line); line != "" {
+				s.complaint(line)
+			}
+			s.line = s.line[:0]
+		}
+		rest = behind
+	}
 	return len(p), nil
 }
 
-// String is the text on one line.
-func (t *tail) String() string {
-	return strings.Join(strings.Fields(strings.ToValidUTF8(string(t.end), "")), " ")
+// String is the end of the text on one line.
+func (s *stderr) String() string { return oneLine(s.end) }
+
+func oneLine(text []byte) string {
+	return strings.Join(strings.Fields(strings.ToValidUTF8(string(text), "")), " ")
 }

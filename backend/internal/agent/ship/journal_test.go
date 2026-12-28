@@ -1,14 +1,17 @@
 package ship
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"slices"
 	"strings"
+	"sync"
 	"testing"
 	"testing/synctest"
 	"time"
 
+	"github.com/trick77/smaug/internal/agent/journal"
 	"github.com/trick77/smaug/internal/agentwire"
 )
 
@@ -119,15 +122,26 @@ func TestJournal_since(t *testing.T) {
 		"a source at rest":  {stored{"journal:a": cursor(0), "journal:b": cursor(-40 * day)}, -day},
 		"within a second":   {stored{"journal:a": cursor(-time.Millisecond)}, -time.Second},
 		"bound in a second": {stored{"journal:a": cursor(time.Millisecond), "journal:b": cursor(-40 * day)}, -day},
+		"in the future":     {stored{"journal:a": cursor(5000 * day)}, day},
+		"all in the future": {stored{"journal:a": cursor(5000 * day), "journal:b": cursor(4000 * day)}, day},
+		"one in the future": {stored{"journal:a": cursor(5000 * day), "journal:b": cursor(time.Hour)}, time.Hour},
+		"bound below now":   {stored{"journal:a": cursor(5000 * day), "journal:b": cursor(-40 * day)}, 0},
 	} {
 		p := New(Options{Hub: &fakeHub{cursors: agentwire.Cursors{Containers: tc.cursors}}, Backfill: time.Hour})
 		f := newJournalFollower(JournalOptions{}, p, start)
+		f.now = func() time.Time { return start.Add(day) }
 		if !f.fetchCursors(t.Context()) {
 			t.Fatalf("%s: no cursors", name)
 		}
 		if got := f.since(); !got.Equal(start.Add(tc.want)) {
 			t.Errorf("%s: since %s, want %s", name, got, start.Add(tc.want))
 		}
+	}
+	// The agent started while the clock was ahead.
+	f := newJournalFollower(JournalOptions{}, New(Options{Backfill: time.Hour}), start.Add(5000*day))
+	f.now = func() time.Time { return start }
+	if got := f.since(); !got.Equal(start) {
+		t.Errorf("a start in the future: since %s, want %s", got, start)
 	}
 }
 
@@ -180,8 +194,13 @@ func TestJournal_fails(t *testing.T) {
 		}
 		j.add <- quiet(0, 1)
 		synctest.Wait()
-		if got := notes(p); got != nil || !p.Journal() {
+		if got := notes(p); len(got) != 1 || !p.Journal() {
 			t.Errorf("after an entry: notes %q, Journal() = %t", got, p.Journal())
+		}
+		time.Sleep(journalRetryMax)
+		synctest.Wait()
+		if got := notes(p); got != nil {
+			t.Errorf("%s later: notes %q", journalRetryMax, got)
 		}
 		_, before := j.opened()
 		j.end <- denied
@@ -192,11 +211,98 @@ func TestJournal_fails(t *testing.T) {
 		if !p.Journal() {
 			t.Error("Journal() went back to false")
 		}
-		// One line per outage and recovery, whatever the number of attempts.
-		if log := p.log.String(); strings.Count(log, "level=WARN") != 2 || strings.Count(log, "level=INFO") != 2 ||
-			strings.Count(log, "works again") != 2 || strings.Count(log, "\n") != 4 {
+		// One line per outage and recovery, whatever the number of attempts; the second one is not over yet.
+		if log := p.log.String(); strings.Count(log, "level=WARN") != 2 || strings.Count(log, "level=INFO") != 1 ||
+			strings.Count(log, "works again") != 1 || strings.Count(log, "\n") != 3 {
 			t.Errorf("log:\n%s", log)
 		}
+	})
+}
+
+// A journalctl that dies at the same place reads the old entries each time before it does.
+func TestJournal_diesAtTheSamePlace(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		old := wrote("a", -10*time.Second, 1)
+		hub := &fakeHub{stores: true, cursors: agentwire.Cursors{Containers: map[string]agentwire.StreamCursors{
+			"journal:a": {Stdout: old.line.Pos()}}}}
+		var mu sync.Mutex
+		var at []time.Time
+		waits := []time.Duration{5e9, 10e9, 20e9, 40e9, 60e9, 60e9, 5e9}
+		p := launch(t, hub, newRuntime(), func(o *Options) {
+			o.Journal = &JournalOptions{Follow: func(_ context.Context, opt journal.Options,
+				emit func(journal.Source, agentwire.Line) error) error {
+				mu.Lock()
+				at = append(at, time.Now())
+				n := len(at)
+				mu.Unlock()
+				opt.Complaint("the same words")
+				read := []written{old}
+				if n == len(waits) { // at last it gets further
+					read = append(read, wrote("a", 0, 2))
+				}
+				for _, w := range read {
+					opt.Entry()
+					if err := emit(journal.Source{ID: "journal:a", Name: "a"}, w.line); err != nil {
+						return err
+					}
+				}
+				return errDown
+			}}
+		})
+		want := []string{"journal: " + errDown.Error(), "journal: the same words"}
+		for i, wait := range waits {
+			synctest.Wait()
+			if got := notes(p); !slices.Equal(got, want) || !p.Journal() {
+				t.Errorf("after attempt %d: notes %q, Journal() = %t, want %q", i+1, got, p.Journal(), want)
+			}
+			log, warnings, recoveries := p.log.String(), 2, 0
+			if i == len(waits)-1 { // the outage ended and a new one began
+				warnings, recoveries = 3, 1
+			}
+			if strings.Count(log, "level=WARN") != warnings || strings.Count(log, "level=INFO") != recoveries {
+				t.Errorf("after attempt %d: log:\n%s", i+1, log)
+			}
+			time.Sleep(wait)
+			synctest.Wait()
+			mu.Lock()
+			if len(at) != i+2 || at[i+1].Sub(at[i]) != wait {
+				t.Errorf("read at %v, want one more after %s", at, wait)
+			}
+			mu.Unlock()
+		}
+	})
+}
+
+func TestJournal_complains(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		j := newJournal()
+		p := launch(t, &fakeHub{stores: true}, newRuntime(), j.options)
+		expect := func(when string, warnings int, want ...string) {
+			t.Helper()
+			synctest.Wait()
+			if got := notes(p); !slices.Equal(got, want) {
+				t.Errorf("%s: notes %q, want %q", when, got, want)
+			}
+			if n := strings.Count(p.log.String(), "journalctl complains"); n != warnings {
+				t.Errorf("%s: %d warnings, want %d:\n%s", when, n, warnings, p.log)
+			}
+		}
+		j.say <- "a is truncated, ignoring file"
+		expect("one", 1, "journal: a is truncated, ignoring file")
+		j.say <- "b is truncated, ignoring file"
+		j.say <- "a is truncated, ignoring file"
+		j.say <- "b is truncated, ignoring file"
+		time.Sleep(journalRetryMax)
+		expect("the latest, each logged once", 2, "journal: b is truncated, ignoring file")
+		j.end <- errDown
+		time.Sleep(journalRetryFirst + journalRetryMax)
+		expect("the next journalctl", 2)
+		j.say <- "b is truncated, ignoring file"
+		expect("the same from the next one", 3, "journal: b is truncated, ignoring file")
+		for i := range 2 * maxComplaints {
+			j.say <- fmt.Sprintf("complaint %d", i)
+		}
+		expect("ever new ones", 2+maxComplaints, fmt.Sprintf("journal: complaint %d", 2*maxComplaints-1))
 	})
 }
 
@@ -306,7 +412,7 @@ func TestJournal_clockWentBack(t *testing.T) {
 		// Read again from the lowest position on: no news.
 		j.end <- errDown
 		synctest.Wait()
-		time.Sleep(journalRetryFirst)
+		time.Sleep(journalRetryFirst + journalRetryMax) // the fault is a note until then
 		synctest.Wait()
 		expect("journalctl restarted", b, 2)
 
@@ -322,7 +428,7 @@ func TestJournal_clockWentBack(t *testing.T) {
 		// The old steps are read again and are none any more.
 		j.end <- errDown
 		synctest.Wait()
-		time.Sleep(journalRetryFirst)
+		time.Sleep(journalRetryFirst + journalRetryMax)
 		synctest.Wait()
 		expect("restarted after the steps", "", 2)
 		p.stop()

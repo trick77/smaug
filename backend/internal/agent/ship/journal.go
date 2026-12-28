@@ -4,6 +4,7 @@ import (
 	"context"
 	"log/slog"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/trick77/ship/kit/run"
@@ -16,6 +17,8 @@ const (
 	// journalRetryFirst doubles up to journalRetryMax: the waits after journalctl ended.
 	journalRetryFirst = 5 * time.Second
 	journalRetryMax   = time.Minute
+	// maxComplaints is how many different ones are logged and remembered.
+	maxComplaints = 100
 )
 
 // resumeOverlap is how far before the highest position the journal is read again at most, see journalFollower.since.
@@ -25,7 +28,7 @@ const resumeOverlap = 24 * time.Hour
 type JournalOptions struct {
 	Dir     string
 	Command string // "" = journal.DefaultCommand
-	// Follow is journal.Follow when nil. It calls Options.Entry and emit on its own goroutine.
+	// Follow is journal.Follow when nil. It calls Options.Entry and emit on the caller's goroutine.
 	Follow func(ctx context.Context, opt journal.Options, emit func(journal.Source, agentwire.Line) error) error
 }
 
@@ -38,11 +41,17 @@ type journalFollower struct {
 	status *status
 	log    *slog.Logger
 	begin  time.Time // where a journal without a position is read from
+	now    func() time.Time
 
 	sources map[string]*journalSource // by id, kept for good: the names are units and programs, few
-	read    bool                      // this journalctl gave an entry
-	outage  outage
-	wait    backoff
+
+	// Of the running journalctl: works says that it does, worked that it was called. Only works touches worked, outage
+	// and wait then, once, from whichever goroutine.
+	works  func()
+	worked bool
+	outage outage
+	wait   backoff
+	told   map[string]bool // the complaints logged, its goroutine's alone
 }
 
 // journalSource is how far one source is read.
@@ -58,7 +67,7 @@ func newJournalFollower(opt JournalOptions, p *Pipeline, begun time.Time) *journ
 		opt.Follow = journal.Follow
 	}
 	return &journalFollower{opt: opt, hub: p.opt.Hub, buf: p.buf, status: p.status, log: p.opt.Log,
-		begin: begun.Add(-p.opt.Backfill), sources: map[string]*journalSource{},
+		begin: begun.Add(-p.opt.Backfill), now: time.Now, worked: true, sources: map[string]*journalSource{},
 		outage: outage{log: p.opt.Log, broken: "reading the journal failed, retrying",
 			repaired: "reading the journal works again"},
 		wait: backoff{first: journalRetryFirst, limit: journalRetryMax}}
@@ -70,12 +79,7 @@ func (f *journalFollower) run(ctx context.Context) {
 		return
 	}
 	for {
-		f.read = false
-		for _, s := range f.sources {
-			s.high = time.Time{}
-		}
-		err := f.opt.Follow(ctx, journal.Options{Command: f.opt.Command, Dir: f.opt.Dir, Since: f.since(),
-			Entry: f.entry}, func(src journal.Source, l agentwire.Line) error { return f.line(ctx, src, l) })
+		err := f.follow(ctx)
 		if ctx.Err() != nil {
 			return
 		}
@@ -85,6 +89,50 @@ func (f *journalFollower) run(ctx context.Context) {
 			return
 		}
 	}
+}
+
+// follow runs one journalctl to its end. That it gives entries proves nothing: one that always dies at the same place
+// reads the old ones each time. It works once it has lived for journalRetryMax or given a line the hub does not have.
+func (f *journalFollower) follow(ctx context.Context) error {
+	for _, s := range f.sources {
+		s.high = time.Time{}
+	}
+	if f.worked { // else it is the same outage, with the same complaints
+		f.told = map[string]bool{}
+	}
+	f.worked = false
+	f.works = sync.OnceFunc(func() {
+		f.worked = true
+		f.status.journalWorks()
+		f.outage.end()
+		f.wait.reset()
+	})
+	f.status.journalComplains("")
+
+	alive, ended := context.WithCancel(ctx)
+	var watch sync.WaitGroup
+	watch.Go(func() {
+		if run.Sleep(alive, journalRetryMax) {
+			f.works()
+		}
+	})
+	err := f.opt.Follow(ctx, journal.Options{Command: f.opt.Command, Dir: f.opt.Dir, Since: f.since(),
+		Entry: f.status.journalReads, Complaint: f.complaint},
+		func(src journal.Source, l agentwire.Line) error { return f.line(ctx, src, l) })
+	ended()
+	watch.Wait()
+	return err
+}
+
+// complaint takes a line journalctl wrote to stderr while it goes on: it may have left a file out. Each text is logged
+// once, the agent's own log is collected too.
+func (f *journalFollower) complaint(line string) {
+	f.status.journalComplains(line)
+	if f.told[line] || len(f.told) == maxComplaints {
+		return
+	}
+	f.told[line] = true
+	f.log.Warn("journalctl complains", "stderr", line)
 }
 
 // fetchCursors asks the hub until it answers; false when ctx ended. Nothing is read before: it would be everything
@@ -131,7 +179,11 @@ func (f *journalFollower) source(src journal.Source) *journalSource {
 // lie below another one's position, so the lowest position counts. Not without a bound: a source that was silent for
 // weeks would make every start read weeks again. What that loses: the lines of a clock that went back by more than
 // resumeOverlap, if the agent restarts before they are sent.
+//
+// Never after now: a host that booted with its clock in 2040 leaves such a position, and from there journalctl shows
+// nothing, in silence (measured, systemd 257).
 func (f *journalFollower) since() time.Time {
+	now := f.now()
 	var low, high time.Time
 	for _, s := range f.sources {
 		if s.pos.IsZero() {
@@ -145,23 +197,20 @@ func (f *journalFollower) since() time.Time {
 		}
 	}
 	if low.IsZero() {
-		return f.begin
+		return earlier(f.begin, now)
 	}
+	low, high = earlier(low, now), earlier(high, now)
 	if bound := high.Add(-resumeOverlap); low.Before(bound) {
 		low = bound
 	}
 	return low.Truncate(time.Second)
 }
 
-// entry is told of every entry, line only of those that are shipped.
-func (f *journalFollower) entry() {
-	if f.read {
-		return
+func earlier(a, b time.Time) time.Time {
+	if a.Before(b) {
+		return a
 	}
-	f.read = true
-	f.status.journalReads()
-	f.outage.end()
-	f.wait.reset()
+	return b
 }
 
 // line pushes l if it is above its source's position. It waits while the buffer is full, and journalctl with it.
@@ -175,6 +224,7 @@ func (f *journalFollower) line(ctx context.Context, src journal.Source, l agentw
 		return err
 	}
 	s.pos = l.Pos()
+	f.works()
 	return nil
 }
 

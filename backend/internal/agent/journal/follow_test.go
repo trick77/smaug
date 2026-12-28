@@ -90,7 +90,8 @@ type shipped struct {
 
 func TestFollow_untilCancelled(t *testing.T) {
 	info, warn := doc(1, `"PRIORITY":"6","MESSAGE":"fine"`), doc(2, `"PRIORITY":"4","MESSAGE":"hot"`)
-	opt, dir := fake(t, info+"\nnot json\n"+warn+"\n", "", "")
+	container := doc(3, `"PRIORITY":"3","MESSAGE":"x","CONTAINER_ID":"0123456789ab"`)
+	opt, dir := fake(t, info+"\nnot json\n"+container+"\n"+warn+"\n", "", "")
 	read := 0
 	opt.Entry = func() { read++ }
 	ctx, cancel := context.WithCancel(waittest.Context(t))
@@ -107,15 +108,15 @@ func TestFollow_untilCancelled(t *testing.T) {
 	gone(t, dir)
 	want := []shipped{{Source{ID: "journal:journal", Name: "journal"}, agentwire.Line{TS: at(2), N: 16,
 		Stream: agentwire.StreamJournal, Text: "hot", Level: "warn"}}}
-	if !reflect.DeepEqual(got, want) || read != 3 {
-		t.Errorf("%d entries read, shipped %+v, want 3 and %+v", read, got, want)
+	if !reflect.DeepEqual(got, want) || read != 4 {
+		t.Errorf("%d entries read, shipped %+v, want 4 and %+v", read, got, want)
 	}
 	args, err := os.ReadFile(filepath.Join(dir, "args"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	if want := "-D " + dir + " --system --merge --follow --no-tail --all --since=@1798000000 -o json " +
-		"--output-fields=MESSAGE,PRIORITY,_SYSTEMD_UNIT,SYSLOG_IDENTIFIER,_COMM,_TRANSPORT"; strings.ReplaceAll(
+		"--output-fields=MESSAGE,PRIORITY,_SYSTEMD_UNIT,SYSLOG_IDENTIFIER,_COMM,_TRANSPORT,CONTAINER_ID,CONTAINER_ID_FULL"; strings.ReplaceAll(
 		string(args), "\n", " ") != want {
 		t.Errorf("arguments %q, want %q", args, want)
 	}
@@ -155,6 +156,40 @@ func TestFollow_journalctlEnds(t *testing.T) {
 				t.Errorf("Follow = %v after %d lines, want %q after %d", err, lines, tc.want, tc.lines)
 			}
 		})
+	}
+}
+
+// journalctl names a file it cannot read and waits on.
+func TestFollow_complains(t *testing.T) {
+	const ignored = "Journal file /j/system.journal uses an unsupported feature, ignoring file."
+	opt, dir := fake(t, "", ignored+"\n\n"+strings.Repeat("x", 2*stderrLine)+"\n", "")
+	lines, ended := make(chan string, 9), make(chan error, 1)
+	opt.Complaint = func(line string) { lines <- line }
+	ctx, cancel := context.WithCancel(waittest.Context(t))
+	defer cancel()
+	go func() { ended <- Follow(ctx, opt, func(Source, agentwire.Line) error { return nil }) }()
+	for _, want := range []string{ignored, strings.Repeat("x", stderrLine)} {
+		if got := waittest.Recv(t, "a complaint", lines); got != want {
+			t.Errorf("complaint %q, want %q", got, want)
+		}
+	}
+	cancel()
+	if err := waittest.Recv(t, "the end", ended); !errors.Is(err, context.Canceled) {
+		t.Errorf("Follow = %v, want it to run until cancelled", err)
+	}
+	gone(t, dir)
+}
+
+func TestStderr_pieces(t *testing.T) {
+	var got []string
+	s := &stderr{complaint: func(line string) { got = append(got, line) }}
+	for _, p := range []string{"on", "e\ntw", "o\nthree\ncut off"} {
+		if n, err := s.Write([]byte(p)); n != len(p) || err != nil {
+			t.Fatalf("Write = %d, %v", n, err)
+		}
+	}
+	if want := []string{"one", "two", "three"}; !reflect.DeepEqual(got, want) || s.String() != "one two three cut off" {
+		t.Errorf("complaints %q and the end %q, want %q", got, s, want)
 	}
 }
 

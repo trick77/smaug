@@ -32,7 +32,7 @@ func BenchmarkRedact(b *testing.B) {
 			b.ReportAllocs()
 			b.SetBytes(int64(len(bc.text)))
 			for b.Loop() {
-				redact(bc.text)
+				Redact(bc.text)
 			}
 		})
 	}

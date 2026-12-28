@@ -480,7 +480,7 @@ func journalOf(name string, lines ...agentwire.Line) agentwire.ContainerLines {
 		Lines: lines}
 }
 
-// A journal line's level is the agent's, never the hub's guess; only an ECS line names its own.
+// A journal line's level is the agent's, never the hub's guess; only an ECS line may name its own.
 func TestConvert_journal(t *testing.T) {
 	const n = 1 << 40
 	for _, tt := range []struct{ name, text, level, want, format string }{
@@ -491,7 +491,10 @@ func TestConvert_journal(t *testing.T) {
 		{"none", "ERROR x", "", "", "raw"},
 		{"unknown", "ERROR x", "loud", "", "raw"},
 		{"ECS", ecs(`,"log.level":"error"`), "info", "error", "ecs"},
-		{"ECS without a level", ecs(""), "info", "", "ecs"},
+		{"ECS without a level", ecs(""), "error", "error", "ecs"},
+		{"ECS with another logger's level", ecs(`,"level":"warn"`), "WARNING", "warn", "ecs"},
+		{"ECS, no level at all", ecs(""), "", "", "ecs"},
+		{"ECS, no room for one more field", ecs("," + leaves(0, logdb.MaxFields-hubFields)), "error", "", "ecs"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			for _, at := range []int{0, n + 3} {
