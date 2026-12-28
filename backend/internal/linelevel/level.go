@@ -63,7 +63,7 @@ func Spellings(level string) []string {
 // Raw finds the level a line without the common log format names at its beginning, by its canonical name, or "".
 // The first one wins. Nothing behind a quote counts: there stands what others wrote, a URL or a message.
 func Raw(text string) string {
-	level := firstLevel(levelHead(text), true)
+	level := firstLevel(levelHead(text))
 	// The user name of an access log stands before the first quote, a client picks it, and it may be long.
 	if level != "" && accessDate.MatchString(text) {
 		return ""
@@ -71,21 +71,31 @@ func Raw(text string) string {
 	return level
 }
 
-// Stated is the level a text names in a place of its own, for a reader that has another source to weigh it against.
-// Structured: a JSON object's log.level, level or lvl, else level= or [LEVEL] as Raw finds them. Else it is a bare word,
-// and only the text's very first: any later one may be a client's.
+// Stated is the level a text names where no client can write, for a reader that has another source to weigh it against.
+// Structured: a JSON object's log.level, level or lvl, a level= with nothing but key=value pairs before it, or a
+// [LEVEL] with at most a time before it. Else it is a bare word, in the same place as [LEVEL].
 func Stated(text string) (level string, structured bool) {
-	if ecs, plain := ofJSON(text); ecs != "" || plain != "" {
+	if ecs, plain := ofJSON(text, statedName); ecs != "" || plain != "" {
 		return cmp.Or(ecs, plain), true
 	}
-	level, structured = firstLevel(levelHead(text), false), true
+	head := cleanHead(text)
+	level, structured = logfmtLevel(head), true
 	if level == "" {
-		level, structured = leadingLevel(cleanHead(text)), false
+		level, structured = leadingLevel(head)
 	}
-	if level != "" && accessDate.MatchString(text) { // see Raw
+	if level == "" || accessDate.MatchString(text) { // see Raw
 		return "", false
 	}
-	return level, structured && level != ""
+	return level, structured
+}
+
+// statedName is Named, and knows syslog's names and the short ones too. Not for the hub: its patterns' ids hang on Named.
+func statedName(name string) string {
+	upper := strings.ToUpper(name)
+	if upper == "EMERGENCY" {
+		return Error
+	}
+	return cmp.Or(Named(name), levelNamed(upper))
 }
 
 // Above reports whether the canonical level a is more severe than b. An unknown one is above none.
@@ -120,15 +130,89 @@ func cleanHead(text string) string {
 	return head
 }
 
-// leadingLevel is the one the first word stands for.
-func leadingLevel(s string) string {
-	s = strings.TrimLeft(s, " \t\r\n")
-	level, _ := levelAt(s, 0, lettersEnd(s, 0), ' ')
-	return level
+const space = " \t\r\n"
+
+// logfmtLevel is the level= or lvl= among the key=value pairs s begins with. Anything else ends them.
+func logfmtLevel(s string) string {
+	for {
+		s = strings.TrimLeft(s, space)
+		key, rest, ok := strings.Cut(s, "=")
+		if !ok || key == "" || strings.ContainsFunc(key, notInKey) {
+			return ""
+		}
+		var value string
+		if strings.HasPrefix(rest, `"`) {
+			end := quoteEnd(rest)
+			if end < 0 || end < len(rest) && !strings.ContainsRune(space, rune(rest[end])) {
+				return ""
+			}
+			value, s = rest[1:end-1], rest[end:]
+		} else {
+			end := strings.IndexAny(rest, space)
+			if end < 0 {
+				end = len(rest)
+			}
+			value, s = rest[:end], rest[end:]
+		}
+		if key == "level" || key == "lvl" {
+			if level := levelNamed(strings.ToUpper(value)); level != "" {
+				return level
+			}
+		}
+	}
 }
 
-// firstLevel is the first level in s; bare words count only if asked for.
-func firstLevel(s string, bare bool) string {
+func notInKey(r rune) bool {
+	return (r < 'a' || r > 'z') && (r < 'A' || r > 'Z') && !strings.ContainsRune("0123456789_.-", r)
+}
+
+// quoteEnd returns the end of the quoted string s begins with, -1 when it is not closed.
+func quoteEnd(s string) int {
+	for i := 1; i < len(s); i++ {
+		switch s[i] {
+		case '\\':
+			i++
+		case '"':
+			return i + 1
+		}
+	}
+	return -1
+}
+
+// leadingLevel is the one the first word stands for, with nothing but digits and punctuation before it, or the T and Z
+// of a time.
+func leadingLevel(s string) (level string, structured bool) {
+	before := byte(' ')
+	for i := 0; i < len(s); {
+		c := s[i]
+		if c == '"' || c == '\'' || c >= utf8.RuneSelf {
+			return "", false
+		}
+		if !isLetter(c) {
+			before = c
+			i++
+			continue
+		}
+		end := lettersEnd(s, i)
+		if word := s[i:end]; word == "T" || word == "Z" {
+			before = c
+			i = end
+			continue
+		}
+		if end < len(s) && s[end] == '=' { // logfmtLevel's
+			return "", false
+		}
+		level, structured = levelAt(s, i, end, before)
+		if !structured && !strings.ContainsRune(space+"|:])>", rune(before)) { // a part of something
+			return "", false
+		}
+		return level, structured
+	}
+	return "", false
+}
+
+// firstLevel is the first level in s, a bare word too.
+func firstLevel(s string) string {
 	before := byte(' ')
 	for i := 0; i < len(s); {
 		c := s[i]
@@ -141,7 +225,7 @@ func firstLevel(s string, bare bool) string {
 			continue
 		}
 		end := lettersEnd(s, i)
-		if level, structured := levelAt(s, i, end, before); level != "" && (structured || bare) {
+		if level, _ := levelAt(s, i, end, before); level != "" {
 			return level
 		}
 		before = s[end-1]
@@ -245,16 +329,17 @@ func controlEnd(s string, i int) int {
 // OfJSON is the canonical level of the log.level member, flat or nested, of a line that is one JSON object, else "".
 // The last member wins, but null or an object is no value: so the hub's ingest reads an ECS line too.
 func OfJSON(text string) string {
-	level, _ := ofJSON(text)
+	level, _ := ofJSON(text, Named)
 	return level
 }
 
 // ofJSON is OfJSON's level and that of the top-level member level or lvl, as other loggers write it.
-func ofJSON(text string) (ecs, plain string) {
+// named reads their values.
+func ofJSON(text string, named func(string) string) (ecs, plain string) {
 	if !strings.HasPrefix(strings.TrimLeft(text, " \t\r\n"), "{") { // spares plain text the JSON scanner
 		return "", ""
 	}
-	r := reader{dec: jsontext.NewDecoder(bytes.NewBufferString(text),
+	r := reader{named: named, dec: jsontext.NewDecoder(bytes.NewBufferString(text),
 		jsontext.AllowDuplicateNames(true), jsontext.AllowInvalidUTF8(true))}
 	if !r.object("log.level", "log") {
 		return "", ""
@@ -268,6 +353,7 @@ func ofJSON(text string) (ecs, plain string) {
 
 // reader looks for the level in one JSON line.
 type reader struct {
+	named func(string) string
 	dec   *jsontext.Decoder
 	buf   []byte // for unescaping
 	level string // found so far
@@ -300,7 +386,7 @@ func (r *reader) object(levelName, parent string) bool {
 			val, err := r.dec.ReadValue()
 			if ok = err == nil; ok {
 				r.unquote(val)
-				r.plain = levelNamed(strings.ToUpper(string(r.buf))) // as in logfmt: trace and notice too
+				r.plain = r.named(string(r.buf))
 			}
 		default:
 			ok = r.dec.SkipValue() == nil
@@ -322,7 +408,7 @@ func (r *reader) value() bool {
 	r.level = ""
 	if val.Kind() == jsontext.KindString {
 		r.unquote(val)
-		r.level = Named(string(r.buf))
+		r.level = r.named(string(r.buf))
 	}
 	return true
 }

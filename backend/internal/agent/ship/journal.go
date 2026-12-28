@@ -59,7 +59,7 @@ type journalSource struct {
 	source
 	pos  agentwire.Cursor // in the buffer or stored
 	high time.Time        // the highest timestamp this journalctl gave
-	mark time.Time        // the clock went back behind it, and no line is past it yet; else zero
+	mark time.Time        // the position the clock is behind, told of, and no line is past it yet; else zero
 }
 
 func newJournalFollower(opt JournalOptions, p *Pipeline, begun time.Time) *journalFollower {
@@ -177,8 +177,11 @@ func (f *journalFollower) source(src journal.Source) *journalSource {
 //
 // The positions are per source, but journalctl selects by time. After the clock went back a source's unsent lines may
 // lie below another one's position, so the lowest position counts. Not without a bound: a source that was silent for
-// weeks would make every start read weeks again. What that loses: the lines of a clock that went back by more than
-// resumeOverlap, if the agent restarts before they are sent.
+// weeks would make every start read weeks again.
+//
+// What that loses when the agent restarts before they are sent, after the clock went back: the lines of a step over
+// resumeOverlap; and, however small the step, those of a source the hub has no cursor for yet, below the lowest position
+// or now. Accepted.
 //
 // Never after now: a host that booted with its clock in 2040 leaves such a position, and from there journalctl shows
 // nothing, in silence (measured, systemd 257).
@@ -218,6 +221,7 @@ func (f *journalFollower) line(ctx context.Context, src journal.Source, l agentw
 	s := f.source(src)
 	f.watchClock(s, l.TS)
 	if !s.pos.Less(l.Pos()) {
+		f.watchFuture(s, l.TS)
 		return nil
 	}
 	if err := f.buf.push(ctx, &s.source, l); err != nil {
@@ -226,6 +230,20 @@ func (f *journalFollower) line(ctx context.Context, src journal.Source, l agentw
 	s.pos = l.Pos()
 	f.works()
 	return nil
+}
+
+// watchFuture notes when a line is dropped for a position the clock has yet to reach: left by a clock that was ahead
+// before this agent started, so watchClock sees no step. A line from the future itself is only read again.
+func (f *journalFollower) watchFuture(s *journalSource, ts time.Time) {
+	now := f.now()
+	if !s.pos.TS.After(now) || ts.After(now) || s.mark.Equal(s.pos.TS) {
+		return
+	}
+	s.mark = s.pos.TS
+	note := "stored position lies in the future at " + s.mark.Format(time.RFC3339Nano) +
+		": lines are dropped until the clock catches up"
+	f.status.journalWentBack(s.id, s.name+": "+note)
+	f.log.Warn("a journal source's "+note, "source", s.name)
 }
 
 // watchClock notes when a source's timestamps go back behind its position: the hub drops its lines until they are past

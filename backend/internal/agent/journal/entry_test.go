@@ -60,6 +60,20 @@ func TestLevel(t *testing.T) {
 		"first word raises":                       {"6", "ERROR: disk full", "error"},
 		"first word is no less than the priority": {"3", "INFO: all good", "error"},
 		"brackets over info":                      {"6", "[ERROR] x", "error"},
+		"client's logfmt, err": {"3", "error: maximum authentication attempts exceeded for invalid user level=debug from 1.2.3.4",
+			"error"},
+		"client's brackets, err": {"3", "error: maximum authentication attempts exceeded for invalid user [DEBUG] from 1.2.3.4",
+			"error"},
+		"client's logfmt, info":        {"6", "Invalid user level=error from 1.2.3.4", ""},
+		"client's brackets, info":      {"6", "Invalid user [ERROR] from 1.2.3.4", ""},
+		"dockerd":                      {"6", `time="2026-12-28T10:00:01Z" level=error msg=x`, "error"},
+		"brackets behind a time":       {"6", "2026-12-28 10:00:01 [ERROR] x", "error"},
+		"logfmt, level first":          {"6", "level=warn msg=x", "warn"},
+		"word behind a time raises":    {"6", "2026-12-28 10:00:01 ERROR x", "error"},
+		"word behind a time, no less":  {"3", "2026-12-28 10:00:01 INFO x", "error"},
+		"json, masked in the middle":   {"6", `{"level":"error","msg":"hook failed: COMMAND=/usr/bin/x"}`, "error"},
+		"syslog's name in ecs":         {"6", `{"@timestamp":"2026-12-28T10:00:00Z","log.level":"alert","message":"db gone"}`, "error"},
+		"syslog's lower name over err": {"3", `{"log.level":"notice","message":"x"}`, ""},
 	} {
 		_, lines := convert(t, `"PRIORITY":`+quoted(tc.priority)+`,"MESSAGE":`+quoted(tc.message))
 		got := ""
@@ -141,6 +155,21 @@ func TestText(t *testing.T) {
 		"audit quoted":     {`"_TRANSPORT":"audit"`, `proctitle="ls -psecret" a=1`, "proctitle=<masked> a=1"},
 		"audit cut off":    {`"_TRANSPORT":"audit"`, `proctitle="ls -psec`, "proctitle=<masked>"},
 		"audit last":       {`"_TRANSPORT":"audit"`, `a proctitle=6C73`, "a proctitle=<masked>"},
+		"json": {`"_COMM":"x"`, `{"level":"error","msg":"hook failed: COMMAND=/usr/bin/x"}`,
+			`{"level":"error","msg":"hook failed: COMMAND=<masked>`},
+		"not the word COMMAND": {`"_COMM":"x"`, "SUBCOMMAND=a DB_COMMAND=b 2COMMAND=c", "SUBCOMMAND=a DB_COMMAND=b 2COMMAND=c"},
+		"the word behind one":  {`"_COMM":"x"`, "SUBCOMMAND=a COMMAND=b\nc", "SUBCOMMAND=a COMMAND=<masked>"},
+		"systemd-run": {`"SYSLOG_IDENTIFIER":"systemd"`, "Failed to start run-u123.service - /usr/bin/mysql -psecret.",
+			"Failed to start run-u123.service - <masked>"},
+		"systemd-run, by program": {`"_COMM":"systemd"`, "Failed to start run-p812-i4711.service - mysql -psecret.",
+			"Failed to start run-p812-i4711.service - <masked>"},
+		"systemd-run, scope": {`"_COMM":"systemd"`, "Failed to start run-r0f3a9c.scope - mysql -psecret.",
+			"Failed to start run-r0f3a9c.scope - <masked>"},
+		"systemd, a unit of its own": {`"_COMM":"systemd"`, "Failed to start run-upgrade.service - Upgrade all.",
+			"Failed to start run-upgrade.service - Upgrade all."},
+		"systemd-run, no description": {`"_COMM":"systemd"`, "run-u1.service: Failed with result 'exit-code'.",
+			"run-u1.service: Failed with result 'exit-code'."},
+		"like systemd's": {`"_COMM":"x"`, "run-u1.service - a", "run-u1.service - a"},
 	} {
 		_, lines := convert(t, `"PRIORITY":"3","MESSAGE":`+quoted(tc.message)+","+tc.fields)
 		if len(lines) != 1 || lines[0].Text != tc.want || lines[0].Masked != (tc.want != tc.message) {

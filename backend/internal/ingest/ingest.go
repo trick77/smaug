@@ -181,9 +181,10 @@ func newParser() *parser {
 func (p *parser) parse(l agentwire.Line, journal bool) logdb.Record {
 	if rec, ok := p.parseECS(l); ok {
 		rec.Fields["format"] = formatECS
-		// The agent shipped the entry for its priority or a level outside ECS. One field more than hubFields counts.
-		if level := linelevel.Named(l.Level); journal && level != "" && rec.Fields["log.level"] == "" &&
-			len(rec.Fields) <= logdb.MaxFields-hubFields {
+		// The agent shipped the entry for its priority, a level outside ECS or one only it knows (syslog's "alert").
+		own, has := rec.Fields["log.level"]
+		if level := linelevel.Named(l.Level); journal && level != "" && linelevel.Named(own) == "" &&
+			(has || len(rec.Fields) <= logdb.MaxFields-hubFields) { // one field more than hubFields counts
 			rec.Fields["log.level"] = level
 		}
 		return rec
