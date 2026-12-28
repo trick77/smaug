@@ -108,6 +108,20 @@ func TestLogs_params(t *testing.T) {
 	}
 }
 
+func TestLogs_streamParam(t *testing.T) {
+	fx, logs := logFixture(t)
+	for i, stream := range []string{"stdout", "stderr", "journal"} {
+		fx.admin(t, logsPath("stream", stream), &logPage{})
+		if len(logs.got) != i+1 || logs.got[i].Stream != stream {
+			t.Fatalf("stream=%s: the store was asked for %+v", stream, logs.got)
+		}
+	}
+	rec := fx.adminGet(logsPath("stream", "x"))
+	if rec.Code != http.StatusBadRequest || !strings.Contains(rec.Body.String(), "stdout, stderr or journal") {
+		t.Errorf("stream=x = %d %s, want 400 with the three names", rec.Code, rec.Body)
+	}
+}
+
 // The answer says what was applied: a caller that named nothing must see that quieter lines were left out.
 func TestLogs_defaults(t *testing.T) {
 	fx, logs := logFixture(t) // it is 10:00

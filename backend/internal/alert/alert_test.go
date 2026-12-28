@@ -160,7 +160,7 @@ func (fx *fixture) wait(d time.Duration) {
 func (fx *fixture) line(level, template string, enrolled time.Time) string {
 	fx.t.Helper()
 	ids, err := fx.patterns.Assign(fx.t.Context(), []pattern.Candidate{{App: "flow", Level: level,
-		Template: template, Time: time.Now()}}, pattern.Arrival{Silent: fx.n.SilentPatterns(enrolled)})
+		Template: template, Time: time.Now(), Arrival: pattern.Arrival{Silent: fx.n.SilentPatterns(enrolled)}}})
 	if err != nil {
 		fx.t.Fatal(err)
 	}

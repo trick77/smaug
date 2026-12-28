@@ -301,7 +301,7 @@ func TestConvert_corners(t *testing.T) {
 			if len(tt.text) > agentwire.MaxLineBytes {
 				t.Fatalf("test line of %d bytes is over the limit itself", len(tt.text))
 			}
-			rec := newParser().parse(line(t0, 0, tt.text))
+			rec := newParser().parse(line(t0, 0, tt.text), false)
 			want := logdb.Record{Msg: tt.text, Fields: map[string]string{"format": "raw"}}
 			if tt.fields != nil {
 				want = logdb.Record{Msg: "m", Fields: maps.Clone(tt.fields)}
@@ -468,6 +468,74 @@ func TestConvert_stream(t *testing.T) {
 		if got := Convert("h", batch(container("c", l)), nil).Records[0].Fields["stream"]; got != want {
 			t.Errorf("stream %q stored as %q, want %q", in, got, want)
 		}
+	}
+}
+
+// journalOf is a journal source with these lines.
+func journalOf(name string, lines ...agentwire.Line) agentwire.ContainerLines {
+	for i := range lines {
+		lines[i].Stream = agentwire.StreamJournal
+	}
+	return agentwire.ContainerLines{ID: agentwire.JournalIDPrefix + name, Name: name, Runtime: agentwire.RuntimeJournal,
+		Lines: lines}
+}
+
+// A journal line's level is the agent's, never the hub's guess; only an ECS line names its own.
+func TestConvert_journal(t *testing.T) {
+	const n = 1 << 40
+	for _, tt := range []struct{ name, text, level, want, format string }{
+		{"logfmt", `time="2026-12-24T10:00:00Z" level=error msg="x"`, "error", "error", "raw"},
+		{"no level word", "Started a unit.", "warn", "warn", "raw"},
+		{"another spelling", "x", "WARNING", "warn", "raw"},
+		{"the agent's wins over the text's", "ERROR x", "info", "info", "raw"},
+		{"none", "ERROR x", "", "", "raw"},
+		{"unknown", "ERROR x", "loud", "", "raw"},
+		{"ECS", ecs(`,"log.level":"error"`), "info", "error", "ecs"},
+		{"ECS without a level", ecs(""), "info", "", "ecs"},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			for _, at := range []int{0, n + 3} {
+				l := line(t0, at, tt.text)
+				l.Level = tt.level
+				rec := Convert("h", batch(journalOf("docker.service", l)), nil).Records[0]
+				level, has := rec.Fields["log.level"]
+				if level != tt.want || has != (tt.want != "") || rec.Fields["format"] != tt.format {
+					t.Errorf("n %d: level %q (%v) as %s, want %q as %s", at, level, has, rec.Fields["format"], tt.want, tt.format)
+				}
+				if rec.Fields["stream"] != "journal" || rec.Fields["container"] != "docker.service" ||
+					rec.Fields["container_id"] != "journal:docker.service" {
+					t.Errorf("n %d: fields = %v", at, rec.Fields)
+				}
+			}
+		})
+	}
+}
+
+// Journal[i] stays Records[i]'s with lines dropped in between, and a container's line gets no level from Line.Level.
+func TestConvert_journalMarks(t *testing.T) {
+	odd := line(t0, 1, "x")
+	odd.Level = "error"
+	res := Convert("h", batch(container("c", line(t0, 0, "a"), odd),
+		journalOf("kernel", line(t0, 8, ""), line(t0, 16, "b"), line(t0, 16, "b")), container("d", line(t0, 0, "c"))), nil)
+	if want := []bool{false, false, true, false}; !reflect.DeepEqual(res.Journal, want) || len(res.Records) != len(want) {
+		t.Errorf("%d records with journal = %v, want %v", len(res.Records), res.Journal, want)
+	}
+	if level, has := res.Records[1].Fields["log.level"]; has {
+		t.Errorf("a container's line got the level %q", level)
+	}
+}
+
+func TestConvert_journalCursor(t *testing.T) {
+	const n = 1 << 40
+	id := agentwire.JournalIDPrefix + "kernel"
+	in := batch(journalOf("kernel", line(t0, n, "a"), line(t0, n+1, "b"), line(t0, n+80, "c"), line(t0, n+80, "c")))
+	res := Convert("h", in, map[string]agentwire.StreamCursors{id: {Stdout: agentwire.Cursor{TS: t0, N: n}}})
+	want := map[string]agentwire.StreamCursors{id: {Stdout: agentwire.Cursor{TS: t0, N: n + 80}}}
+	if res.Stored != 2 || res.Duplicate != 2 || !reflect.DeepEqual(res.Cursors, want) {
+		t.Errorf("stored %d, %d duplicate, cursors %v; want 2, 2, %v", res.Stored, res.Duplicate, res.Cursors, want)
+	}
+	if again := Convert("h", in, res.Cursors); again.Stored != 0 || again.Duplicate != 4 {
+		t.Errorf("again: stored %d, %d duplicate, want 0 and 4", again.Stored, again.Duplicate)
 	}
 }
 

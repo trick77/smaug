@@ -58,7 +58,11 @@ func (a *api) postHello(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, http.StatusBadRequest, msg)
 		return
 	}
-	err := a.d.Store.PutHello(r.Context(), h.ID, toStore(hello), a.d.Now())
+	now := a.d.Now()
+	err := a.d.Store.PutHello(r.Context(), h.ID, toStore(hello), now)
+	if err == nil && hello.Journal && h.JournalSince == nil {
+		err = a.d.Store.SetJournalSince(r.Context(), h.ID, now)
+	}
 	if errors.Is(err, store.ErrNoHost) {
 		unauthorized(w) // removed since the token was looked up
 		return

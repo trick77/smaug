@@ -32,6 +32,8 @@ type Hello struct {
 	Hostname     string      `json:"hostname"`         // display only, never identity
 	Containers   []Container `json:"containers"`       // nil = no socket answered, the hub keeps what it has
 	Errors       []string    `json:"errors,omitempty"` // collection faults, shown on the host
+	// Journal says that the agent reads the host's journal: true once journalctl delivered a first entry.
+	Journal bool `json:"journal,omitempty"`
 }
 
 // Container is one running container.

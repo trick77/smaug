@@ -92,6 +92,45 @@ func TestPutHello_containers(t *testing.T) {
 	}
 }
 
+func TestSetJournalSince(t *testing.T) {
+	s, ctx := open(t), t.Context()
+	for _, name := range []string{"web1", "web2"} {
+		if err := s.AddHost(ctx, name, []byte(name), now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	host := func(name string) Host {
+		t.Helper()
+		h, ok, err := s.HostByToken(ctx, []byte(name))
+		if err != nil || !ok {
+			t.Fatalf("HostByToken = %v, %v", ok, err)
+		}
+		return h
+	}
+	h := host("web1")
+	if h.JournalSince != nil {
+		t.Errorf("journal since %v before it was set", h.JournalSince)
+	}
+	first := now.Add(time.Hour)
+	for _, at := range []time.Time{first, first.Add(time.Hour)} {
+		if err := s.SetJournalSince(ctx, h.ID, at); err != nil {
+			t.Fatal(err)
+		}
+		if got := host("web1").JournalSince; got == nil || !got.Equal(first) {
+			t.Errorf("set at %v: journal since %v, want %v", at, got, first)
+		}
+	}
+	if got := host("web2").JournalSince; got != nil {
+		t.Errorf("another host's journal since %v", got)
+	}
+	if err := s.DeleteHost(ctx, "web1"); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetJournalSince(ctx, h.ID, first); !errors.Is(err, ErrNoHost) {
+		t.Errorf("SetJournalSince of a removed host = %v, want ErrNoHost", err)
+	}
+}
+
 // A list stored before containers had id, excluded and error still reads.
 func TestHosts_oldContainerJSON(t *testing.T) {
 	s, ctx := open(t), t.Context()
