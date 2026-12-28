@@ -1,0 +1,18 @@
+# Override of compose.yaml: the agent reads the host's systemd journal too. Only its lines at warning and above leave the
+# host. Switched on in .env, next to JOURNAL_DIR and JOURNAL_GID:
+#
+#   COMPOSE_FILE=compose.yaml:compose.journal.yaml
+services:
+  smaug-agent:
+    # Added to the docker group of compose.yaml. The journal's files are root:systemd-journal 0640.
+    group_add:
+      - "${JOURNAL_GID:?set JOURNAL_GID in .env, see .env.example}"
+    volumes:
+      # Long syntax for create_host_path: the short one creates a missing directory on the host, and journald with
+      # Storage=auto takes an existing /var/log/journal as the order to write to disk from then on.
+      - type: bind
+        source: ${JOURNAL_DIR:?set JOURNAL_DIR in .env, see .env.example}
+        target: /host/journal
+        read_only: true
+        bind:
+          create_host_path: false

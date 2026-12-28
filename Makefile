@@ -1,4 +1,4 @@
-.PHONY: bench build dev fe-build test tidy up
+.PHONY: agent-image-check bench build dev fe-build test tidy up
 
 tidy:
 	cd backend && go mod tidy
@@ -28,6 +28,11 @@ dev:
 # The whole stack from this checkout in containers, on http://localhost:8140.
 up:
 	docker compose -f compose.dev.yaml up --build
+
+# Whether the agent's image can read a journal. Not in the gate: an image build costs minutes on every push. Run it after
+# touching the agent's stages in backend/Containerfile.
+agent-image-check:
+	./scripts/agent-image-check.sh
 
 # ship:begin (owned by ship init)
 # The gate: everything CI checks, configured in ship.yaml. ship's branch stable (the newest master its CI passed), as

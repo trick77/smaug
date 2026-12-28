@@ -26,9 +26,37 @@ FROM gosrc AS agent-build
 ARG VERSION=dev
 RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w -X github.com/trick77/ship/kit/version.Version=${VERSION}" -o /out/smaug-agent ./cmd/smaug-agent
 
+# --- Agent: journalctl, which reads the host's journal ---
+# base, not static: journalctl needs glibc. The Go binary does not.
+FROM gcr.io/distroless/base-debian13:nonroot AS agent-base
+
+# The same Debian release as the base, or the libraries do not fit its glibc.
+FROM debian:13-slim AS journalctl
+RUN apt-get update && apt-get install -y --no-install-recommends \
+	systemd libgcrypt20 liblz4-1 liblzma5 libzstd1
+# Into /tree under their Debian paths, so that no LD_LIBRARY_PATH and no
+# ld.so.cache is needed: libsystemd-shared stands in journalctl's RUNPATH, the
+# others in ld.so's default directory. What the base holds is left out, its libc
+# must match its own ld.so.
+# The four by name are loaded by dlopen: ldd does not show that, and without them
+# journalctl starts but cannot read a compressed entry (gcrypt: sealed journals).
+# /lib is a link to /usr/lib: a copy under /lib would replace the base's link.
+RUN --mount=type=bind,from=agent-base,target=/base set -eu; \
+	cd /usr/lib/*-linux-gnu*/; \
+	set -- /usr/bin/journalctl "$PWD"/systemd/libsystemd-shared-*.so \
+		"$PWD/libgcrypt.so.20" "$PWD/liblz4.so.1" "$PWD/liblzma.so.5" "$PWD/libzstd.so.1"; \
+	ldd "$@" > /ldd; \
+	if grep 'not found' /ldd; then exit 1; fi; \
+	libs="$(awk '$2 == "=>" { print $3 }' /ldd | sed 's,^/lib/,/usr/lib/,' | sort -u)"; \
+	mkdir /tree; \
+	for file in "$@" $libs; do \
+		if [ ! -e "/base$file" ]; then cp -L --parents "$file" /tree; fi; \
+	done
+
 # --- Agent: runtime ---
 # No EXPOSE: the agent only calls out and listens on nothing.
-FROM gcr.io/distroless/static-debian13:nonroot AS smaug-agent
+FROM agent-base AS smaug-agent
+COPY --from=journalctl /tree/ /
 COPY --from=agent-build /out/smaug-agent /smaug-agent
 # distroless nonroot's own uid, never 1000 (the host's first user).
 USER 65532:65532

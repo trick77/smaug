@@ -10,6 +10,8 @@
 #
 # It collects the log of every container on the host; the label `smaug.exclude=true` takes one out. Labels are fixed when
 # a container is created: set it in that service's compose file and re-create.
+#
+# The host's own journal (systemd, dockerd, the kernel) as well: compose.journal.yaml.
 services:
   smaug-agent:
     image: ghcr.io/trick77/smaug-agent:latest
