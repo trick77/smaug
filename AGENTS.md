@@ -5,7 +5,7 @@ Collects the app logs of self-hosted services (netra, ipverse-core, trakk, flow,
 ## Components
 
 - `backend/cmd/smaug`: the hub binary, kept thin (excluded from coverage).
-- `backend/cmd/smaug-agent`: one per host, reads the Docker socket; own image `smaug-agent`.
+- `backend/cmd/smaug-agent`: one per host, reads the Docker socket and the host's systemd journal; own image `smaug-agent`, which carries `journalctl`.
 - `ui/`: React + Vite, built into `backend/web/dist` and embedded in the binary.
 - VictoriaLogs (container) holds the log lines, SQLite `app.db` the hub's own state.
 
@@ -20,6 +20,7 @@ Collects the app logs of self-hosted services (netra, ipverse-core, trakk, flow,
 - Read API for scripts and agents: `docs/api.md`, opened by API tokens (`api_…`, made under Settings).
 - Common log format: ECS Logging as `kit/logging`'s `ECS` writes it (kit's `ecs.go` holds the field names), app fields under `labels`; other containers' lines stay raw, of them the hub reads only the level.
 - ipverse-core runs as `docker compose run --rm`: such a container's logs are gone when it ends, so the agent must follow containers live, never collect afterwards; hence also one read on `die`. Under ~20 ms of life it is lost: Docker answers 409 while removing it.
+- The agent also follows the host's system journal (not `user-*.journal`) and ships its entries at warning and above: each unit is an app (`docker.service`, `kernel`, `sudo`), stream `journal`. Off while the journal is not mounted (`deploy/agent/compose.journal.yaml`).
 
 ## Rules
 
@@ -30,7 +31,9 @@ Collects the app logs of self-hosted services (netra, ipverse-core, trakk, flow,
 - No README, no LICENSE on purpose.
 - UI name is "Smaug" (capital S) wherever it is visible; repo, module and image stay lowercase.
 - `docs/schema.md` = `TestSchemaDoc` golden (in `backend/`: `SCHEMADOC_UPDATE=1 go test ./... -run TestSchemaDoc`); regen after a migration or model.go change. model.go holds only row types, each with its `Table:` line.
-- Agent binary imports only `internal/agent/...` and `internal/agentwire` of this module (shared go.mod: the compiler would link SQLite in silently); gated by `scripts/agent-imports.sh`.
+- Agent binary imports only `internal/agent/...`, `internal/agentwire` and `internal/linelevel` of this module (shared go.mod: the compiler would link SQLite in silently); gated by `scripts/agent-imports.sh`.
+- Agent's image stages touched → `make agent-image-check`. Not in the gate: an image build per push costs minutes.
+- Journal fixtures come from real systemd (`scripts/journal-fixtures.sh`), never from a Go writer: it would mirror the reader's mistakes.
 - `make bench` measures the log path, per stage and end to end (`lines/s`). An optimisation leaves `testdata/*.golden` untouched; `GOLDEN_UPDATE=1` only for a deliberate behaviour change.
 
 ## Why it is this way
@@ -51,6 +54,18 @@ Collects the app logs of self-hosted services (netra, ipverse-core, trakk, flow,
 - Position = `(timestamp, n)` per container AND stream, n counts equal timestamps. Docker 29 delivers stdout/stderr out of order to each other (up to 28 ms; seconds for a slowly written >16 KiB line, all pieces carry the first's timestamp), never within a stream. A per-container cursor dropped those as duplicates.
 - Resume from the whole second, one minute before the newer stream cursor: starting inside equal timestamps restarts n at 0; the minute covers cross-stream lateness.
 - Docker's `since`: inclusive, exact to the ns. json-file/local cut lines at 16384 bytes; pieces stay unjoined (ECS lines never exceed 16 KiB).
+- Journal: `journalctl` as a child process over an own reader of the file format (owner's choice). The fleet's files are `COMPRESSED-ZSTD KEYED-HASH COMPACT` (measured, Debian 13, systemd 257): an own reader would need compact layout, zstd/lz4/xz, rotation and half-written entries from day one. `sdjournal` needs cgo, the only pure-Go reader had 20 stars, journal-gatewayd would be a package and a unit by hand per host. Price: agent image on `distroless/base` with Debian's journalctl and libraries (18 → 63 MB), C code next to the Docker socket, its fixes only with a rebuilt image.
+- journalctl loads lz4, xz, zstd and gcrypt by `dlopen`: `ldd` does not show them, without liblz4 an lz4 journal fails with "Operation not supported" (measured). Libraries stay under Debian's paths: `libsystemd-shared` is found by RUNPATH, the rest by ld.so's default path, no `ld.so.cache` needed.
+- `--merge`: without it `--follow` shows only the newest boot, even with `--since` (measured, 257); `--system` still keeps `user-*.journal` out. But with it journalctl waits in silence on a directory without files, so the agent looks for `system*.journal` itself. `--all`: without it a message over 4096 bytes comes as null.
+- The whole system journal, not only `docker.service` (owner's choice): the noise is few patterns, ignored once. Only warning and above leave the host (owner's choice): small volume, and most sudo command lines (notice) never leave. Price: no context lines around an error.
+- dockerd writes its level only into the text, the priority says info. So the text's level counts (`log.level` of a JSON line, else the raw rule), then the priority. One definition for agent and hub (`internal/linelevel`): two would drift, and the agent would drop what the hub calls an error.
+- A journal line's `n` = journald's sequence number · 8 + piece, never a count: rotation, vacuum or a changed filter do not move it. `__SEQNUM` needs journalctl ≥ 254, the image's, not the host's.
+- Journal resume: from the lowest journal cursor, at most 24 h below the highest. Cursors are per source, `--since` goes by time: after a clock step back one source's unsent lines lie below another's position. The bound keeps a long-silent source from making every start read weeks again. Accepted loss: a clock back by more than 24 h plus an agent restart; and, as with containers, a source's lines until they are past its own position again (host note).
+- The journal is the disk buffer, like Docker: what journald vacuums while the hub is away is lost.
+- A journal source is no container in the hello: the Hosts page stays as it is, read faults show as host notes.
+- Journal patterns are born known and silent for 24 h from the first hello that says the journal is read (`host.journal_since`), not from the first line: on a quiet host the first warning may come weeks later, would start the 24 h and go unannounced. A line that arrives before that hello starts them too. Price: real dockerd errors of those 24 h are known too (owner's choice).
+- sudo's `COMMAND=` is masked by who wrote the entry (identifier or program), not by the source's name: a sudo run from a unit carries the unit's. Audit's `proctitle=` too: a password in a command line has no shape.
+- The journal mount is an opt-in override with `create_host_path: false`: the short syntax creates a missing `/var/log/journal` on the host, and journald with `Storage=auto` then starts writing to disk. Hosts get it by hand (owner's choice): ship-agent only pulls the image. Without the mount the agent runs as before, nobody nags.
 - The agent ships the hub's and its own log: normal agent operation never logs at Info+ (2xx under `/api/agent/` = Debug, accepted batch = nothing), or the log feeds itself for ever. Same for the proxy in front of the hub: `/api/agent/` has a router of its own with the access log off.
 - Only 400/413 drop a batch (a broken one would block the host for ever); a 401 keeps the buffer, unlike netra.
 - Full hub (8 batches, each up to 32 MiB decompressed): the next waits up to 10 s, body unread. A 503 at once cost the agent 5 s Retry-After (12 hosts: 34k → 405k lines/s, cheaper per-line path included). A waiting batch holds its host's place: a retry after a timeout must not get a second one in. HTTP/1 shows a gone client only once the body is read, so its place may stay taken for the whole wait.
