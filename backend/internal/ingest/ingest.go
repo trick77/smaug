@@ -14,6 +14,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/trick77/smaug/internal/agentwire"
+	"github.com/trick77/smaug/internal/linelevel"
 	"github.com/trick77/smaug/internal/logdb"
 	"github.com/trick77/smaug/internal/pattern"
 )
@@ -181,7 +182,7 @@ func (p *parser) parse(l agentwire.Line) logdb.Record {
 	// Behind another line of the same time it is most likely the rest of one the runtime cut: it begins anywhere, in a
 	// URL too. Whether the line before was a full piece cannot be seen here, the agent's masking changes its length.
 	if l.N == 0 {
-		if level := rawLevel(l.Text); level != "" {
+		if level := linelevel.Raw(l.Text); level != "" {
 			rec.Fields["log.level"] = level
 		}
 	}

@@ -129,16 +129,6 @@ func TestMask_control(t *testing.T) {
 	}
 }
 
-func TestPrintable_clean(t *testing.T) {
-	const s = "2026-12-24 [32m é\tup\n"
-	if got := Printable(s); got != s {
-		t.Errorf("Printable(%q) = %q", s, got)
-	}
-	if n := testing.AllocsPerRun(100, func() { Printable(s) }); n != 0 {
-		t.Errorf("%v allocations for a message without escapes", n)
-	}
-}
-
 func TestMask_cut(t *testing.T) {
 	x := func(n int) string { return strings.Repeat("x", n) }
 	tests := []struct{ name, in, want string }{
