@@ -349,13 +349,24 @@ test("the table counts each app's new problems and leads to them", async () => {
   expect(url().has("app")).toBe(false);
 });
 
-test("a decision reads only the problems again", async () => {
-  problems.mockResolvedValue(problemList({ new: [problem("a")] }));
+test("a decision reads nothing again, the table counts on", async () => {
+  problems.mockResolvedValue(
+    problemList({ new: [problem("a"), problem("b")] }),
+  );
   open("/?problem=a");
-  await rowOf("netra");
-  fireEvent.click(await screen.findByRole("button", { name: "Done" }));
-  await waitFor(() => expect(problems).toHaveBeenCalledTimes(2));
-  expect(problems).toHaveBeenLastCalledWith("a");
+  await screen.findByRole("button", { name: "2 new in netra" });
+  fireEvent.click(
+    within(screen.getByText("a 42").closest("li")!).getByRole("button", {
+      name: "Done",
+    }),
+  );
+  expect(
+    await screen.findByRole("button", { name: "1 new in netra" }),
+  ).toBeInTheDocument();
+  // React runs the effects still pending, a load among them, before it draws
+  // anything else.
+  render(<></>);
+  expect(problems).toHaveBeenCalledExactlyOnceWith("a");
   expect(apps).toHaveBeenCalledTimes(1);
   expect(system).toHaveBeenCalledTimes(1);
 });

@@ -20,6 +20,7 @@ import {
   signedText,
 } from "../stats";
 import { StatTile, TileSpark } from "./charts/StatTile";
+import { ErrorNote } from "./ErrorNote";
 import { pad } from "./Histogram";
 import { formatDateTime } from "./RelTime";
 
@@ -81,11 +82,44 @@ function TodayTile({ today, failed }: { today?: Today; failed: boolean }) {
   );
 }
 
-// The tiles stay one row: a narrow screen shows fewer, index.css has as many
-// columns. trigger loads all of them again when it changes.
+// trigger loads all of them again when it changes.
 export function KeyFigures({ trigger }: { trigger: unknown }) {
   const today = useLoad(loadToday, trigger);
   const system = useLoad(loadSystem, trigger);
+  return (
+    <>
+      <StaleNote load={today} />
+      <StaleNote load={system} />
+      <Tiles today={today} system={system} />
+    </>
+  );
+}
+
+type Load<T> = ReturnType<typeof useLoad<T>>;
+
+// StaleNote says that the tiles still show an earlier answer. Without one they
+// show a dash instead.
+function StaleNote({ load }: { load: Load<unknown> }) {
+  if (!load.error || !load.data) return null;
+  return (
+    <ErrorNote
+      error={load.error}
+      onRetry={load.retry}
+      stale
+      label="Could not load the key figures"
+    />
+  );
+}
+
+// The tiles stay one row: a narrow screen shows fewer, index.css has as many
+// columns.
+function Tiles({
+  today,
+  system,
+}: {
+  today: Load<Today>;
+  system: Load<System>;
+}) {
   const todayTile = <TodayTile today={today.data} failed={!!today.error} />;
   if (!system.data) {
     const value = system.error ? null : undefined;

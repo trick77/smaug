@@ -3,6 +3,7 @@
 import {
   useCallback,
   useEffect,
+  useLayoutEffect,
   useRef,
   useState,
   type ReactNode,
@@ -16,6 +17,7 @@ import {
 } from "../api/client";
 import { toError, type useLoad } from "../load";
 import { problemsChanged } from "../problemCount";
+import { applyDecision } from "../problems";
 import { Link, logsUrl } from "../router";
 import { sum } from "../stats";
 import { Dot } from "./Dot";
@@ -49,15 +51,23 @@ const tones = { error: "bad", warn: "warn" } as const;
 const toneOf = (level: Problem["level"]) =>
   level === "error" || level === "warn" ? tones[level] : undefined;
 
-function Facts({ problem: p }: { problem: Problem }) {
+function Facts({
+  problem: p,
+  uncounted,
+}: {
+  problem: Problem;
+  // Its count says nothing.
+  uncounted: boolean;
+}) {
   const now = useNow();
   const trend = trendOf(p, now);
   return (
     <p className="pb-facts">
-      For {spanSince(p.since, now)},{" "}
-      {p.count === 0
-        ? "none in the last 24 h"
-        : `${p.count.toLocaleString("en-US")} ${p.count === 1 ? "time" : "times"} in the last 24 h`}
+      For {spanSince(p.since, now)}
+      {!uncounted &&
+        (p.count === 0
+          ? ", none in the last 24 h"
+          : `, ${p.count.toLocaleString("en-US")} ${p.count === 1 ? "time" : "times"} in the last 24 h`)}
       {trend && (
         <>
           ,{" "}
@@ -127,7 +137,62 @@ const said: Record<ProblemState, string> = {
   ignored: "Ignored. Its lines stay in the logs.",
 };
 
+// problem is as it was before.
 type Decided = { problem: Problem; to: ProblemState };
+
+// useDecisions lays the decisions over the loaded problems, until other data
+// comes. Where the browser cannot know where a row goes, it loads again.
+export function useDecisions(loaded: ReturnType<typeof useLoad<ProblemList>>) {
+  // The decisions since the answer over, oldest first. Each is kept by itself,
+  // not the list it led to: one taken back leaves the others.
+  const [taken, setTaken] = useState<{ over: ProblemList; list: Decided[] }>();
+  const { data: answer } = loaded;
+  const list = taken && taken.over === answer ? taken.list : [];
+  // What a decision is laid over is known only once the hub has saved it.
+  const latest = useRef({ loaded, list });
+  useLayoutEffect(() => {
+    latest.current = { loaded, list };
+  });
+
+  // decide answers whether it loads again. from is the answer the row is from.
+  const decide = (decided: Decided, from: ProblemList): boolean => {
+    problemsChanged();
+    const { data, loading, retry } = latest.current.loaded;
+    // An answer under way, or one that came meanwhile, may be from before the
+    // decision or from after it.
+    if (
+      loading ||
+      data !== from ||
+      from.truncated ||
+      from.uncounted ||
+      decided.problem.state === "done"
+    ) {
+      retry();
+      return true;
+    }
+    setTaken((t) => ({
+      over: from,
+      list: [...(t?.over === from ? t.list : []), decided],
+    }));
+    return false;
+  };
+  const undo = (decided: Decided) => {
+    problemsChanged();
+    const { loaded: now, list } = latest.current;
+    setTaken((t) => t && { ...t, list: t.list.filter((d) => d !== decided) });
+    if (now.loading || !list.includes(decided)) now.retry();
+  };
+  return {
+    ...loaded,
+    data:
+      answer &&
+      list.reduce((l, d) => applyDecision(l, d.problem, d.to), answer),
+    // data without the decisions.
+    answer,
+    decide,
+    undo,
+  };
+}
 
 function Item({
   problem: p,
@@ -142,10 +207,12 @@ function Item({
   stale: boolean;
   // The one a link asked for.
   marked: boolean;
-  onDecided: (decided: Decided) => void;
+  // Answers whether the problems are loaded again.
+  onDecided: (decided: Decided) => boolean;
 }) {
   const [sending, setSending] = useState(false);
-  // What was decided in which answer: until the next one the buttons wait.
+  // The answer it was decided in, when the next one is asked for: until that is
+  // there the buttons wait.
   const [decidedIn, setDecidedIn] = useState<ProblemList>();
   const [failure, setFailure] = useState<{ action: Action; error: Error }>();
   const item = useRef<HTMLLIElement>(null);
@@ -158,8 +225,7 @@ function Item({
     setFailure(undefined);
     try {
       await setProblemState(p.id, action.to);
-      setDecidedIn(data);
-      onDecided({ problem: p, to: action.to });
+      if (onDecided({ problem: p, to: action.to })) setDecidedIn(data);
     } catch (err) {
       setFailure({ action, error: toError(err) });
     } finally {
@@ -189,7 +255,7 @@ function Item({
             {p.state === "done" && <span className="tag">done</span>}
           </div>
           <p className="pb-msg">{p.line || <Template text={p.template} />}</p>
-          <Facts problem={p} />
+          <Facts problem={p} uncounted={data.uncounted} />
         </div>
         <Sparkline
           values={p.hits}
@@ -322,32 +388,26 @@ const headline = (n: number, app: string) =>
   `${n || "No"} new ${n === 1 ? "problem" : "problems"}${app ? ` in ${app}` : ""}`;
 
 export function Problems({
-  problems: { data, stale, loading, error, retry },
+  problems: { data, answer, stale, loading, error, retry, decide, undo },
   app,
   asked,
   onApp,
   onRefresh,
-  onChanged,
 }: {
-  problems: ReturnType<typeof useLoad<ProblemList>>;
+  problems: ReturnType<typeof useDecisions>;
   // The one shown, "" for all.
   app: string;
   // The id a link names, "" without one.
   asked: string;
   onApp: (app: string) => void;
-  // Loads the whole page again, onChanged only the problems.
+  // Loads the whole page again.
   onRefresh: () => void;
-  onChanged: () => void;
 }) {
   // What was chosen for an app's list; another app's starts short again.
   const [choice, setChoice] = useState<{ app: string; full: boolean }>();
   const [decided, setDecided] = useState<Decided>();
   // The same function every time: a new one would start the ten seconds again.
   const closeToast = useCallback(() => setDecided(undefined), []);
-  const changed = () => {
-    onChanged();
-    problemsChanged();
-  };
 
   const of = (list: Problem[]) =>
     app ? list.filter((p) => p.app === app) : list;
@@ -362,12 +422,12 @@ export function Problems({
     <Item
       key={p.id}
       problem={p}
-      data={data!}
+      data={answer!}
       stale={stale}
       marked={p.id === asked}
       onDecided={(d) => {
         setDecided(d);
-        changed();
+        return decide(d, answer!);
       }}
     />
   );
@@ -515,8 +575,9 @@ export function Problems({
           key={`${decided.problem.id} ${decided.to}`}
           decided={decided}
           onUndone={() => {
-            closeToast();
-            changed();
+            // Another decision's toast may have come meanwhile.
+            setDecided((d) => (d === decided ? undefined : d));
+            undo(decided);
           }}
           onClose={closeToast}
         />

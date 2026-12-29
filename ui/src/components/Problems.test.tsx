@@ -16,7 +16,7 @@ import {
 } from "../api/client";
 import { useLoad } from "../load";
 import { minutesAgo, problem, problemList } from "../test/problems";
-import { Problems, trendOf } from "./Problems";
+import { Problems, trendOf, useDecisions } from "./Problems";
 
 vi.mock("../api/client", () => ({
   getProblems: vi.fn(),
@@ -34,10 +34,11 @@ beforeEach(() => {
 function Page({ asked = "" }: { asked?: string }) {
   const [app, setApp] = useState("");
   const [tick, setTick] = useState(0);
-  const again = () => setTick((t) => t + 1);
-  const problems = useLoad(
-    useCallback(() => getProblems(asked), [asked]),
-    tick,
+  const problems = useDecisions(
+    useLoad(
+      useCallback(() => getProblems(asked), [asked]),
+      tick,
+    ),
   );
   return (
     <Problems
@@ -45,8 +46,7 @@ function Page({ asked = "" }: { asked?: string }) {
       app={app}
       asked={asked}
       onApp={setApp}
-      onRefresh={again}
-      onChanged={again}
+      onRefresh={() => setTick((t) => t + 1)}
     />
   );
 }
@@ -65,6 +65,23 @@ const actions = (row: HTMLElement) =>
     .getAllByRole("button")
     .map((b) => b.textContent);
 const group = (name: string) => screen.getByText(new RegExp(`^${name} \\(`));
+const unfold = (name: string) => {
+  const details = group(name).closest("details")!;
+  details.open = true;
+  fireEvent(details, new Event("toggle"));
+};
+const decide = (text: string, name: string) =>
+  fireEvent.click(within(rowOf(text)).getByRole("button", { name }));
+// What a click changes is on screen before the effect that reads again has run.
+const readTimes = async (n: number) => {
+  await waitFor(() => expect(load.mock.calls.length).toBeGreaterThanOrEqual(n));
+  expect(load).toHaveBeenCalledTimes(n);
+};
+const notReadAgain = () => {
+  // React runs the effects still pending before it draws anything else.
+  render(<></>);
+  expect(load).toHaveBeenCalledTimes(1);
+};
 
 test("a problem says what, where, how long and what to do", async () => {
   await open(
@@ -186,12 +203,11 @@ test("the lists below are closed, each with its own actions", async () => {
   expect(rowOf("n 42")).toHaveTextContent("no level");
 });
 
-test("a decision is saved, the lists are read again, Undo takes it back", async () => {
+test("a decision is saved and moves its row, nothing is read again, Undo takes it back", async () => {
   const changed = vi.fn();
   window.addEventListener("app:problems", changed);
   await open(problemList({ new: [problem("a"), problem("b")] }));
-  load.mockResolvedValue(problemList({ new: [problem("b")] }));
-  fireEvent.click(within(rowOf("a 42")).getByRole("button", { name: "Done" }));
+  decide("a 42", "Done");
   expect(save).toHaveBeenCalledExactlyOnceWith("a", "done");
   await waitFor(() => expect(screen.queryByText("a 42")).toBeNull());
   expect(title()).toBe("1 new problem");
@@ -200,13 +216,137 @@ test("a decision is saved, the lists are read again, Undo takes it back", async 
   );
   expect(changed).toHaveBeenCalledTimes(1);
 
-  load.mockResolvedValue(problemList({ new: [problem("a"), problem("b")] }));
   fireEvent.click(button("Undo"));
   expect(save).toHaveBeenLastCalledWith("a", "new");
   expect(await screen.findByText("a 42")).toBeInTheDocument();
   expect(screen.queryByRole("status")).toBeNull();
+  expect(title()).toBe("2 new problems");
   expect(changed).toHaveBeenCalledTimes(2);
+  notReadAgain();
   window.removeEventListener("app:problems", changed);
+});
+
+test("Known and Ignore move the row to their list, Stop ignoring on from there", async () => {
+  await open(
+    problemList({
+      new: [problem("a", { count: 7 }), problem("b")],
+      known: [
+        problem("k9", { state: "known", count: 9 }),
+        problem("k5", { state: "known", count: 5 }),
+      ],
+    }),
+  );
+  decide("a 42", "Known");
+  await screen.findByText("Known, still going on (3)");
+  unfold("Known, still going on");
+  const known = () =>
+    [
+      ...group("Known, still going on")
+        .closest("details")!
+        .querySelectorAll(".pb-msg"),
+    ].map((m) => m.textContent);
+  expect(known()).toEqual(["k9 42", "a 42", "k5 42"]);
+  expect(actions(rowOf("a 42"))).toEqual(["Done", "Ignore"]);
+  expect(
+    within(rowOf("a 42")).getByRole("button", { name: "Done" }),
+  ).toBeEnabled();
+
+  decide("b 42", "Ignore");
+  await screen.findByText("Ignored (1)");
+  expect(title()).toBe("No new problems");
+  // Only the latest can be taken back, the one before stays.
+  fireEvent.click(button("Undo"));
+  await waitFor(() => expect(title()).toBe("1 new problem"));
+  expect(known()).toContain("a 42");
+
+  decide("b 42", "Ignore");
+  await screen.findByText("Ignored (1)");
+  unfold("Ignored");
+  decide("b 42", "Stop ignoring");
+  await screen.findByText("Known, still going on (4)");
+  notReadAgain();
+});
+
+test("two decisions saved at once both count", async () => {
+  await open(problemList({ new: [problem("a"), problem("b"), problem("c")] }));
+  const saved: (() => void)[] = [];
+  save.mockImplementation(
+    () => new Promise<void>((resolve) => saved.push(resolve)),
+  );
+  decide("a 42", "Done");
+  decide("b 42", "Done");
+  await act(async () => saved.forEach((done) => done()));
+  expect(title()).toBe("1 new problem");
+  expect(load).toHaveBeenCalledTimes(1);
+});
+
+test.each(["truncated", "uncounted"] as const)(
+  "a list that is %s is read again after a decision and its Undo",
+  async (flag) => {
+    await open(problemList({ new: [problem("a")], [flag]: true }));
+    let answer!: (list: ProblemList) => void;
+    load.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
+    fireEvent.click(button("Done"));
+    await screen.findByRole("status");
+    await readTimes(2);
+    // Nothing moves before the answer.
+    expect(title()).toBe("1 new problem");
+    await act(async () => answer(problemList({ [flag]: true })));
+    expect(title()).toBe("No new problems");
+
+    load.mockResolvedValue(problemList({ new: [problem("a")], [flag]: true }));
+    fireEvent.click(button("Undo"));
+    expect(await screen.findByText("a 42")).toBeInTheDocument();
+    expect(load).toHaveBeenCalledTimes(3);
+  },
+);
+
+test("new data replaces what was moved, Undo then reads again", async () => {
+  await open(problemList({ new: [problem("a"), problem("b")] }));
+  decide("a 42", "Done");
+  await waitFor(() => expect(title()).toBe("1 new problem"));
+  load.mockResolvedValue(
+    problemList({ new: [problem("b"), problem("c"), problem("d")] }),
+  );
+  fireEvent.click(button("Refresh"));
+  await waitFor(() => expect(title()).toBe("3 new problems"));
+  load.mockResolvedValue(
+    problemList({
+      new: [problem("a"), problem("b"), problem("c"), problem("d")],
+    }),
+  );
+  fireEvent.click(button("Undo"));
+  await waitFor(() => expect(title()).toBe("4 new problems"));
+  expect(load).toHaveBeenCalledTimes(3);
+});
+
+test("a decision during a load asks once more: that answer may not know it", async () => {
+  await open(problemList({ new: [problem("a"), problem("b")] }));
+  let early!: (list: ProblemList) => void;
+  load.mockReturnValueOnce(new Promise((resolve) => (early = resolve)));
+  fireEvent.click(button("Refresh"));
+  load.mockResolvedValue(problemList({ new: [problem("b")] }));
+  decide("a 42", "Done");
+  await waitFor(() => expect(title()).toBe("1 new problem"));
+  expect(load).toHaveBeenCalledTimes(3);
+  await act(async () =>
+    early(problemList({ new: [problem("a"), problem("b")] })),
+  );
+  expect(title()).toBe("1 new problem");
+});
+
+test("a decision saved after new data came asks once more", async () => {
+  await open(problemList({ new: [problem("a")] }));
+  let saved!: () => void;
+  save.mockReturnValueOnce(new Promise<void>((resolve) => (saved = resolve)));
+  fireEvent.click(button("Done"));
+  load.mockResolvedValue(problemList({ new: [problem("a"), problem("b")] }));
+  fireEvent.click(button("Refresh"));
+  await waitFor(() => expect(title()).toBe("2 new problems"));
+  load.mockResolvedValue(problemList({ new: [problem("b")] }));
+  await act(async () => saved());
+  await waitFor(() => expect(title()).toBe("1 new problem"));
+  expect(load).toHaveBeenCalledTimes(3);
 });
 
 // Only errors are announced: no message is promised for the others.
@@ -231,21 +371,23 @@ test("a decision that failed stays at its row and can be tried again", async () 
   expect(alert).toHaveTextContent(
     "Could not save “Ignore”: at most 300 problems can be ignored",
   );
-  expect(load).toHaveBeenCalledTimes(1);
-  load.mockResolvedValue(problemList());
+  expect(screen.getByText("a 42")).toBeInTheDocument();
   fireEvent.click(within(alert).getByRole("button", { name: "Retry" }));
   expect(await screen.findByText("No new problems")).toBeInTheDocument();
   expect(save.mock.calls).toEqual([
     ["a", "ignored"],
     ["a", "ignored"],
   ]);
+  notReadAgain();
 });
 
 test("the buttons wait until the list knows the decision", async () => {
-  await open(problemList({ new: [problem("a"), problem("b")] }));
+  await open(
+    problemList({ new: [problem("a"), problem("b")], truncated: true }),
+  );
   let answer!: (list: ProblemList) => void;
   load.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
-  fireEvent.click(within(rowOf("a 42")).getByRole("button", { name: "Known" }));
+  decide("a 42", "Known");
   await screen.findByRole("status");
   expect(
     within(rowOf("a 42")).getByRole("button", { name: "Known" }),
@@ -254,6 +396,7 @@ test("the buttons wait until the list knows the decision", async () => {
   expect(
     within(rowOf("b 42")).getByRole("button", { name: "Known" }),
   ).toBeEnabled();
+  await readTimes(2);
   await act(async () => answer(problemList({ new: [problem("a")] })));
   expect(button("Known")).toBeEnabled();
 });
@@ -321,6 +464,17 @@ test("a link's problem that is in no list stands by itself", async () => {
   fireEvent.click(button("Not done"));
   expect(save).toHaveBeenCalledWith("d", "new");
   await screen.findByRole("status");
+  // Only the hub knows where it goes.
+  await readTimes(2);
+});
+
+test("a link's problem called done stays, by itself", async () => {
+  const p = problem("a");
+  await open(problemList({ new: [p], asked: p }), "a");
+  fireEvent.click(button("Done"));
+  expect(await screen.findByText("No new problems")).toBeInTheDocument();
+  expect(actions(rowOf("a 42"))).toEqual(["Not done"]);
+  notReadAgain();
 });
 
 test("a link to a problem that is gone says so", async () => {
@@ -358,6 +512,19 @@ test("problems without their lines can be decided on", async () => {
   expect(screen.getByText(/The log store is slow/)).toBeInTheDocument();
   expect(button("Done")).toBeEnabled();
   expect(screen.queryByText("steady")).toBeNull();
+});
+
+test("without counts nothing is said about them", async () => {
+  await open(
+    problemList({
+      new: [problem("a", { count: 0, hits: [] })],
+      uncounted: true,
+      incomplete: true,
+    }),
+  );
+  expect(rowOf("a 42")).toHaveTextContent("For 50 min. Last 2 min ago.");
+  expect(rowOf("a 42")).not.toHaveTextContent("in the last 24 h");
+  expect(screen.getByText(/The log store is slow/)).toBeInTheDocument();
 });
 
 test("a failed load can be tried again, later ones keep the list", async () => {

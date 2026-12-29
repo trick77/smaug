@@ -1,6 +1,6 @@
 // Overview, the start page: the key figures, the problems that wait for a
 // decision, and which app logs how much. It loads on open, on a change and on
-// Refresh; nothing refetches by itself. Its three parts load and fail apart.
+// Refresh; a decision moves its row here. Nothing refetches by itself. Its three parts load and fail apart.
 import { useCallback, useState } from "react";
 
 import {
@@ -14,7 +14,7 @@ import { Empty } from "../components/Empty";
 import { ErrorNote } from "../components/ErrorNote";
 import { Histogram, rangeText } from "../components/Histogram";
 import { KeyFigures } from "../components/KeyFigures";
-import { Problems } from "../components/Problems";
+import { Problems, useDecisions } from "../components/Problems";
 import { RelTime } from "../components/RelTime";
 import { Sparkline } from "../components/Sparkline";
 import { useLoad } from "../load";
@@ -314,11 +314,11 @@ export function OverviewPage() {
     ranges.find((r) => r.value === params.get("range")) ?? defaultRange;
   const asked = params.get("problem") ?? "";
   const [tick, setTick] = useState(0);
-  // Counts the decisions: they change the problems, nothing else.
-  const [decisions, setDecisions] = useState(0);
-  const problems = useLoad(
-    useCallback(() => getProblems(asked), [asked]),
-    `${tick} ${decisions}`,
+  const problems = useDecisions(
+    useLoad(
+      useCallback(() => getProblems(asked), [asked]),
+      tick,
+    ),
   );
   const apps = useLoad(
     useCallback(
@@ -348,7 +348,6 @@ export function OverviewPage() {
           setTick((t) => t + 1);
           problemsChanged();
         }}
-        onChanged={() => setDecisions((n) => n + 1)}
       />
       <section className="ov-apps" aria-label="Apps">
         <div className="sec-head">
