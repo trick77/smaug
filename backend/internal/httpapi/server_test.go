@@ -315,6 +315,66 @@ func TestAccessLogLevel(t *testing.T) {
 	}
 }
 
+// The hub's own log is collected too: requests a shutdown cuts off must not leave an error line, a running hub's 5xx
+// must.
+func TestAccessLogLevel_stopping(t *testing.T) {
+	stopped := make(chan struct{})
+	close(stopped)
+	for _, tc := range []struct {
+		what     string
+		stopping chan struct{}
+		level    string
+	}{{"running", make(chan struct{}), "ERROR"}, {"stopping", stopped, "INFO"}} {
+		t.Run(tc.what, func(t *testing.T) {
+			var logs bytes.Buffer
+			log := slog.New(slog.NewTextHandler(&logs, &slog.HandlerOptions{Level: slog.LevelDebug}))
+			old := slog.Default()
+			slog.SetDefault(log)
+			defer slog.SetDefault(old)
+			fx := newFixture(t, func(d *Deps) {
+				d.Log, d.Stopping = log, tc.stopping
+				d.QueryLogs = func(context.Context, logdb.Filter) ([]logdb.Record, error) {
+					return nil, context.Canceled
+				}
+			})
+			for _, req := range []struct {
+				what string
+				do   func() *httptest.ResponseRecorder
+				code int
+			}{
+				{"log store", func() *httptest.ResponseRecorder { return fx.adminGet(logsPath()) },
+					http.StatusServiceUnavailable},
+				{"agent", func() *httptest.ResponseRecorder { return fx.post(hostToken, encode(t, batch())) },
+					http.StatusServiceUnavailable},
+				{"cut off", func() *httptest.ResponseRecorder {
+					ctx, cancel := context.WithCancel(t.Context())
+					cancel()
+					r := httptest.NewRequestWithContext(ctx, http.MethodGet, "/api/v1/hosts", nil)
+					r.Header.Set("Authorization", "Bearer "+adminToken)
+					rec := httptest.NewRecorder()
+					fx.h.ServeHTTP(rec, r)
+					return rec
+				}, http.StatusInternalServerError},
+			} {
+				logs.Reset()
+				if rec := req.do(); rec.Code != req.code {
+					t.Errorf("%s = %d, want %d", req.what, rec.Code, req.code)
+				}
+				out := logs.String()
+				if !strings.Contains(out, "level="+tc.level+" msg=http_request") {
+					t.Errorf("%s: want the access line at %s:\n%s", req.what, tc.level, out)
+				}
+				if tc.level != "ERROR" && strings.Contains(out, "level=ERROR") {
+					t.Errorf("%s: a line at error:\n%s", req.what, out)
+				}
+				if req.what == "cut off" && !strings.Contains(out, `level=INFO msg="request cancelled"`) {
+					t.Errorf("%s: want the cause at INFO:\n%s", req.what, out)
+				}
+			}
+		})
+	}
+}
+
 // A form on a sibling subdomain must not sign the admin out, or sign a browser in with the attacker's token.
 func TestLogin_crossOriginPostsRefused(t *testing.T) {
 	fx := newFixture(t)

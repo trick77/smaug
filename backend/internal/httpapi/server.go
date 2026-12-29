@@ -13,6 +13,7 @@ import (
 
 	kitauth "github.com/trick77/ship/kit/auth"
 	"github.com/trick77/ship/kit/httpx"
+	"github.com/trick77/ship/kit/logging"
 	"github.com/trick77/ship/kit/version"
 
 	"github.com/trick77/smaug/internal/agentwire"
@@ -192,7 +193,14 @@ func either(match func(*http.Request) bool, yes, no func(http.Handler) http.Hand
 }
 
 func accessLog(d Deps, level func(status int) slog.Level) func(http.Handler) http.Handler {
-	return httpx.AccessLog(d.Log, httpx.AccessLogOptions{Level: level,
+	// A 5xx of a stopping hub is the shutdown's doing: at error every deploy would be a new problem of Smaug itself.
+	capped := func(status int) slog.Level {
+		if status >= 500 && closed(d.Stopping) {
+			return min(level(status), slog.LevelInfo)
+		}
+		return level(status)
+	}
+	return httpx.AccessLog(d.Log, httpx.AccessLogOptions{Level: capped,
 		ClientIP: func(r *http.Request) string { return httpx.ClientIP(r, d.TrustedHops) }})
 }
 
@@ -209,7 +217,13 @@ func agentLogLevel(status int) slog.Level {
 	return logLevel(status)
 }
 
-// failed logs err and answers 500.
+// failed logs err and answers 500. A request whose own context ended is the client's or the shutdown's doing, never the
+// hub's fault: Info.
 func failed(w http.ResponseWriter, r *http.Request, err error) {
+	if r.Context().Err() != nil {
+		slog.InfoContext(r.Context(), "request cancelled", logging.Err(err))
+		httpx.WriteError(w, http.StatusInternalServerError, "internal error")
+		return
+	}
 	httpx.ServerError(w, r, err, "internal error")
 }
