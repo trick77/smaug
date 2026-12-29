@@ -195,6 +195,48 @@ func TestTotals_edges(t *testing.T) {
 	}
 }
 
+// The answer to lines of the ECS app trakk, the raw container postgres, ipverse-core (its own name and a one-off run's
+// raw lines), the journal's docker.service and one without a container.
+func TestAppNames(t *testing.T) {
+	c, got := answering(t, queryPath, `{"service.name":"trakk","n":"9"}
+{"service.name":"postgres","n":"5"}
+{"service.name":"","n":"4"}
+{"service.name":"ipverse-core","n":"3"}
+{"service.name":"docker.service","n":"1"}
+`)
+	names, err := c.AppNames(t.Context(), statsStart, statsEnd)
+	if want := []string{"docker.service", "ipverse-core", "postgres", "trakk"}; err != nil || !reflect.DeepEqual(names, want) {
+		t.Errorf("AppNames = %v, %v, want %v", names, err, want)
+	}
+	args := url.Values{"start": {"2026-12-26T10:00:03Z"}, "end": {"2026-12-26T10:05:03Z"}, "query": {
+		`*  | replace_regexp if ("service.name":="") ("(?:-run-|_run_)[0-9a-f]{12}$", "") at "container"` +
+			` | format if ("service.name":="") "<container>" as "service.name"` +
+			` | stats by ("service.name") count() n | sort by (n desc) limit 1001`}}
+	if !reflect.DeepEqual(*got, args) {
+		t.Errorf("arguments =\n%v, want\n%v", *got, args)
+	}
+}
+
+func TestAppNames_edges(t *testing.T) {
+	c, _ := answering(t, queryPath, "")
+	if names, err := c.AppNames(t.Context(), statsStart, statsEnd); err != nil || len(names) != 0 {
+		t.Errorf("no lines: AppNames = %v, %v", names, err)
+	}
+	if _, err := c.AppNames(t.Context(), statsStart, statsStart); err == nil {
+		t.Error("no range: no error")
+	}
+	// Most lines first, as asked for: the last one is too many.
+	var b strings.Builder
+	for i := range maxStreamValues + 1 {
+		fmt.Fprintf(&b, `{"service.name":"a%04d","n":"%d"}`+"\n", maxStreamValues-i, 2*maxStreamValues-i)
+	}
+	c, _ = answering(t, queryPath, b.String())
+	names, err := c.AppNames(t.Context(), statsStart, statsEnd)
+	if err != nil || len(names) != maxStreamValues || names[0] != "a0001" || names[len(names)-1] != "a1000" {
+		t.Errorf("too many: %d names, %v, want the %d with the most lines", len(names), err, maxStreamValues)
+	}
+}
+
 func TestServiceOf(t *testing.T) {
 	for name, want := range map[string]string{
 		"ipverse-core-run-0a1b2c3d4e5f": "ipverse-core",

@@ -247,18 +247,6 @@ func TestStreamValues(t *testing.T) {
 	}
 }
 
-func TestFieldValues(t *testing.T) {
-	c, got := answering(t, "/select/logsql/field_values",
-		`{"values":[{"value":"","hits":9},{"value":"trakk","hits":3},{"value":"flow","hits":1}]}`)
-	values, err := c.FieldValues(t.Context(), AppField, from, to)
-	if err != nil || !reflect.DeepEqual(values, []string{"flow", "trakk"}) {
-		t.Errorf("FieldValues = %v, %v", values, err)
-	}
-	if f := got.Get("field"); f != "service.name" {
-		t.Errorf("field = %q", f)
-	}
-}
-
 // reads are the client's reading calls, which fail alike.
 var reads = map[string]func(context.Context, *Client) error{
 	"Query": func(ctx context.Context, c *Client) error {
@@ -267,6 +255,10 @@ var reads = map[string]func(context.Context, *Client) error{
 	},
 	"StreamValues": func(ctx context.Context, c *Client) error {
 		_, err := c.StreamValues(ctx, "host", from, to)
+		return err
+	},
+	"AppNames": func(ctx context.Context, c *Client) error {
+		_, err := c.AppNames(ctx, from, to)
 		return err
 	},
 }

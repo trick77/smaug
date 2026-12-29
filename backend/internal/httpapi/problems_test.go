@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/trick77/smaug/internal/logdb"
+	"github.com/trick77/smaug/internal/pattern"
 	"github.com/trick77/smaug/internal/store"
 )
 
@@ -254,6 +255,43 @@ func TestProblems_undoReturned(t *testing.T) {
 	fx.admin(t, problemsPath, &page)
 	if len(page.New) != 1 || page.New[0].Since != "2026-12-24T08:40:00Z" || *page.New[0].DoneAt != "2026-12-24T08:10:00Z" {
 		t.Errorf("new = %+v, want it back as before", page.New)
+	}
+}
+
+// One problem comes from the database alone: the fixture has no log store.
+func TestProblem(t *testing.T) {
+	fx := newFixture(t)
+	long := strings.Repeat("x", pattern.MaxTemplate)
+	overflow := pattern.Overflow("flow")
+	fx.addLogins(t, "bob", "ann")
+	fx.addPattern(t, store.Pattern{ID: "long", App: "flow", Level: "error", Template: long, KnownAt: &fx.now})
+	fx.addPattern(t, store.Pattern{ID: overflow, App: "flow", Template: pattern.OverflowTemplate})
+	check := func(id string, want problemAnswer) {
+		t.Helper()
+		var got problemAnswer
+		if fx.admin(t, problemsPath+"/"+id, &got); got != want {
+			t.Errorf("%s = %+v, want %+v", id, got, want)
+		}
+	}
+	check("bob", problemAnswer{ID: "bob", State: store.StateNew, App: "flow", Level: "warn", Template: "login bob",
+		Groupable: true})
+	check("long", problemAnswer{ID: "long", State: store.StateKnown, App: "flow", Level: "error", Template: long,
+		Cut: true, Groupable: true})
+	check(overflow, problemAnswer{ID: overflow, State: store.StateNew, App: "flow", Template: pattern.OverflowTemplate})
+	group := fx.mustGroup(t, "bob")
+	for _, id := range []string{"bob", "ann", group} {
+		check(id, problemAnswer{ID: group, State: store.StateNew, App: "flow", Level: "warn", Template: "login <*>",
+			Group: true, Groupable: true})
+	}
+	rec := fx.adminGet(problemsPath + "/nope")
+	if rec.Code != http.StatusNotFound || rec.Body.String() != `{"error":"no such problem"}`+"\n" {
+		t.Errorf("an unknown one = %d %s, want 404", rec.Code, rec.Body)
+	}
+	if err := fx.store.Close(); err != nil {
+		t.Fatal(err)
+	}
+	if rec := fx.adminGet(problemsPath + "/bob"); rec.Code != http.StatusInternalServerError {
+		t.Errorf("without the database = %d, want 500", rec.Code)
 	}
 }
 

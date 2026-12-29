@@ -55,7 +55,7 @@ func logFixture(t *testing.T, change ...func(*Deps)) (*fixture, *fakeLogs) {
 	wire := func(d *Deps) {
 		d.QueryLogs = logs.query
 		d.LogStreamValues = func(context.Context, string, time.Time, time.Time) ([]string, error) { return nil, logs.err }
-		d.LogFieldValues = d.LogStreamValues
+		d.LogAppNames = func(context.Context, time.Time, time.Time) ([]string, error) { return nil, logs.err }
 	}
 	return newFixture(t, append([]func(*Deps){wire}, change...)...), logs
 }
@@ -259,7 +259,7 @@ func TestLogs_timeout(t *testing.T) {
 		d.LogStreamValues = func(ctx context.Context, _ string, _, _ time.Time) ([]string, error) {
 			return nil, block(ctx)
 		}
-		d.LogFieldValues = d.LogStreamValues
+		d.LogAppNames = func(ctx context.Context, _, _ time.Time) ([]string, error) { return nil, block(ctx) }
 	})
 	for _, path := range []string{logsPath(), "/api/v1/logs/facets?start=2026-12-24T09:00:00Z&end=2026-12-24T10:00:00Z"} {
 		answer := make(chan int, 1)
@@ -366,14 +366,14 @@ func TestLogFacets(t *testing.T) {
 			}
 			return []string{field + "1", field + "2"}, nil
 		}
-		d.LogFieldValues = func(_ context.Context, field string, _, _ time.Time) ([]string, error) {
-			if field != "service.name" {
-				t.Errorf("field = %q", field)
+		d.LogAppNames = func(_ context.Context, start, end time.Time) ([]string, error) {
+			if !start.Equal(logStart) || !end.Equal(logStart.Add(time.Hour)) {
+				t.Errorf("the apps' range = %s to %s", start, end)
 			}
-			return []string{"flow"}, nil
+			return []string{"docker.service", "flow"}, nil
 		}
 	})
-	want := `{"apps":["flow"],"hosts":["host1","host2"],"containers":["container1","container2"]}` + "\n"
+	want := `{"apps":["docker.service","flow"],"hosts":["host1","host2"],"containers":["container1","container2"]}` + "\n"
 	if rec := fx.adminGet(path); rec.Body.String() != want {
 		t.Errorf("facets = %s, want %s", rec.Body, want)
 	}
@@ -381,19 +381,23 @@ func TestLogFacets(t *testing.T) {
 
 // The app names need a scan: when that fails, hosts and containers are answered all the same.
 func TestLogFacets_withoutApps(t *testing.T) {
-	var hubLog bytes.Buffer
-	fx, _ := logFixture(t, func(d *Deps) {
-		d.Log = slog.New(slog.NewTextHandler(&hubLog, nil))
-		d.LogFieldValues = func(context.Context, string, time.Time, time.Time) ([]string, error) {
-			return nil, errors.New("too slow")
+	for says, read := range map[string]func(context.Context) error{
+		"broken":                         func(context.Context) error { return errors.New("broken") },
+		context.DeadlineExceeded.Error(): func(ctx context.Context) error { <-ctx.Done(); return ctx.Err() },
+	} {
+		var hubLog bytes.Buffer
+		fx, _ := logFixture(t, func(d *Deps) {
+			d.Log = slog.New(slog.NewTextHandler(&hubLog, nil))
+			d.LogQueryTimeout = time.Millisecond // the fake hosts and containers do not look at it
+			d.LogAppNames = func(ctx context.Context, _, _ time.Time) ([]string, error) { return nil, read(ctx) }
+		})
+		rec := fx.adminGet("/api/v1/logs/facets")
+		if rec.Code != http.StatusOK || rec.Body.String() != `{"apps":null,"hosts":[],"containers":[]}`+"\n" {
+			t.Errorf("%s: facets = %d %s", says, rec.Code, rec.Body)
 		}
-	})
-	rec := fx.adminGet("/api/v1/logs/facets")
-	if rec.Code != http.StatusOK || rec.Body.String() != `{"apps":null,"hosts":[],"containers":[]}`+"\n" {
-		t.Errorf("facets = %d %s", rec.Code, rec.Body)
-	}
-	if !strings.Contains(hubLog.String(), "too slow") {
-		t.Errorf("the failure is not in the hub's log: %s", hubLog.String())
+		if !strings.Contains(hubLog.String(), "level=WARN") || !strings.Contains(hubLog.String(), says) {
+			t.Errorf("%s: the failure is not in the hub's log: %s", says, hubLog.String())
+		}
 	}
 }
 
