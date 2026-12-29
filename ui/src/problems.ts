@@ -10,7 +10,8 @@ const latestFirst = (a: Problem, b: Problem) =>
 
 // applyDecision is the list as the hub answers it after the decision: problems()
 // in backend/internal/httpapi/problems.go sorts them the same way. "new" moves
-// nothing, only the hub knows where such a one goes.
+// nothing, only the hub knows where such a one goes. A group stays where it is
+// among the groups.
 export function applyDecision(
   list: ProblemList,
   problem: Problem,
@@ -18,7 +19,10 @@ export function applyDecision(
 ): ProblemList {
   const asked =
     list.asked?.id === problem.id ? { ...list.asked, state: to } : list.asked;
-  if (to === "new") return { ...list, asked };
+  const groups = list.groups.map((p) =>
+    p.id === problem.id ? { ...p, state: to } : p,
+  );
+  if (to === "new") return { ...list, asked, groups };
 
   const others = (rows: Problem[]) => rows.filter((p) => p.id !== problem.id);
   const next = {
@@ -28,6 +32,7 @@ export function applyDecision(
     noLevel: others(list.noLevel),
     ignored: others(list.ignored),
     asked,
+    groups,
   };
   const row = { ...problem, state: to };
   if (to === "ignored") next.ignored.unshift(row);

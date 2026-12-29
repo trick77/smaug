@@ -6,8 +6,10 @@ import {
   useLayoutEffect,
   useRef,
   useState,
+  type KeyboardEvent,
   type ReactNode,
 } from "react";
+import { createPortal } from "react-dom";
 
 import {
   setProblemState,
@@ -18,6 +20,7 @@ import {
   type ProblemState,
 } from "../api/client";
 import { toError, type useLoad } from "../load";
+import { printable } from "../printable";
 import { problemsChanged } from "../problemCount";
 import { applyDecision } from "../problems";
 import { Link, logsUrl } from "../router";
@@ -245,40 +248,33 @@ export function useDecisions(loaded: ReturnType<typeof useLoad<ProblemList>>) {
   };
 }
 
-function Item({
-  problem: p,
-  data,
-  stale,
-  marked,
-  grouped,
-  onDecided,
-  onUngrouped,
-  onGroup,
-}: {
+type RowProps = {
   problem: Problem;
   // The answer it is from.
   data: ProblemList;
   stale: boolean;
-  // The one a link asked for.
-  marked: boolean;
-  // It went into a group since data.
-  grouped: boolean;
-  // Answers whether the problems are loaded again.
-  onDecided: (decided: Decided) => boolean;
+  // It went into a group since data, or was one that ended.
+  regrouped: boolean;
   onUngrouped: () => void;
-  // Asks which words of it vary.
-  onGroup: () => void;
+};
+
+// useSave saves what a row's buttons do.
+function useSave({
+  problem: p,
+  data,
+  stale,
+  regrouped,
+  onUngrouped,
+  onDecided,
+}: RowProps & {
+  // Answers whether the problems are loaded again.
+  onDecided?: (decided: Decided) => boolean;
 }) {
   const [sending, setSending] = useState(false);
   // The answer it was changed in, when the next one is asked for: until that is
   // there the buttons wait.
   const [changedIn, setChangedIn] = useState<ProblemList>();
   const [failure, setFailure] = useState<{ action?: Action; error: Error }>();
-  const item = useRef<HTMLLIElement>(null);
-  useEffect(() => {
-    if (marked) item.current?.scrollIntoView?.({ block: "center" });
-  }, [marked]);
-
   // Without a decision the group is ended.
   const save = async (action?: Action) => {
     setSending(true);
@@ -286,7 +282,7 @@ function Item({
     try {
       if (action) {
         await setProblemState(p.id, action.to);
-        if (onDecided({ problem: p, to: action.to })) setChangedIn(data);
+        if (onDecided?.({ problem: p, to: action.to })) setChangedIn(data);
       } else {
         await ungroupProblem(p.id);
         setChangedIn(data);
@@ -298,8 +294,187 @@ function Item({
       setSending(false);
     }
   };
-  const busy = sending || (stale && (grouped || changedIn === data));
+  return {
+    save,
+    busy: sending || (stale && (regrouped || changedIn === data)),
+    failed: failure && (
+      <div className="pb-error">
+        <ErrorNote
+          label={`Could not save “${failure.action?.label ?? "Ungroup"}”`}
+          error={failure.error}
+          onRetry={() => void save(failure.action)}
+        />
+      </div>
+    ),
+  };
+}
+
+type MenuItem = { label: string; title: string; run: () => void };
+
+// place puts the menu below its button, or above it where the window ends.
+function place(menu: HTMLElement, button: DOMRect) {
+  const margin = 8;
+  const gap = 6;
+  const { width, height } = menu.getBoundingClientRect();
+  const { clientWidth, clientHeight } = document.documentElement;
+  const within = (at: number, size: number, room: number) =>
+    Math.max(margin, Math.min(at, room - margin - size));
+  const below = button.bottom + gap;
+  const top =
+    below + height > clientHeight - margin ? button.top - gap - height : below;
+  menu.style.top = `${within(top, height, clientHeight)}px`;
+  menu.style.left = `${within(button.right - width, width, clientWidth)}px`;
+}
+
+// More holds a row's rare actions. Its menu lies outside the panel, which would
+// clip it.
+function More({ items, disabled }: { items: MenuItem[]; disabled: boolean }) {
+  const [open, setOpen] = useState(false);
+  const button = useRef<HTMLButtonElement>(null);
+  const menu = useRef<HTMLDivElement>(null);
+
+  // The focus goes back first: a dialog that an item opens returns it to where
+  // it was, and Tab goes on from there.
+  const close = useCallback(() => {
+    button.current?.focus({ preventScroll: true });
+    setOpen(false);
+  }, []);
+  useLayoutEffect(() => {
+    if (!open) return;
+    place(menu.current!, button.current!.getBoundingClientRect());
+    menu.current!.querySelector("button")?.focus({ preventScroll: true });
+    const onPointerDown = ({ target }: PointerEvent) => {
+      const inside = [menu, button].some((el) =>
+        el.current?.contains(target as Node),
+      );
+      if (!inside) close();
+    };
+    window.addEventListener("pointerdown", onPointerDown, true);
+    window.addEventListener("scroll", close, true);
+    window.addEventListener("resize", close);
+    return () => {
+      window.removeEventListener("pointerdown", onPointerDown, true);
+      window.removeEventListener("scroll", close, true);
+      window.removeEventListener("resize", close);
+    };
+  }, [open, close]);
+
+  const onKeyDown = (e: KeyboardEvent) => {
+    if (e.key === "Escape" || e.key === "Tab") {
+      close();
+      return;
+    }
+    const all = [...menu.current!.querySelectorAll("button")];
+    const at = all.indexOf(document.activeElement as HTMLButtonElement);
+    const to = {
+      ArrowDown: (at + 1) % all.length,
+      ArrowUp: at > 0 ? at - 1 : all.length - 1,
+      Home: 0,
+      End: all.length - 1,
+    }[e.key];
+    if (to === undefined) return;
+    e.preventDefault();
+    all[to].focus();
+  };
+
+  if (items.length === 0) return null;
+  return (
+    <>
+      <button
+        ref={button}
+        type="button"
+        className="btn btn-s btn-more"
+        aria-label="More actions"
+        aria-haspopup="menu"
+        aria-expanded={open}
+        disabled={disabled}
+        onClick={() => (open ? close() : setOpen(true))}
+      >
+        ⋯
+      </button>
+      {open &&
+        createPortal(
+          <div
+            ref={menu}
+            className="menu"
+            role="menu"
+            aria-label="More actions"
+            tabIndex={-1}
+            onKeyDown={onKeyDown}
+          >
+            {items.map(({ label, title, run }) => (
+              <button
+                key={label}
+                type="button"
+                role="menuitem"
+                tabIndex={-1}
+                title={title}
+                onClick={() => {
+                  close();
+                  run();
+                }}
+              >
+                {label}
+              </button>
+            ))}
+          </div>,
+          document.body,
+        )}
+    </>
+  );
+}
+
+const ungroupTitle = "Its problems stand alone again.";
+
+function Level({ of: { level } }: { of: Problem }) {
+  return (
+    <span className="pb-level">
+      <Dot tone={toneOf(level)} />
+      {level || "no level"}
+    </span>
+  );
+}
+
+function ViewLines({ of: { id } }: { of: Problem }) {
+  return (
+    <Link className="act" to={logsUrl({ field: `pattern=${id}`, range: "7d" })}>
+      View lines
+    </Link>
+  );
+}
+
+function Item({
+  marked,
+  onGroup,
+  ...props
+}: Parameters<typeof useSave>[0] & {
+  // The one a link asked for.
+  marked: boolean;
+  // Asks which words of it vary.
+  onGroup: () => void;
+}) {
+  const { problem: p, data } = props;
+  const { save, busy, failed } = useSave(props);
+  const item = useRef<HTMLLIElement>(null);
+  useEffect(() => {
+    if (marked) item.current?.scrollIntoView?.({ block: "center" });
+  }, [marked]);
+
+  const rare: MenuItem[] = [];
+  if (p.state !== "done")
+    rare.push({
+      label: "Group similar…",
+      title: "Merge problems that differ only in words you pick.",
+      run: onGroup,
+    });
+  if (p.group)
+    rare.push({
+      label: "Ungroup",
+      title: ungroupTitle,
+      run: () => void save(),
+    });
   const back = p.state === "new" && p.doneAt;
+  const line = p.line && printable(p.line);
   return (
     <li ref={item} className={marked ? "pb marked" : "pb"}>
       <div className="pb-line">
@@ -309,10 +484,7 @@ function Item({
             {p.hosts.length > 0 && (
               <span className="text-muted">on {p.hosts.join(", ")}</span>
             )}
-            <span className="pb-level">
-              <Dot tone={toneOf(p.level)} />
-              {p.level || "no level"}
-            </span>
+            <Level of={p} />
             {back && (
               <span className="tag tag-back">
                 Back after {spanSince(back, Date.parse(p.since))}
@@ -325,8 +497,8 @@ function Item({
               </span>
             )}
           </div>
-          <p className="pb-msg">{p.line || <Template text={p.template} />}</p>
-          {p.group && p.line && (
+          <p className="pb-msg">{line || <Template text={p.template} />}</p>
+          {p.group && line && (
             <p className="pb-tpl">
               <Template text={p.template} />
             </p>
@@ -339,12 +511,7 @@ function Item({
           label="Lines per 30 min, last 24 h"
         />
         <div className="pb-do">
-          <Link
-            className="act"
-            to={logsUrl({ field: `pattern=${p.id}`, range: "7d" })}
-          >
-            View lines
-          </Link>
+          <ViewLines of={p} />
           {actionsOf(p).map((action) => (
             <button
               key={action.to}
@@ -357,39 +524,57 @@ function Item({
               {action.label}
             </button>
           ))}
-          {p.state !== "done" && (
-            <button
-              type="button"
-              className="btn btn-s"
-              title="Merge problems that differ only in words you pick."
-              disabled={busy}
-              onClick={onGroup}
-            >
-              Group similar
-            </button>
-          )}
-          {p.group && (
-            <button
-              type="button"
-              className="btn btn-s"
-              title="Its problems stand alone again."
-              disabled={busy}
-              onClick={() => void save()}
-            >
-              Ungroup
-            </button>
-          )}
+          <More items={rare} disabled={busy} />
         </div>
       </div>
-      {failure && (
-        <div className="pb-error">
-          <ErrorNote
-            label={`Could not save “${failure.action?.label ?? "Ungroup"}”`}
-            error={failure.error}
-            onRetry={() => void save(failure.action)}
-          />
+      {failed}
+    </li>
+  );
+}
+
+// GroupEntry is a group in the list of all groups: its rule, and the way to end
+// it.
+function GroupEntry(props: RowProps) {
+  const { problem: p, data } = props;
+  const { save, busy, failed } = useSave(props);
+  return (
+    <li className="gr">
+      <div>
+        <div className="pb-who">
+          <b>{p.app}</b>
+          <Level of={p} />
+          <span className={p.state === "new" ? "tag tag-new" : "tag"}>
+            {p.state}
+          </span>
         </div>
-      )}
+        <p className="gr-rule">
+          <Template text={p.template} />
+        </p>
+        <p className="pb-facts">
+          {problemsText(p.members)}.
+          {p.lastSeen ? (
+            <>
+              {" "}
+              Last line <RelTime at={p.lastSeen} />.
+            </>
+          ) : (
+            !data.incomplete && " No line in the last 7 days."
+          )}
+        </p>
+      </div>
+      <div className="pb-do">
+        {p.lastSeen && <ViewLines of={p} />}
+        <button
+          type="button"
+          className="btn btn-s"
+          title={ungroupTitle}
+          disabled={busy}
+          onClick={() => void save()}
+        >
+          Ungroup
+        </button>
+      </div>
+      {failed}
     </li>
   );
 }
@@ -508,8 +693,10 @@ export function Problems({
   const [notice, setNotice] = useState<Notice>();
   // The one whose words are being picked.
   const [grouping, setGrouping] = useState<Problem>();
-  // The last one that went into a group, and the answer it was listed in.
-  const [grouped, setGrouped] = useState<{ id: string; in?: ProblemList }>();
+  // The last one that went into a group or was one that ended, and the answer
+  // it was listed in.
+  const [changed, setChanged] = useState<{ id: string; in?: ProblemList }>();
+  const heading = useRef<HTMLHeadingElement>(null);
   // The same function every time: a new one would start the ten seconds again.
   const closeToast = useCallback(() => setNotice(undefined), []);
 
@@ -527,29 +714,38 @@ export function Problems({
   // A link to a problem merged into a group since leads to the group.
   const target = single?.id ?? asked;
   const has = (list: Problem[]) => list.some((p) => p.id === target);
+  const rowProps = (p: Problem): RowProps => ({
+    problem: p,
+    data: answer!,
+    stale,
+    regrouped: changed?.id === p.id && changed.in === answer,
+    onUngrouped: () => {
+      setNotice(ungroupedNotice(p));
+      setChanged({ id: p.id, in: answer });
+      regrouped();
+      // The clicked button waits and mostly goes with its row: the focus would
+      // be lost. One that moved on meanwhile stays where it is.
+      const at = document.activeElement;
+      if (!at || at === document.body || at.matches(":disabled"))
+        heading.current?.focus({ preventScroll: true });
+    },
+  });
   const row = (p: Problem) => (
     <Item
       key={p.id}
-      problem={p}
-      data={answer!}
-      stale={stale}
+      {...rowProps(p)}
       marked={p.id === target}
-      grouped={grouped?.id === p.id && grouped.in === answer}
       onDecided={(d) => {
         setNotice(decidedNotice(d));
         return decide(d, answer!);
-      }}
-      onUngrouped={() => {
-        setNotice(ungroupedNotice(p));
-        regrouped();
       }}
       onGroup={() => setGrouping(p)}
     />
   );
   const names = new Set(
     data &&
-      [data.new, data.known, data.noLevel, data.ignored].flatMap((list) =>
-        list.map((p) => p.app),
+      [data.new, data.known, data.noLevel, data.ignored, data.groups].flatMap(
+        (list) => list.map((p) => p.app),
       ),
   );
   if (app) names.add(app);
@@ -561,14 +757,18 @@ export function Problems({
     choice?.app === app
       ? choice.full
       : !!lists && lists.fresh.findIndex((p) => p.id === target) >= shownFirst;
-  const groups =
+  // Not one of lists: a link to a group leads to its row, not to its rule.
+  const groups = data ? of(data.groups) : [];
+  const below =
     lists &&
-    lists.known.length + lists.noLevel.length + lists.ignored.length > 0;
+    [lists.known, lists.noLevel, lists.ignored, groups].some(
+      (list) => list.length > 0,
+    );
   return (
     <section className="ov-problems" aria-label="Problems">
       <div className="ov-head">
         <div>
-          <h1 className="ov-title">
+          <h1 className="ov-title" ref={heading} tabIndex={-1}>
             {lists ? headline(lists.fresh.length, app) : "Problems"}
           </h1>
           <p className="ov-sub">
@@ -648,7 +848,7 @@ export function Problems({
           )}
         </div>
       )}
-      {lists && groups && (
+      {lists && below && (
         // Another link opens another group.
         <div className="panel pb-groups" key={target}>
           <Group
@@ -675,6 +875,16 @@ export function Problems({
           >
             {lists.ignored.map(row)}
           </Group>
+          <Group
+            title="Groups"
+            sub="Rules that merge similar problems. Ungroup one to split it again."
+            count={groups.length}
+            startOpen={false}
+          >
+            {groups.map((p) => (
+              <GroupEntry key={p.id} {...rowProps(p)} />
+            ))}
+          </Group>
         </div>
       )}
       {data?.truncated && (
@@ -689,7 +899,7 @@ export function Problems({
           onGrouped={(result) => {
             // Closed while it was saved, another one may be open by now.
             setGrouping((open) => (open === grouping ? undefined : open));
-            setGrouped({ id: grouping.id, in: answer });
+            setChanged({ id: grouping.id, in: answer });
             setNotice(groupedNotice(result));
             regrouped();
           }}

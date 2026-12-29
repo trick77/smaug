@@ -130,6 +130,22 @@ test.each(["done", "known", "ignored", "new"] as const)(
   },
 );
 
+test.each(["done", "known", "ignored", "new"] as const)(
+  "a group is %s among the groups too, the others stay",
+  (to) => {
+    const groups = ["a", "b", "c"].map((id) => problem(id, { group: true }));
+    const [a, b, c] = groups;
+    const list = problemList({ new: [b], groups });
+    expect(applyDecision(list, b, to).groups).toEqual([
+      a,
+      { ...b, state: to },
+      c,
+    ]);
+    expect(applyDecision(list, fresh, to).groups).toEqual([a, b, c]);
+    expect(b.state).toBe("new");
+  },
+);
+
 test("new moves nothing", () => {
   expect(ids(applyDecision(full(), known, "new"))).toEqual(before);
 });

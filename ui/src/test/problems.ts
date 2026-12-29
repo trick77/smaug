@@ -30,6 +30,7 @@ export const problemList = (over: Partial<ProblemList> = {}): ProblemList => ({
   known: [],
   noLevel: [],
   ignored: [],
+  groups: [],
   askedId: "",
   asked: null,
   truncated: false,
