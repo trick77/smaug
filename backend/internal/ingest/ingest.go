@@ -19,7 +19,8 @@ import (
 	"github.com/trick77/smaug/internal/pattern"
 )
 
-// StreamFields identify a log stream in the store. Not container_id: it changes with every re-create.
+// StreamFields identify a log stream in the store. Not container_id: it changes with every re-create. The container's
+// name is without a one-off run's suffix: with it each run would be a new stream.
 var StreamFields = []string{"host", "container"}
 
 // The values of the field "format".
@@ -31,8 +32,8 @@ const (
 const (
 	// maxSkew is how far an app's @timestamp may be from the runtime's before it is taken for wrong.
 	maxSkew = 24 * time.Hour
-	// hubFields is how many fields the hub sets itself: six in Convert, logdb.PatternField by the caller.
-	hubFields = 7
+	// hubFields is how many fields the hub sets itself: seven in Convert, logdb.PatternField by the caller.
+	hubFields = 8
 	// maxECSBytes limits an ECS line's message, names and values together. Flattening repeats the parents' names, so
 	// a small line can grow a lot; escaped (6 bytes for 1 at worst) it must stay under logdb.MaxRecordBytes, with room
 	// for the hub's fields and the punctuation.
@@ -109,6 +110,11 @@ func Convert(host string, b agentwire.Batch, cursors map[string]agentwire.Stream
 	p := newParser()
 	for _, c := range b.Containers {
 		journal := c.Runtime == agentwire.RuntimeJournal
+		service := logdb.ServiceOf(c.Name)
+		name := c.Name
+		if !journal {
+			name = service
+		}
 		cur, moved := res.Cursors[c.ID] // the same container earlier in this batch
 		if !moved {
 			cur = cursors[c.ID] // none = zero Cursors, below every checked line
@@ -125,7 +131,12 @@ func Convert(host string, b agentwire.Batch, cursors map[string]agentwire.Stream
 			}
 			rec := p.parse(l, journal)
 			rec.Fields["host"] = host
-			rec.Fields["container"] = c.Name
+			rec.Fields["container"] = name
+			if name != c.Name {
+				rec.Fields["container_run"] = c.Name
+			} else {
+				delete(rec.Fields, "container_run") // the hub's name, a line must not pass for a one-off run's
+			}
 			rec.Fields["container_id"] = c.ID
 			rec.Fields["image"] = c.Image
 			switch {
@@ -137,7 +148,7 @@ func Convert(host string, b agentwire.Batch, cursors map[string]agentwire.Stream
 				rec.Fields["stream"] = agentwire.StreamStdout
 			}
 			res.Records = append(res.Records, rec)
-			res.Patterns = append(res.Patterns, candidate(rec))
+			res.Patterns = append(res.Patterns, candidate(rec, service))
 			res.Journal = append(res.Journal, journal)
 		}
 		if moved {
@@ -148,11 +159,11 @@ func Convert(host string, b agentwire.Batch, cursors map[string]agentwire.Stream
 	return res
 }
 
-// candidate is what a finished record's pattern is made of. A line that names no app has its container's name.
-func candidate(rec logdb.Record) pattern.Candidate {
+// candidate is what a finished record's pattern is made of. A line that names no app has service, its container's.
+func candidate(rec logdb.Record, service string) pattern.Candidate {
 	app := strings.Clone(rec.Fields[logdb.AppField]) // the registry keeps it for good, not the line it is a part of
 	if app == "" {
-		app = logdb.ServiceOf(rec.Fields["container"])
+		app = service
 	}
 	return pattern.Candidate{App: app, Level: logdb.LevelOf(rec.Fields["log.level"]).String(),
 		Template: pattern.Mask(rec.Msg), Raw: rec.Fields["format"] == formatRaw, Time: rec.Time}

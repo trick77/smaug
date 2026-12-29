@@ -36,8 +36,8 @@ const (
 	retryAfter = 5 * time.Second
 	// bodyTimeout bounds the wait for a place and reading the body together, insertTimeout the insert: the server has no
 	// read timeout, and a peer that vanished without closing would keep its places for ever. Their sum, 55 s, stays
-	// under the 60 s the agent waits for its answer: an agent that gives up during the insert ends it with the lines
-	// perhaps stored but the cursors not moved, and its retry stores them twice.
+	// under the 60 s the agent waits for its answer: one that gives up earlier sends a batch again that is still in
+	// work.
 	bodyTimeout   = 25 * time.Second
 	insertTimeout = 30 * time.Second
 )
@@ -213,6 +213,8 @@ func (a *api) postLogs(w http.ResponseWriter, r *http.Request) {
 	// Patterns first: a crash in between leaves at most a pattern without lines, pruned later, never a line whose
 	// pattern id is unknown.
 	// Insert, then move the cursors: a crash in between stores one batch twice, the other order would lose it.
+	// An agent gone during the insert does not end it: the store may have the lines already, and without the cursors a
+	// retry would store them twice. Price: its place stays taken for up to insertTimeout.
 	if len(res.Records) > 0 {
 		now := a.d.Now()
 		if h.JournalSince == nil && hasJournal(batch) {
@@ -304,7 +306,7 @@ func tallyOf(res ingest.Result, masked int, now time.Time) meter.Tally {
 }
 
 func (a *api) insert(ctx context.Context, res ingest.Result) error {
-	ctx, cancel := context.WithTimeout(ctx, insertTimeout)
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), insertTimeout)
 	defer cancel()
 	return a.d.InsertLogs(ctx, ingest.StreamFields, res.Records)
 }
