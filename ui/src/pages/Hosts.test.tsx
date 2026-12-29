@@ -43,6 +43,7 @@ function host(over: Partial<Host>): Host {
     name: "ark",
     reportedName: over.name ?? "ark",
     state: "ok",
+    intermittent: false,
     lastSeen: new Date().toISOString(),
     agentVersion: "0.1.0",
     containers: [],
@@ -297,6 +298,104 @@ test("a host that never reported has nothing to open", async () => {
   expect(screen.getAllByText("—")).toHaveLength(3);
   expect(screen.queryByRole("button")).toBeNull();
   expect(screen.queryByText(/One tick per container/)).toBeNull();
+});
+
+const box = (name: string) =>
+  screen.findByRole("checkbox", { name: `Not always on: ${name}` });
+
+test("a host not always on is off, not silent", async () => {
+  stubHosts(
+    host({ name: "nas", state: "stale", intermittent: true }),
+    host({ name: "db", state: "stale" }),
+    host({ name: "new", state: "never", intermittent: true, lastSeen: null }),
+    host({ name: "lab", intermittent: true }),
+  );
+  render(<HostsPage />);
+  const cells = async (name: string) =>
+    within((await screen.findByText(name)).closest("tr")!);
+
+  const nas = await cells("nas");
+  expect(nas.getByRole("img", { name: "off" })).toBeInTheDocument();
+  expect(nas.queryByText(/silent|off/)).toBeNull();
+  expect(nas.getByText("nas")).toHaveClass("text-muted");
+  expect(nas.getByText("just now")).toBeInTheDocument();
+
+  const db = await cells("db");
+  expect(db.getByText("silent")).toHaveClass("warn-t");
+  expect(db.getByText("db")).not.toHaveClass("text-muted");
+  expect((await cells("new")).getByText("never reported")).toBeInTheDocument();
+  expect((await cells("lab")).getByText("reporting")).toBeInTheDocument();
+  expect(screen.getAllByRole("img")).toHaveLength(1);
+
+  expect(await box("nas")).toBeChecked();
+  expect(await box("db")).not.toBeChecked();
+});
+
+// A hub with one host that has containers and one that has not. It answers a
+// PUT only when the test says so.
+function stubHub() {
+  let intermittent = false;
+  const answers: ((res: Response) => void)[] = [];
+  const fetched = vi.fn((_url: string, init?: RequestInit) => {
+    if (init?.method === "PUT") {
+      return new Promise<Response>((resolve) => answers.push(resolve));
+    }
+    const hosts = [host({ containers, state: "stale", intermittent }), vault];
+    return Promise.resolve(new Response(JSON.stringify({ hosts })));
+  });
+  vi.stubGlobal("fetch", fetched);
+  return {
+    puts: () => fetched.mock.calls.filter(([, i]) => i?.method === "PUT"),
+    save: () => {
+      intermittent = true;
+      answers.shift()!(new Response(null, { status: 204 }));
+    },
+    refuse: () =>
+      answers.shift()!(new Response('{"error":"disk full"}', { status: 500 })),
+  };
+}
+
+test("the checkbox saves, reloads the list and leaves the row closed", async () => {
+  const hub = stubHub();
+  render(<HostsPage />);
+  fireEvent.click(await box("ark"));
+  expect(await box("ark")).toBeDisabled();
+  expect(await box("vault")).toBeEnabled();
+  expect(hub.puts()).toEqual([
+    [
+      "/api/v1/hosts/ark/intermittent",
+      expect.objectContaining({ body: '{"intermittent":true}' }),
+    ],
+  ]);
+
+  hub.save();
+  expect(await screen.findByRole("img", { name: "off" })).toBeInTheDocument();
+  expect(await box("ark")).toBeChecked();
+  expect(await box("ark")).toBeEnabled();
+
+  // Beside the box, still on its label.
+  fireEvent.click((await box("ark")).closest("label")!);
+  expect(await toggle("ark")).toHaveAttribute("aria-expanded", "false");
+  expect(window.location.search).toBe("");
+});
+
+test("a refused save says so, keeps the hub's value and can be repeated", async () => {
+  const hub = stubHub();
+  render(<HostsPage />);
+  fireEvent.click(await box("ark"));
+  hub.refuse();
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    "Not saved: disk full",
+  );
+  expect(await box("ark")).not.toBeChecked();
+  expect(await box("ark")).toBeEnabled();
+
+  fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+  expect(screen.queryByRole("alert")).toBeNull();
+  expect(hub.puts()).toHaveLength(2);
+  hub.save();
+  expect(await screen.findByRole("img", { name: "off" })).toBeInTheDocument();
+  expect(await box("ark")).toBeChecked();
 });
 
 test("a host's error and its other name stand under state and name", async () => {

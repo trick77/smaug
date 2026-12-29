@@ -83,6 +83,7 @@ function host(over: Partial<Host>): Host {
     name: "web1",
     reportedName: over.name ?? "web1",
     state: "ok",
+    intermittent: false,
     lastSeen: new Date().toISOString(),
     agentVersion: "0.1.0",
     containers: [],
