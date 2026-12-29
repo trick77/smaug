@@ -158,7 +158,14 @@ export function GroupDialog({
                   Matches {problemsText(result.members)} of {p.app}
                 </b>
               </p>
-              {result.state !== p.state && <p>{joins[result.state]}</p>}
+              {result.state !== p.state ? (
+                <p>{joins[result.state]}</p>
+              ) : (
+                // The Logs page does not say that a line's problem is ignored.
+                result.state === "ignored" && (
+                  <p>The group stays ignored, like this problem.</p>
+                )
+              )}
             </>
           ) : (
             !error && <p>Looking for matches…</p>
