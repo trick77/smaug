@@ -23,6 +23,8 @@ export type Host = {
   name: string;
   reportedName: string;
   state: "ok" | "stale" | "never";
+  // Not always on: being stale is expected of it.
+  intermittent: boolean;
   lastSeen: string | null;
   agentVersion: string;
   containers: Container[];
@@ -215,6 +217,18 @@ export function getMe(): Promise<Me> {
 
 export async function getHosts(): Promise<Host[]> {
   return (await get<{ hosts: Host[] }>("/hosts")).hosts;
+}
+
+// setHostIntermittent marks a host as not always on, or takes the mark away.
+export async function setHostIntermittent(
+  name: string,
+  on: boolean,
+): Promise<void> {
+  await send(`/hosts/${encodeURIComponent(name)}/intermittent`, {
+    method: "PUT",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ intermittent: on }),
+  });
 }
 
 const pageSize = 200;

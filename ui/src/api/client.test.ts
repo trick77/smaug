@@ -15,6 +15,7 @@ import {
   getSystemStats,
   getVolumeStats,
   sendTestNotification,
+  setHostIntermittent,
   setProblemState,
   type Host,
   type LogPage,
@@ -41,6 +42,7 @@ test("reads the hosts out of their envelope", async () => {
     name: "web1",
     reportedName: "web1.lan",
     state: "ok",
+    intermittent: false,
     lastSeen: "2026-12-04T12:00:00Z",
     agentVersion: "0.1.0",
     containers: [
@@ -59,6 +61,21 @@ test("reads the hosts out of their envelope", async () => {
   const fetched = stubFetch(200, JSON.stringify({ hosts: [web1] }));
   expect(await getHosts()).toEqual([web1]);
   expect(fetched).toHaveBeenCalledWith("/api/v1/hosts", expect.anything());
+});
+
+test("a host is marked not always on, and the mark taken away", async () => {
+  const saved = vi.fn(async () => new Response(null, { status: 204 }));
+  vi.stubGlobal("fetch", saved);
+  await setHostIntermittent("a/b", true);
+  expect(saved).toHaveBeenCalledExactlyOnceWith(
+    "/api/v1/hosts/a%2Fb/intermittent",
+    expect.objectContaining({ method: "PUT", body: '{"intermittent":true}' }),
+  );
+  await setHostIntermittent("nas", false);
+  expect(saved).toHaveBeenLastCalledWith(
+    "/api/v1/hosts/nas/intermittent",
+    expect.objectContaining({ method: "PUT", body: '{"intermittent":false}' }),
+  );
 });
 
 test("a log search sends its filters, a repeated field and the page", async () => {

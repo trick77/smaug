@@ -16,7 +16,7 @@ import { TokensSection } from "./Tokens";
 const announced = [
   "New problems of level error, and done ones that come back",
   "A daily reminder of those that go on",
-  "Hosts silent for 10 minutes, and when they are back",
+  "Hosts silent for 10 minutes, and when they are back; not those marked not always on",
 ];
 
 function Channels({ channels }: { channels: NotificationChannel[] }) {

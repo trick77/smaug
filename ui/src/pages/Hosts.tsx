@@ -3,11 +3,17 @@
 // ones that need a look first, then all of them by project.
 import { useId, useState, type CSSProperties, type MouseEvent } from "react";
 
-import { getHosts, type Container, type Host } from "../api/client";
+import {
+  getHosts,
+  setHostIntermittent,
+  type Container,
+  type Host,
+} from "../api/client";
 import { Cell } from "../components/Cell";
 import { Dot } from "../components/Dot";
 import { Empty, SkeletonRows } from "../components/Empty";
 import { ErrorNote } from "../components/ErrorNote";
+import { OffMark } from "../components/OffMark";
 import {
   formatDateTime,
   relative,
@@ -59,7 +65,7 @@ const legend: { tick: AgeClass; text: string }[] = [
 ];
 
 // The host's detail stands under these.
-const columns = 5;
+const columns = 6;
 
 const keyOf = (c: Container) => `${c.runtime}/${c.name}/${c.id}`;
 
@@ -404,6 +410,8 @@ function HostRow({
   onToggle,
   view,
   onView,
+  saving,
+  onIntermittent,
   now,
 }: {
   h: Host;
@@ -411,21 +419,26 @@ function HostRow({
   onToggle: () => void;
   view: View;
   onView: (view: View) => void;
+  saving: boolean;
+  onIntermittent: (on: boolean) => void;
   now: number;
 }) {
   const detail = useId();
   const state = states[h.state];
+  const off = h.intermittent && h.state === "stale";
   const canOpen = h.containers.length > 0;
   const name = (
-    <span className="hname" title={h.name}>
+    <span className={off ? "hname text-muted" : "hname"} title={h.name}>
       {h.name}
     </span>
   );
 
   // A click that ends a text selection is not one on the row; the button has no
-  // text to select.
+  // text to select. The checkbox has a click of its own.
   function onRowClick(e: MouseEvent) {
-    const onButton = (e.target as Element).closest("button") !== null;
+    const target = e.target as Element;
+    if (target.closest("label, input")) return;
+    const onButton = target.closest("button") !== null;
     const selection = window.getSelection();
     if (!onButton && selection && !selection.isCollapsed) return;
     onToggle();
@@ -475,10 +488,14 @@ function HostRow({
           )}
         </Cell>
         <Cell label="State">
-          <span className={`whitespace-nowrap ${state.className}`}>
-            <Dot tone={state.tone} />
-            {state.text}
-          </span>
+          {off ? (
+            <OffMark label="off" />
+          ) : (
+            <span className={`whitespace-nowrap ${state.className}`}>
+              <Dot tone={state.tone} />
+              {state.text}
+            </span>
+          )}
           {h.error && <span className="l2 warn-t">{h.error}</span>}
         </Cell>
         <Cell label="Last report">
@@ -505,6 +522,20 @@ function HostRow({
           ) : (
             "—"
           )}
+        </Cell>
+        <Cell label="Not always on">
+          <label
+            className="inter"
+            title="Being off is expected of this host: it raises no notification and shows as off instead of silent."
+          >
+            <input
+              type="checkbox"
+              aria-label={`Not always on: ${h.name}`}
+              checked={h.intermittent}
+              disabled={saving}
+              onChange={(e) => onIntermittent(e.target.checked)}
+            />
+          </label>
         </Cell>
       </tr>
       {open && (
@@ -535,7 +566,17 @@ function openHosts(
   return withContainers(hosts).filter((name) => open.includes(name));
 }
 
-function HostRows({ hosts, now }: { hosts: Host[]; now: number }) {
+function HostRows({
+  hosts,
+  saving,
+  onIntermittent,
+  now,
+}: {
+  hosts: Host[];
+  saving: ReadonlySet<string>;
+  onIntermittent: (name: string, on: boolean) => void;
+  now: number;
+}) {
   const params = useQuery();
   // Per host name, here and not in its detail: closing a host keeps it.
   const [views, setViews] = useState<ReadonlyMap<string, View>>(new Map());
@@ -562,19 +603,52 @@ function HostRows({ hosts, now }: { hosts: Host[]; now: number }) {
       onToggle={() => toggle(h.name)}
       view={views.get(h.name) ?? defaultView}
       onView={(view) => setViews((v) => new Map(v).set(h.name, view))}
+      saving={saving.has(h.name)}
+      onIntermittent={(on) => onIntermittent(h.name, on)}
       now={now}
     />
   ));
 }
 
+// useIntermittent saves the "Not always on" of a host. saving is the hosts with
+// a request under way, failed the last one that was refused.
+function useIntermittent(reload: () => void) {
+  const [saving, setSaving] = useState<ReadonlySet<string>>(new Set());
+  const [failed, setFailed] = useState<{ error: Error; retry: () => void }>();
+
+  async function save(name: string, on: boolean) {
+    setSaving((s) => new Set(s).add(name));
+    setFailed(undefined);
+    try {
+      await setHostIntermittent(name, on);
+    } catch (err) {
+      const error = err instanceof Error ? err : new Error(String(err));
+      setFailed({ error, retry: () => void save(name, on) });
+    } finally {
+      setSaving((s) => new Set([...s].filter((n) => n !== name)));
+      // After a failure too: the hub may have saved it all the same.
+      reload();
+    }
+  }
+  return { saving, failed, save };
+}
+
 export function HostsPage() {
   usePageTitle("Hosts");
   const { data: hosts, error, reload } = useApi(getHosts);
+  const { saving, failed, save } = useIntermittent(reload);
   const now = useNow();
   return (
     <>
       <h1 className="sr-only">Hosts</h1>
       {error && <ErrorNote error={error} onRetry={reload} stale={!!hosts} />}
+      {failed && (
+        <ErrorNote
+          label="Not saved"
+          error={failed.error}
+          onRetry={failed.retry}
+        />
+      )}
       <div className="panel">
         {hosts?.length === 0 ? (
           <Empty>
@@ -591,11 +665,17 @@ export function HostsPage() {
                 <th className="col-seen">Last report</th>
                 <th className="col-agent">Agent</th>
                 <th>Containers</th>
+                <th className="col-inter">Not always on</th>
               </tr>
             </thead>
             <tbody>
               {hosts ? (
-                <HostRows hosts={hosts} now={now} />
+                <HostRows
+                  hosts={hosts}
+                  saving={saving}
+                  onIntermittent={(name, on) => void save(name, on)}
+                  now={now}
+                />
               ) : (
                 <SkeletonRows cols={columns} rows={3} />
               )}
