@@ -615,6 +615,24 @@ test("grouping reloads the list and says how many, Undo ends the group", async (
   window.removeEventListener("app:problems", changed);
 });
 
+test("a group that was widened has no Undo", async () => {
+  await open(problemList({ new: [merged()] }));
+  choose(rowOf("login of amy failed"), "Group similar…");
+  merge.mockResolvedValue({
+    id: "wide",
+    template: "login of <*> <*>",
+    members: 3,
+    state: "new",
+  });
+  const dialog = within(screen.getByRole("dialog"));
+  fireEvent.click(dialog.getByRole("button", { name: "failed" }));
+  await dialog.findByText("Matches 3 problems of netra");
+  fireEvent.click(dialog.getByRole("button", { name: "Group" }));
+  expect(await screen.findByText("Grouped 3 problems.")).toBeInTheDocument();
+  expect(screen.queryByRole("button", { name: "Undo" })).toBeNull();
+  await readTimes(2);
+});
+
 test("a link to a merged problem leads to its group", async () => {
   const six = Array.from({ length: 6 }, (_, i) => problem(`p${i}`));
   await open(problemList({ new: [...six, merged()], asked: merged() }), "a");

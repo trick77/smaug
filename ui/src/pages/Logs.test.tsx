@@ -11,10 +11,14 @@ import {
   getLogFacets,
   getLogHistogram,
   getLogs,
+  getProblem,
+  groupProblem,
+  ungroupProblem,
   type LogFacets,
   type LogHistogram,
   type LogLine,
   type LogPage,
+  type ProblemRef,
 } from "../api/client";
 import { LogsPage } from "./Logs";
 
@@ -22,13 +26,22 @@ vi.mock("../api/client", () => ({
   getLogFacets: vi.fn(),
   getLogHistogram: vi.fn(),
   getLogs: vi.fn(),
+  getProblem: vi.fn(),
+  groupProblem: vi.fn(),
+  ungroupProblem: vi.fn(),
 }));
 
 const logs = vi.mocked(getLogs);
 const facets = vi.mocked(getLogFacets);
 const histogram = vi.mocked(getLogHistogram);
+const lookup = vi.mocked(getProblem);
+const merge = vi.mocked(groupProblem);
+const ungroup = vi.mocked(ungroupProblem);
 
 beforeEach(() => {
+  lookup.mockReset();
+  merge.mockReset();
+  ungroup.mockReset().mockResolvedValue(undefined);
   logs.mockReset().mockResolvedValue(page([]));
   histogram.mockReset().mockResolvedValue(volume([]));
   facets.mockReset().mockResolvedValue({
@@ -334,7 +347,7 @@ test("the URL's filters are searched for and shown; invalid ones are not", async
       .map((b) => b.getAttribute("aria-label")),
   ).toEqual([
     "Remove filter contains timeout dial",
-    "Remove filter app flow",
+    "Remove filter app or container flow",
     "Remove filter host web1",
     "Remove filter container flow",
     "Remove filter level warn and above",
@@ -373,7 +386,8 @@ test("selects apply at once, the search on submit; back returns", async () => {
     level: "error",
     stream: "stderr",
     container: "netra",
-    app: "trakk",
+    app: "",
+    ownapp: "trakk",
     host: "nas",
   });
 
@@ -449,13 +463,13 @@ test("ownapp from the URL filters list and histogram until its chip goes", async
   const own = { ownapp: "smaug-smaug-1", app: "" };
   expect(lastQuery()).toMatchObject(own);
   expect(histogram.mock.lastCall![0]).toMatchObject(own);
-  expect(select("App")).toHaveValue("");
+  expect(select("App")).toHaveValue("smaug-smaug-1");
   // It outlives another filter's change.
-  choose("App", "flow");
-  expect(lastQuery()).toMatchObject({ ...own, app: "flow" });
-  choose("App", "");
+  choose("Host", "web1");
+  expect(lastQuery()).toMatchObject({ ...own, host: "web1" });
+  choose("Host", "");
 
-  fireEvent.click(button("Remove filter own app smaug-smaug-1"));
+  fireEvent.click(button("Remove filter app smaug-smaug-1"));
   expect(window.location.search).toBe("?level=warn");
   expect(lastQuery().ownapp).toBe("");
   expect(histogram.mock.lastCall![0].ownapp).toBe("");
@@ -468,6 +482,59 @@ test("ownapp from the URL filters list and histogram until its chip goes", async
   fireEvent.click(button("Clear all"));
   expect(window.location.search).toBe("");
   expect(lastQuery().ownapp).toBe("");
+  await waitFor(() => expect(button("Refresh")).toBeEnabled());
+});
+
+test("the App select filters by an app of the facets", async () => {
+  open();
+  await screen.findByRole("option", { name: "trakk" });
+  const options = within(select("App")).getAllByRole("option");
+  expect(options.map((o) => o.textContent)).toEqual([
+    "All apps",
+    "flow",
+    "trakk",
+  ]);
+  choose("App", "trakk");
+  expect(window.location.search).toBe("?ownapp=trakk");
+  expect(lastQuery()).toMatchObject({ ownapp: "trakk", app: "" });
+  expect(button("Remove filter app trakk")).toBeInTheDocument();
+  choose("App", "");
+  expect(window.location.search).toBe("");
+  expect(lastQuery()).toMatchObject({ ownapp: "", app: "" });
+  await waitFor(() => expect(button("Refresh")).toBeEnabled());
+});
+
+test("an old link's app shows in the select until another choice", async () => {
+  open("/?app=x");
+  await screen.findByRole("option", { name: "flow" });
+  expect(select("App")).toHaveDisplayValue("x (app or container)");
+  expect(button("Remove filter app or container x")).toBeInTheDocument();
+  expect(lastQuery()).toMatchObject({ app: "x", ownapp: "" });
+
+  // Choosing it again is no other search.
+  const calls = logs.mock.calls.length;
+  fireEvent.change(select("App"));
+  expect(window.location.search).toBe("?app=x");
+  expect(logs).toHaveBeenCalledTimes(calls);
+
+  choose("App", "flow");
+  expect(window.location.search).toBe("?ownapp=flow");
+  expect(lastQuery()).toMatchObject({ app: "", ownapp: "flow" });
+  expect(
+    screen.queryByRole("option", { name: "x (app or container)" }),
+  ).toBeNull();
+
+  act(() => {
+    window.history.replaceState(null, "", "/?app=x&ownapp=flow");
+    window.dispatchEvent(new PopStateEvent("popstate"));
+  });
+  // Both are searched for, each has its chip.
+  expect(select("App")).toHaveValue("flow");
+  expect(button("Remove filter app flow")).toBeInTheDocument();
+  expect(button("Remove filter app or container x")).toBeInTheDocument();
+  choose("App", "");
+  expect(window.location.search).toBe("");
+  expect(lastQuery()).toMatchObject({ app: "", ownapp: "" });
   await waitFor(() => expect(button("Refresh")).toBeEnabled());
 });
 
@@ -908,6 +975,183 @@ test("older pages add their templates to the known ones", async () => {
       .getAllByText("pattern")
       .map((dt) => dt.nextElementSibling!.firstElementChild!.textContent),
   ).toEqual(["first <*>", "second <*>", "p3"]);
+});
+
+describe("Group similar…", () => {
+  beforeEach(() => {
+    // jsdom has the element, but neither of these.
+    HTMLDialogElement.prototype.showModal = function () {
+      this.open = true;
+    };
+    HTMLDialogElement.prototype.close = function () {
+      this.open = false;
+    };
+    logs.mockResolvedValue(
+      page([
+        line("login of amy failed", { fields: { pattern: "p1" } }),
+        line("login of bob failed", { fields: { pattern: "p2" } }),
+      ]),
+    );
+  });
+  afterEach(() => {
+    const proto = HTMLDialogElement.prototype as Partial<HTMLDialogElement>;
+    delete proto.showModal;
+    delete proto.close;
+  });
+
+  const ref = (over: Partial<ProblemRef> = {}): ProblemRef => ({
+    id: "p1",
+    state: "new",
+    app: "netra",
+    level: "error",
+    template: "login of amy failed",
+    cut: false,
+    group: false,
+    groupable: true,
+    ...over,
+  });
+  // The first row, open.
+  const openRow = async () => {
+    open();
+    await screen.findByText("2 lines");
+    fireEvent.click(rows()[0]);
+  };
+  const similar = () => button("Group similar…");
+  // Picks a word in the open dialog and groups by it.
+  const groupBy = async (word: string) => {
+    merge.mockResolvedValue({
+      id: "g",
+      template: "login of <*> failed",
+      members: 2,
+      state: "new",
+    });
+    const dialog = within(await screen.findByRole("dialog"));
+    fireEvent.click(dialog.getByRole("button", { name: word }));
+    await dialog.findByText("Matches 2 problems of netra");
+    fireEvent.click(dialog.getByRole("button", { name: "Group" }));
+  };
+
+  test("is only on a line with a pattern", async () => {
+    logs.mockResolvedValue(page([line("one")]));
+    open();
+    await screen.findByText("1 line");
+    fireEvent.click(rows()[0]);
+    expect(button("Filter by host")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "Group similar…" })).toBeNull();
+  });
+
+  test("groups the line's problem, Undo ends the new group", async () => {
+    const changed = vi.fn();
+    window.addEventListener("app:problems", changed);
+    const answer = deferred<ProblemRef>();
+    lookup.mockReturnValueOnce(answer.promise);
+    await openRow();
+    similar().focus();
+    fireEvent.click(similar());
+    expect(lookup).toHaveBeenCalledExactlyOnceWith("p1");
+    expect(similar()).toBeDisabled();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    await act(async () => answer.resolve(ref()));
+    expect(similar()).toBeEnabled();
+
+    await groupBy("amy");
+    expect(await screen.findByText("Grouped 2 problems.")).toBeInTheDocument();
+    expect(merge).toHaveBeenLastCalledWith("p1", [2], false);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(changed).toHaveBeenCalledTimes(1);
+    // The list is not read again.
+    expect(logs).toHaveBeenCalledTimes(1);
+
+    fireEvent.click(button("Undo"));
+    expect(ungroup).toHaveBeenCalledExactlyOnceWith("g");
+    await waitFor(() =>
+      expect(screen.queryByText("Grouped 2 problems.")).toBeNull(),
+    );
+    expect(changed).toHaveBeenCalledTimes(2);
+    window.removeEventListener("app:problems", changed);
+  });
+
+  test("a member's line shows its group, widened without Undo", async () => {
+    lookup.mockResolvedValue(
+      ref({ id: "g0", group: true, template: "login of <*> failed" }),
+    );
+    await openRow();
+    fireEvent.click(similar());
+    const words = within(await screen.findByRole("dialog")).getByRole("group", {
+      name: "Words of the message",
+    });
+    expect(words).toHaveTextContent(/^loginof<\*>failed$/);
+    await groupBy("failed");
+    expect(await screen.findByText("Grouped 2 problems.")).toBeInTheDocument();
+    expect(merge).toHaveBeenLastCalledWith("g0", [3], false);
+    expect(screen.queryByRole("button", { name: "Undo" })).toBeNull();
+  });
+
+  test("Cancel closes the dialog, the focus is on the button", async () => {
+    lookup.mockResolvedValue(ref());
+    await openRow();
+    fireEvent.click(similar());
+    await screen.findByRole("dialog");
+    expect(similar()).toHaveFocus();
+    fireEvent.click(button("Cancel"));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(merge).not.toHaveBeenCalled();
+  });
+
+  test("lines with nothing in common get a note, no dialog", async () => {
+    lookup.mockResolvedValue(ref({ groupable: false }));
+    await openRow();
+    fireEvent.click(similar());
+    expect(
+      await screen.findByText(
+        "These lines have nothing in common: this app logs more different messages than Smaug tells apart.",
+      ),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(similar()).toBeEnabled();
+  });
+
+  test("a failed lookup says why and can be tried again", async () => {
+    lookup.mockRejectedValueOnce(new Error("no such problem"));
+    await openRow();
+    fireEvent.click(similar());
+    expect(await screen.findByRole("alert")).toHaveTextContent(
+      /^no such problem$/,
+    );
+    expect(screen.queryByRole("dialog")).toBeNull();
+    lookup.mockResolvedValueOnce(ref());
+    fireEvent.click(similar());
+    expect(await screen.findByRole("dialog")).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  test("a late answer for a row that is gone opens nothing", async () => {
+    const late = deferred<ProblemRef>();
+    lookup.mockReturnValueOnce(late.promise);
+    await openRow();
+    fireEvent.click(similar());
+    logs.mockResolvedValue(page([line("other")]));
+    choose("Level", "error");
+    await screen.findByText("1 line");
+    await act(async () => late.resolve(ref()));
+    expect(screen.queryByRole("dialog")).toBeNull();
+  });
+
+  test("another row's late answer leaves the open dialog alone", async () => {
+    const late = deferred<ProblemRef>();
+    lookup.mockReturnValueOnce(late.promise).mockResolvedValueOnce(ref());
+    await openRow();
+    fireEvent.click(similar());
+    fireEvent.click(rows()[0]);
+    fireEvent.click(
+      screen.getAllByRole("button", { name: "Group similar…" })[1],
+    );
+    expect(await screen.findByRole("dialog")).toHaveTextContent("amy");
+    await act(async () =>
+      late.resolve(ref({ id: "p2", template: "login of bob failed" })),
+    );
+    expect(screen.getByRole("dialog")).toHaveTextContent("amy");
+  });
 });
 
 test("Hide ignored problems is part of the search and of the URL", async () => {

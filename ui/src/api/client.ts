@@ -55,7 +55,7 @@ export type LogPage = {
 };
 
 // LogFacets is who logged in a time range.
-// apps are the names apps give themselves, raw lines have only a container.
+// apps are named as getAppStats names them, the filter for one is ownapp.
 export type LogFacets = {
   // null: finding them took too long.
   apps: string[] | null;
@@ -113,6 +113,17 @@ export type Problem = {
   members: number;
   // The template's last word is only where the message was cut off.
   cut: boolean;
+};
+
+// ProblemRef is the problem of a line's pattern id: the group's when it is
+// merged into one.
+export type ProblemRef = Pick<
+  Problem,
+  "id" | "state" | "app" | "level" | "template" | "cut" | "group"
+> & {
+  // false for the one that takes an app's messages past the limit: they have
+  // nothing in common.
+  groupable: boolean;
 };
 
 // GroupResult is a group, or the one a dry run would make.
@@ -289,6 +300,10 @@ export function getProblems(id: string): Promise<ProblemList> {
   return get<ProblemList>(
     `/problems${id && `?${new URLSearchParams({ id })}`}`,
   );
+}
+
+export function getProblem(id: string): Promise<ProblemRef> {
+  return get<ProblemRef>(`/problems/${encodeURIComponent(id)}`);
 }
 
 // getProblemCount is how many wait for a decision.

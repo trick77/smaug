@@ -10,6 +10,7 @@ import {
   getLogs,
   getMe,
   getNotificationChannels,
+  getProblem,
   getProblemCount,
   getProblems,
   getSystemStats,
@@ -22,6 +23,7 @@ import {
   type Host,
   type LogPage,
   type LogQuery,
+  type ProblemRef,
   type SystemStats,
   type VolumeStats,
 } from "./client";
@@ -201,6 +203,22 @@ test("the problems, one a link asks for, their number and a decision", async () 
     await getProblems(id);
     expect(fetched).toHaveBeenLastCalledWith(path, expect.anything());
   }
+  const ref: ProblemRef = {
+    id: "g",
+    state: "new",
+    app: "netra",
+    level: "error",
+    template: "a <*>",
+    cut: false,
+    group: true,
+    groupable: true,
+  };
+  fetched.mockResolvedValueOnce(new Response(JSON.stringify(ref)));
+  expect(await getProblem("a/b")).toEqual(ref);
+  expect(fetched).toHaveBeenLastCalledWith(
+    "/api/v1/problems/a%2Fb",
+    expect.anything(),
+  );
   const saved = vi.fn(async () => new Response(null, { status: 204 }));
   vi.stubGlobal("fetch", saved);
   await setProblemState("a/b", "ignored");

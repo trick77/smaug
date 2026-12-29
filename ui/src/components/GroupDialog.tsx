@@ -32,7 +32,7 @@ export function GroupDialog({
   onGrouped,
   onClose,
 }: {
-  problem: Problem;
+  problem: Pick<Problem, "id" | "template" | "cut" | "app" | "state">;
   onGrouped: (result: GroupResult) => void;
   onClose: () => void;
 }) {
