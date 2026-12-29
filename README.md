@@ -1,6 +1,6 @@
 # Smaug
 
-Collects the logs of self-hosted apps, makes them searchable, and tells you what is broken.
+Collects the logs of self-hosted apps, makes them searchable, and shows what is broken.
 
 An agent on each host follows every container and the system journal and sends the lines to one hub. The hub recognises
 which lines say the same thing, so a thousand errors become one problem to decide on: known, done, or not worth hearing
@@ -10,8 +10,8 @@ show why a request never reached the app behind it.
 ![The overview: key figures, the new problems by app with buttons to call each one known, done or ignored, and the apps by errors](docs/img/overview.png)
 
 - **Problems, not lines.** Messages that differ only in a number, an id or an address are one problem. A new one waits
-  for your decision, a known one goes on without bothering you, one called done comes back if it is logged again.
-  Similar problems can be merged into a group.
+  for a decision, a known one goes on without a word, one called done comes back if it is logged again. Similar
+  problems can be merged into a group.
 - **Containers and the journal.** The agent reads each container's log live through the Docker socket, short-lived
   containers included, and the host's systemd journal at warning and above.
 - **Search.** Whole words over a time range, narrowed by app, host, container, level, stream or any field. Structured
@@ -30,7 +30,7 @@ show why a request never reached the app behind it.
 
 The screenshots show invented hosts and apps (`make demo`).
 
-To run it, start from [compose.yaml](compose.yaml) and [.env.example](.env.example) for the hub and
+A deployment starts from [compose.yaml](compose.yaml) and [.env.example](.env.example) for the hub and
 [deploy/agent](deploy/agent) for each host.
 
 ## Development
