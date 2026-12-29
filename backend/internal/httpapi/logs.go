@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -16,6 +17,7 @@ import (
 
 	"github.com/trick77/smaug/internal/agentwire"
 	"github.com/trick77/smaug/internal/logdb"
+	"github.com/trick77/smaug/internal/store"
 )
 
 const (
@@ -87,7 +89,8 @@ func (a *api) getLogs(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	if !a.hideMuted(w, r, &f) {
+	asked := patternsAsked(f)
+	if !a.widenPatterns(w, r, &f) {
 		return
 	}
 	recs, more, truncated, err := a.logPage(r.Context(), f)
@@ -95,7 +98,7 @@ func (a *api) getLogs(w http.ResponseWriter, r *http.Request) {
 		a.logStoreDown(w, r, err)
 		return
 	}
-	templates, err := a.templates(r.Context(), f, recs)
+	templates, err := a.templates(r.Context(), asked, recs)
 	if err != nil {
 		failed(w, r, err)
 		return
@@ -112,35 +115,84 @@ func (a *api) getLogs(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteJSON(w, http.StatusOK, page)
 }
 
-// hideMuted leaves the muted patterns out of f if r asks for that; false when it has answered with an error.
-func (a *api) hideMuted(w http.ResponseWriter, r *http.Request, f *logdb.Filter) bool {
-	switch r.URL.Query().Get("muted") { // logFilter has refused a malformed query
-	case "":
-	case "hide":
-		muted, err := a.d.Store.MutedPatterns(r.Context())
-		if err != nil {
-			failed(w, r, err)
-			return false
-		}
-		for _, p := range muted {
-			f.NotPatterns = append(f.NotPatterns, p.ID)
-		}
-	default:
-		httpx.WriteError(w, http.StatusBadRequest, "muted must be hide")
-		return false
-	}
-	return true
-}
-
-// templates is the template of each pattern id in recs and in f's field filters, never nil.
-func (a *api) templates(ctx context.Context, f logdb.Filter, recs []logdb.Record) (map[string]string, error) {
-	out := map[string]string{}
-	var ids []string
+// patternsAsked is the pattern ids in f's field filters.
+func patternsAsked(f logdb.Filter) (ids []string) {
 	for _, ff := range f.Fields {
 		if ff.Name == logdb.PatternField {
 			ids = append(ids, ff.Value)
 		}
 	}
+	return ids
+}
+
+// widenPatterns makes f's field filter for a group match its members' lines too, and leaves the muted patterns and
+// their members out of f if r asks for that; false when it has answered with an error. Beyond maxGroupPatterns ids,
+// or fewer when the rest of the query is long, the members first seen the longest ago are not named.
+func (a *api) widenPatterns(w http.ResponseWriter, r *http.Request, f *logdb.Filter) bool {
+	var muted []store.Pattern
+	var err error
+	switch r.URL.Query().Get("muted") { // logFilter has refused a malformed query
+	case "":
+	case "hide":
+		muted, err = a.d.Store.MutedPatterns(r.Context())
+	default:
+		httpx.WriteError(w, http.StatusBadRequest, "muted must be hide")
+		return false
+	}
+	var group string
+	if asked := patternsAsked(*f); err == nil && len(asked) > 0 {
+		var ps []store.Pattern
+		ps, err = a.d.Store.Patterns(r.Context(), asked)
+		// One is enough: no line belongs to two groups, any other filter for a pattern stays as it is.
+		if i := slices.IndexFunc(ps, func(p store.Pattern) bool { return p.GroupedAt != nil }); i >= 0 {
+			group = ps[i].ID
+		}
+	}
+	var members []store.Member
+	if err == nil && (group != "" || len(muted) > 0) {
+		members, err = a.d.Store.GroupMembers(r.Context())
+	}
+	if err != nil {
+		failed(w, r, err)
+		return false
+	}
+
+	if group != "" {
+		f.Fields = slices.DeleteFunc(f.Fields, func(ff logdb.FieldFilter) bool {
+			return ff == logdb.FieldFilter{Name: logdb.PatternField, Value: group}
+		})
+	}
+	// At least one: without the group's own id the search would find the lines of all patterns.
+	left := max(min(logdb.PatternRoom(*f), maxGroupPatterns), 1)
+	name := func(list *[]string, id string) {
+		if left > 0 {
+			*list = append(*list, id)
+			left--
+		}
+	}
+	if group != "" {
+		name(&f.Patterns, group)
+	}
+	hidden := make(map[string]bool, len(muted))
+	for _, p := range muted {
+		hidden[p.ID] = true
+		name(&f.NotPatterns, p.ID)
+	}
+	for _, m := range members {
+		if m.GroupID == group {
+			name(&f.Patterns, m.ID)
+		}
+		if hidden[m.GroupID] {
+			name(&f.NotPatterns, m.ID)
+		}
+	}
+	return true
+}
+
+// templates is the template of each pattern id in recs and asked, never nil.
+func (a *api) templates(ctx context.Context, asked []string, recs []logdb.Record) (map[string]string, error) {
+	out := map[string]string{}
+	ids := asked
 	for _, rec := range recs {
 		if id := rec.Fields[logdb.PatternField]; id != "" {
 			ids = append(ids, id)

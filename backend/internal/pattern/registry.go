@@ -1,7 +1,11 @@
 package pattern
 
 import (
+	"cmp"
 	"context"
+	"errors"
+	"fmt"
+	"slices"
 	"sync"
 	"time"
 
@@ -47,14 +51,24 @@ type Store interface {
 	AddPatterns(ctx context.Context, ps []store.Pattern) error
 	// SetPatternsLastLine records all or none; an id without a row is no error.
 	SetPatternsLastLine(ctx context.Context, last map[string]time.Time) error
-	// DeletePatterns deletes all or none but the muted ones and those done or known since decided, and returns the ids
-	// it deleted.
+	// DeletePatterns deletes all or none but the muted ones, those done or known since decided and the groups that have
+	// members, and returns the ids it deleted. The members of groups it deletes whatever was decided.
 	DeletePatterns(ctx context.Context, ids []string, decided time.Time) ([]string, error)
 	SetPatternState(ctx context.Context, id string, state store.PatternState, now time.Time) error
 	RestoreReturned(ctx context.Context, id string, done, returned time.Time) error
 	// SetPatternsReturned records all or none.
 	SetPatternsReturned(ctx context.Context, ids []string, at time.Time) error
+	Patterns(ctx context.Context, ids []string) ([]store.Pattern, error)
+	PatternsOf(ctx context.Context, app, level string, raw bool) ([]store.Pattern, error)
+	// GroupPatterns writes all or nothing, with dryRun nothing, and returns the group's row.
+	GroupPatterns(ctx context.Context, g store.Grouping, now time.Time, dryRun bool) (store.Pattern, error)
+	// UngroupPattern writes all or nothing and returns the ids it deleted: the rows that only groupings had made.
+	UngroupPattern(ctx context.Context, id string) ([]string, error)
 }
+
+// ErrGroupOverlap is returned for a group that could get lines of another one without covering all of it: nobody could
+// say whose they are.
+var ErrGroupOverlap = errors.New("overlaps another group")
 
 // Registry gives lines their pattern IDs and keeps every pattern it has given out in the Store. It holds the known IDs
 // in memory: no ID is in there without its row. Safe for concurrent use.
@@ -64,7 +78,22 @@ type Registry struct {
 
 	mu    sync.Mutex // held across the Store's writes, so memory and rows change as one
 	known map[string]entry
-	count map[share]int // patterns, the overflow ones left out
+	count map[share]int // patterns, the overflow ones left out, members of groups until they are pruned
+	// rules are those of the groups, by id. No two of one kind overlap, and each one's group is known. Only a template
+	// cut before two rules differ can match both: the order gives it to the same one after a restart.
+	rules map[kind][]rule
+}
+
+// kind is what a group's lines have in common besides its rule.
+type kind struct {
+	app, level string
+	raw        bool
+}
+
+// rule gives the lines it matches the id of its group.
+type rule struct {
+	id, template string
+	matcher      // the template's
 }
 
 // share is what MaxPerApp holds for: an app's patterns with a level and those without one. Only the first are announced,
@@ -90,16 +119,56 @@ func NewRegistry(ctx context.Context, st Store, now func() time.Time) (*Registry
 	if err != nil {
 		return nil, err
 	}
-	r := &Registry{st: st, now: now, known: make(map[string]entry, len(rows)), count: map[share]int{}}
+	r := &Registry{st: st, now: now, known: make(map[string]entry, len(rows)), count: map[share]int{},
+		rules: map[kind][]rule{}}
 	at := now()
 	for _, p := range rows {
-		e := entry{share: share{p.App, p.Level != ""}, assigned: at, lastLine: p.LastLineAt, saved: p.LastLineAt}
-		if p.State() == store.StateDone {
-			e.returnsAfter = p.DoneAt.Add(returnGrace)
+		r.add(p.ID, entryOf(p, at))
+		if p.GroupedAt != nil {
+			r.addRule(p)
 		}
-		r.add(p.ID, e)
 	}
 	return r, nil
+}
+
+// entryOf is the entry of a stored pattern that counts as assigned at.
+func entryOf(p store.Pattern, at time.Time) entry {
+	e := entry{share: share{p.App, p.Level != ""}, assigned: at, lastLine: p.LastLineAt, saved: p.LastLineAt}
+	if p.State() == store.StateDone {
+		e.returnsAfter = p.DoneAt.Add(returnGrace)
+	}
+	return e
+}
+
+func (r *Registry) addRule(group store.Pattern) {
+	of := kind{group.App, group.Level, group.Raw}
+	r.rules[of] = append(r.rules[of], rule{id: group.ID, template: group.Template, matcher: matcherOf(group.Template)})
+	slices.SortFunc(r.rules[of], func(a, b rule) int { return cmp.Compare(a.id, b.id) })
+}
+
+// dropRules forgets the rules of the groups among these ids.
+func (r *Registry) dropRules(ids []string) {
+	for of, rules := range r.rules {
+		left := slices.DeleteFunc(rules, func(ru rule) bool { return slices.Contains(ids, ru.id) })
+		if len(left) == 0 {
+			delete(r.rules, of)
+			continue
+		}
+		r.rules[of] = left
+	}
+}
+
+// idOf is the ID of a candidate: that of the group whose rule matches it, else its own.
+func (r *Registry) idOf(c Candidate) string {
+	if rules := r.rules[kind{c.App, c.Level, c.Raw}]; len(rules) > 0 {
+		words, cut := wordsOf(c.Template), full(c.Template)
+		for _, ru := range rules {
+			if ru.match(words, cut) {
+				return ru.id
+			}
+		}
+	}
+	return ID(c.App, c.Level, c.Template, c.Raw)
 }
 
 // add takes an ID not known yet into the set.
@@ -113,12 +182,10 @@ func (r *Registry) add(id string, e entry) {
 // Assign returns the ID of each candidate, in order. New patterns are stored first; on an error none of them is known
 // and no ID may be used. Past MaxPerApp an app's new patterns get its overflow ID. New ones begin as the Arrival of
 // their first candidate says; the overflow one is always silent, it says nothing about what is new. A done one with a
-// line from after its grace is a new problem again.
+// line from after its grace is a new problem again. A line that a group's rule matches gets the group's ID, which is known
+// already.
 func (r *Registry) Assign(ctx context.Context, cands []Candidate) ([]string, error) {
 	ids := make([]string, len(cands))
-	for i, c := range cands {
-		ids[i] = ID(c.App, c.Level, c.Template, c.Raw)
-	}
 
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -151,7 +218,7 @@ func (r *Registry) Assign(ctx context.Context, cands []Candidate) ([]string, err
 		return ok
 	}
 	for i, c := range cands {
-		if seen(ids[i], c.Time) {
+		if ids[i] = r.idOf(c); seen(ids[i], c.Time) {
 			continue
 		}
 		row := store.Pattern{ID: ids[i], App: c.App, Level: c.Level, Template: c.Template, Raw: c.Raw, FirstSeen: now,
@@ -268,9 +335,123 @@ func (r *Registry) setReturnsAfter(id string, at time.Time) {
 	}
 }
 
+// GroupResult is a group made, or one a dry run would make.
+type GroupResult struct {
+	ID, Template string
+	Members      int // patterns merged into it, of earlier groups it absorbs too
+	State        store.PatternState
+}
+
+// Group merges the pattern id with all that differ from it only in these words of its template, those logged later too.
+// A group the new one covers is absorbed, id may be one itself: that makes it wider. A dry run writes nothing and fails
+// as the real one would: with ErrRule, ErrGroupOverlap or the Store's errors.
+func (r *Registry) Group(ctx context.Context, id string, words []int, dryRun bool) (GroupResult, error) {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	found, err := r.st.Patterns(ctx, []string{id})
+	if err != nil {
+		return GroupResult{}, err
+	}
+	if len(found) == 0 || found[0].MergedInto != "" {
+		return GroupResult{}, store.ErrNoPattern
+	}
+	from := found[0]
+	overflow := Overflow(from.App)
+	if id == overflow {
+		return GroupResult{}, fmt.Errorf("%w: these lines have nothing in common", ErrRule)
+	}
+	template, err := Rule(from.Template, words)
+	if err != nil {
+		return GroupResult{}, err
+	}
+	g := store.Grouping{ID: ID(from.App, from.Level, template, from.Raw), Template: template, From: id,
+		FirstSeen: from.FirstSeen}
+	var absorbed []string
+	apart := map[string]bool{} // the groups that stay
+	for _, other := range r.rules[kind{from.App, from.Level, from.Raw}] {
+		switch {
+		case Covers(template, other.template):
+			absorbed = append(absorbed, other.id)
+		case Overlap(template, other.template):
+			return GroupResult{}, fmt.Errorf("%w: %s", ErrGroupOverlap, other.template)
+		default:
+			apart[other.id] = true
+		}
+	}
+	rows, err := r.st.PatternsOf(ctx, from.App, from.Level, from.Raw)
+	if err != nil {
+		return GroupResult{}, err
+	}
+	for _, p := range rows {
+		// The group may be a row already, a message with these words masked anyway. The overflow pattern has a template
+		// that is no message's. A cut one may match the rule of a group it is in too, and stays there.
+		if p.ID == g.ID || p.ID == overflow || apart[p.ID] || apart[p.MergedInto] || !Match(template, p.Template) {
+			continue
+		}
+		g.Members = append(g.Members, p.ID)
+		if p.FirstSeen.Before(g.FirstSeen) {
+			g.FirstSeen = p.FirstSeen
+		}
+		for _, last := range []time.Time{p.LastLineAt, r.known[p.ID].lastLine} { // the row lags
+			if last.After(g.LastLineAt) {
+				g.LastLineAt = last
+			}
+		}
+	}
+	now := r.now()
+	group, err := r.st.GroupPatterns(ctx, g, now, dryRun)
+	if err != nil {
+		return GroupResult{}, err
+	}
+	result := GroupResult{ID: group.ID, Template: group.Template, Members: len(g.Members), State: group.State()}
+	if dryRun {
+		return result, nil
+	}
+	r.dropRules(absorbed)
+	r.addRule(group)
+	if e, ok := r.known[group.ID]; ok {
+		e.assigned, e.saved = now, group.LastLineAt
+		if g.LastLineAt.After(e.lastLine) {
+			e.lastLine = g.LastLineAt
+		}
+		r.known[group.ID] = e
+	} else {
+		r.add(group.ID, entryOf(group, now))
+	}
+	return result, nil
+}
+
+// Ungroup ends a group, with the Store's errors: its members are patterns of their own again, as they were decided
+// before, and so is each line from now on. An id that only the grouping made is not known any more; the lines stored
+// under it keep it.
+func (r *Registry) Ungroup(ctx context.Context, id string) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	deleted, err := r.st.UngroupPattern(ctx, id)
+	if err != nil {
+		return err
+	}
+	r.dropRules([]string{id})
+	r.forget(deleted)
+	return nil
+}
+
+// forget takes the ids of deleted rows out of the set.
+func (r *Registry) forget(ids []string) {
+	for _, id := range ids {
+		of := r.known[id].share
+		delete(r.known, id)
+		if r.count[of]--; r.count[of] == 0 {
+			delete(r.count, of)
+		}
+	}
+	r.dropRules(ids)
+}
+
 // Prune deletes the patterns without lines and returns how many. alive lists the IDs that still have lines in the log
 // store; it runs while lines are ingested, so what was assigned since it started stays, and so does what was assigned
-// within pruneGrace. Muted and overflow patterns stay too, those done or known for decisionKept.
+// within pruneGrace. Muted and overflow patterns stay too, those done or known for decisionKept, a group until its last
+// member is gone; the rule goes with the group.
 func (r *Registry) Prune(ctx context.Context, alive func(context.Context) ([]string, error)) (int, error) {
 	started := r.now()
 	ids, err := alive(ctx)
@@ -310,12 +491,6 @@ func (r *Registry) deleteDead(ctx context.Context, isDead func(id string, e entr
 	if err != nil {
 		return 0, err
 	}
-	for _, id := range deleted {
-		of := r.known[id].share
-		delete(r.known, id)
-		if r.count[of]--; r.count[of] == 0 {
-			delete(r.count, of)
-		}
-	}
+	r.forget(deleted)
 	return len(deleted), nil
 }

@@ -97,6 +97,7 @@ Checks:
 
 Go types:
 
+- `store.Member` (internal/store): Member is a pattern merged into a group.
 - `store.Pattern` (internal/store): Pattern is what log lines have in common once their variables are masked.
 
 | Column | Type | Null | Default | PK |
@@ -114,11 +115,19 @@ Go types:
 | `done_at` | INTEGER | yes |  |  |
 | `returned_at` | INTEGER | yes |  |  |
 | `last_line_at` | INTEGER | no | `0` |  |
+| `grouped_at` | INTEGER | yes |  |  |
+| `merged_into` | TEXT | yes |  |  |
+| `group_made` | INTEGER | no | `0` |  |
+
+Indexes:
+
+- `pattern_merged_into` (`merged_into`)
 
 Checks:
 
 - `CHECK (raw IN (0, 1))`
 - `CHECK (silent IN (0, 1))`
+- `CHECK (group_made IN (0, 1))`
 
 ## stat_sample
 
@@ -196,6 +205,9 @@ erDiagram
         INTEGER done_at
         INTEGER returned_at
         INTEGER last_line_at
+        INTEGER grouped_at
+        TEXT merged_into
+        INTEGER group_made
     }
     stat_sample {
         INTEGER time PK

@@ -263,17 +263,24 @@ func (n *Notifier) remind(ctx context.Context) {
 	}
 }
 
-// counts is the lines per pattern in countRange, by id.
+// counts is the lines per pattern in countRange, by id, those of a group's members with the group's.
 func (n *Notifier) counts(ctx context.Context) (map[string]logdb.PatternCount, error) {
 	ctx, cancel := context.WithTimeout(ctx, countTimeout)
 	defer cancel()
 	now := time.Now()
 	list, err := n.count(ctx, logdb.Filter{Start: now.Add(-countRange), End: now.Add(clockAhead)})
-	counts := make(map[string]logdb.PatternCount, len(list))
-	for _, c := range list {
-		counts[c.ID] = c
+	if err != nil {
+		return nil, err
 	}
-	return counts, err
+	members, err := n.st.GroupMembers(ctx)
+	if err != nil {
+		return nil, err
+	}
+	groupOf := make(map[string]string, len(members))
+	for _, m := range members {
+		groupOf[m.ID] = m.GroupID
+	}
+	return logdb.FoldCounts(list, groupOf), nil
 }
 
 // say sends the message about count things and then saves its mark. It reports false when there was nothing to say; what

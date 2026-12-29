@@ -24,10 +24,10 @@ var (
 const idChunk = 500
 
 const patternCols = `id, app, level, template, raw, first_seen, last_line_at, muted_at, silent, notified_at, known_at,
-	done_at, returned_at`
+	done_at, returned_at, grouped_at, merged_into, group_made`
 
-// AddPatterns stores the patterns not known yet, all or none, neither muted, done nor announced: these times of ps are
-// ignored, KnownAt is not. A known id keeps its row as it is.
+// AddPatterns stores the patterns not known yet, all or none, neither muted, done, announced nor grouped: these fields of
+// ps are ignored, KnownAt is not. A known id keeps its row as it is.
 func (s *Store) AddPatterns(ctx context.Context, ps []Pattern) error {
 	if len(ps) == 0 {
 		return nil
@@ -92,14 +92,17 @@ func (s *Store) AllPatterns(ctx context.Context) ([]Pattern, error) {
 	return s.queryPatterns(ctx, `SELECT `+patternCols+` FROM pattern ORDER BY id`)
 }
 
-// MutedPatterns lists the muted patterns by id.
+// MutedPatterns lists the muted patterns by id. For a member of a group only the group's state holds: it is left out.
 func (s *Store) MutedPatterns(ctx context.Context) ([]Pattern, error) {
-	return s.queryPatterns(ctx, `SELECT `+patternCols+` FROM pattern WHERE muted_at IS NOT NULL ORDER BY id`)
+	return s.queryPatterns(ctx, `SELECT `+patternCols+` FROM pattern WHERE muted_at IS NOT NULL AND merged_into IS NULL
+		ORDER BY id`)
 }
 
-// PatternsWithLinesSince lists the patterns whose newest line is not older than since by id.
+// PatternsWithLinesSince lists the patterns whose newest line is not older than since by id. Members of groups are left
+// out: a group's newest line is that of its members too.
 func (s *Store) PatternsWithLinesSince(ctx context.Context, since time.Time) ([]Pattern, error) {
-	return s.queryPatterns(ctx, `SELECT `+patternCols+` FROM pattern WHERE last_line_at >= ? ORDER BY id`, since.Unix())
+	return s.queryPatterns(ctx, `SELECT `+patternCols+` FROM pattern WHERE last_line_at >= ? AND merged_into IS NULL
+		ORDER BY id`, since.Unix())
 }
 
 // PatternTotals counts the known patterns.
@@ -112,8 +115,8 @@ type PatternTotals struct {
 // PatternTotals counts the patterns as they are at now.
 func (s *Store) PatternTotals(ctx context.Context, now time.Time) (PatternTotals, error) {
 	var total, withLevel, muted, new24h int
-	err := s.db.QueryRowContext(ctx, `SELECT count(*), count(*) FILTER (WHERE level != ''), count(muted_at),
-		count(*) FILTER (WHERE first_seen >= ?) FROM pattern`, now.Add(-24*time.Hour).Unix()).
+	err := s.db.QueryRowContext(ctx, `SELECT count(*), count(*) FILTER (WHERE level != ''),
+		count(muted_at) FILTER (WHERE merged_into IS NULL), count(*) FILTER (WHERE first_seen >= ?) FROM pattern`, now.Add(-24*time.Hour).Unix()).
 		Scan(&total, &withLevel, &muted, &new24h)
 	if err != nil {
 		return PatternTotals{}, err
@@ -145,7 +148,8 @@ func (s *Store) NewPatternsHourly(ctx context.Context, from time.Time, hours int
 
 // DeletePatterns deletes the patterns with these ids, all or none, and returns the ids it deleted. It leaves the muted
 // ones, and the problems called done or known since decided: forgotten, they would be news when they are logged again.
-// One born known, at its first line, was nobody's decision.
+// One born known, at its first line, was nobody's decision. A group stays as long as it has a member, a member goes
+// whatever was decided about it: new lines of its kind are the group's.
 func (s *Store) DeletePatterns(ctx context.Context, ids []string, decided time.Time) ([]string, error) {
 	if len(ids) == 0 {
 		return nil, nil
@@ -156,9 +160,10 @@ func (s *Store) DeletePatterns(ctx context.Context, ids []string, decided time.T
 	}
 	defer func() { _ = tx.Rollback() }()
 	var out []string
-	err = eachIDChunk(ids, `DELETE FROM pattern WHERE muted_at IS NULL
+	err = eachIDChunk(ids, `DELETE FROM pattern WHERE (merged_into IS NOT NULL OR (muted_at IS NULL
 		AND NOT (done_at IS NOT NULL AND returned_at IS NULL AND done_at >= ?1)
 		AND NOT (known_at IS NOT NULL AND known_at != first_seen AND level IN ('warn', 'error') AND known_at >= ?1)
+		AND NOT (grouped_at IS NOT NULL AND EXISTS (SELECT 1 FROM pattern m WHERE m.merged_into = pattern.id))))
 		AND id IN (?) RETURNING id`,
 		func(query string, args []any) error {
 			rows, err := tx.QueryContext(ctx, query, append([]any{decided.Unix()}, args...)...)
@@ -202,7 +207,14 @@ func eachIDChunk(ids []string, query string, run func(query string, args []any) 
 
 // queryPatterns runs a query for patternCols.
 func (s *Store) queryPatterns(ctx context.Context, query string, args ...any) ([]Pattern, error) {
-	rows, err := s.db.QueryContext(ctx, query, args...)
+	return queryPatterns(ctx, s.db, query, args...)
+}
+
+// queryPatterns is the method on db, the database or a transaction.
+func queryPatterns(ctx context.Context, db interface {
+	QueryContext(ctx context.Context, query string, args ...any) (*sql.Rows, error)
+}, query string, args ...any) ([]Pattern, error) {
+	rows, err := db.QueryContext(ctx, query, args...)
 	if err != nil {
 		return nil, err
 	}
@@ -218,13 +230,16 @@ func (s *Store) queryPatterns(ctx context.Context, query string, args ...any) ([
 			known     sql.NullInt64
 			done      sql.NullInt64
 			returned  sql.NullInt64
+			grouped   sql.NullInt64
+			merged    sql.NullString
 		)
 		if err := rows.Scan(&p.ID, &p.App, &p.Level, &p.Template, &p.Raw, &firstSeen, &lastLine, &muted,
-			&p.Silent, &notified, &known, &done, &returned); err != nil {
+			&p.Silent, &notified, &known, &done, &returned, &grouped, &merged, &p.GroupMade); err != nil {
 			return nil, err
 		}
 		p.FirstSeen, p.LastLineAt = time.Unix(firstSeen, 0).UTC(), time.Unix(lastLine, 0).UTC()
 		p.MutedAt, p.NotifiedAt = unixOrNil(muted), unixOrNil(notified)
+		p.GroupedAt, p.MergedInto = unixOrNil(grouped), merged.String
 		p.KnownAt, p.DoneAt, p.ReturnedAt = unixOrNil(known), unixOrNil(done), unixOrNil(returned)
 		out = append(out, p)
 	}

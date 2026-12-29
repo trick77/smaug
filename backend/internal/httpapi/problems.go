@@ -14,6 +14,7 @@ import (
 	"github.com/trick77/ship/kit/logging"
 
 	"github.com/trick77/smaug/internal/logdb"
+	"github.com/trick77/smaug/internal/pattern"
 	"github.com/trick77/smaug/internal/store"
 )
 
@@ -34,6 +35,9 @@ const (
 	maxStateBody = 1 << 10
 )
 
+// tooManyIgnored answers store.ErrTooManyMuted.
+var tooManyIgnored = fmt.Sprintf("at most %d problems can be ignored", store.MaxMutedPatterns)
+
 // problemRow is one entry of a problemPage.
 type problemRow struct {
 	ID       string             `json:"id"`
@@ -51,6 +55,11 @@ type problemRow struct {
 	DoneAt *string             `json:"doneAt"`
 	Count  int64               `json:"count"` // lines in problemRange
 	Hits   [problemSlots]int64 `json:"hits"`  // the same over time, oldest first
+	// Group says that similar problems are merged into this one, Members how many. Their lines are its own here.
+	Group   bool `json:"group"`
+	Members int  `json:"members"`
+	// Cut says that Template's last word is only where the message was cut off: a grouping cannot name it.
+	Cut bool `json:"cut"`
 }
 
 // problemPage is GET /api/v1/problems' answer. Its lists are never null.
@@ -63,8 +72,10 @@ type problemPage struct {
 	NoLevel []*problemRow `json:"noLevel"`
 	// Ignored are all, the latest first.
 	Ignored []*problemRow `json:"ignored"`
-	// Asked is the one named by the parameter id, whatever its state; null without it or when there is none.
-	Asked *problemRow `json:"asked"`
+	// AskedID is the parameter id. Asked is the problem of that id, whatever its state, or the group it is merged into;
+	// null without the parameter or when there is none.
+	AskedID string      `json:"askedId"`
+	Asked   *problemRow `json:"asked"`
 	// Truncated says that a list was cut.
 	Truncated bool `json:"truncated"`
 	// Incomplete says that the log store was too slow or failed: some rows lack their line, hosts and hits.
@@ -99,7 +110,7 @@ func (a *api) getProblems(w http.ResponseWriter, r *http.Request) {
 	ctx, cancel := context.WithTimeout(r.Context(), min(a.d.LogQueryTimeout, problemLinesTimeout))
 	defer cancel()
 	// Nobody could decide on anything without the lists: they are answered in any case.
-	counts, countErr := a.patternCounts(ctx, f)
+	list, countErr := a.patternCounts(ctx, f)
 	if countErr != nil {
 		if r.Context().Err() != nil {
 			a.logStoreDown(w, r, countErr)
@@ -107,14 +118,23 @@ func (a *api) getProblems(w http.ResponseWriter, r *http.Request) {
 		}
 		a.d.Log.WarnContext(r.Context(), "lines of the problems not counted", logging.Err(countErr))
 	}
-	page, rows, err := a.problems(r.Context(), counts, f.Start, r.URL.Query().Get("id"))
+	g, err := a.groups(r.Context())
+	if err != nil {
+		failed(w, r, err)
+		return
+	}
+	var counts map[string]logdb.PatternCount // nil when not counted
+	if countErr == nil {
+		counts = logdb.FoldCounts(list, g.groupOf)
+	}
+	page, rows, err := a.problems(r.Context(), counts, f.Start, g, r.URL.Query().Get("id"))
 	if err != nil {
 		failed(w, r, err)
 		return
 	}
 	if countErr != nil {
 		page.Incomplete, page.Uncounted = true, true
-	} else if err := a.addLines(ctx, f, page.ids(), rows); err != nil {
+	} else if err := a.addLines(ctx, f, page.ids(), g, rows); err != nil {
 		a.d.Log.WarnContext(r.Context(), "lines of the problems not read", logging.Err(err))
 		page.Incomplete = true
 	}
@@ -122,10 +142,12 @@ func (a *api) getProblems(w http.ResponseWriter, r *http.Request) {
 }
 
 // problems sorts the patterns into the page's lists, still without what the log store knows but counts. With nil
-// counts the patterns' own last lines say which have lines since a time. rows is every row on the page, once.
-func (a *api) problems(ctx context.Context, counts map[string]logdb.PatternCount, since time.Time, asked string) (
+// counts the patterns' own last lines say which have lines since a time. rows is every row on the page, once. Asked for a
+// member of a group, as links from before the grouping do, it has the group.
+func (a *api) problems(ctx context.Context, counts map[string]logdb.PatternCount, since time.Time, g groups, asked string) (
 	page problemPage, rows map[string]*problemRow, err error,
 ) {
+	page.AskedID, asked = asked, g.owner(asked)
 	fresh, err := a.d.Store.NewProblems(ctx)
 	if err != nil {
 		return page, nil, err
@@ -175,7 +197,7 @@ func (a *api) problems(ctx context.Context, counts map[string]logdb.PatternCount
 		}
 		out := make([]*problemRow, len(ps))
 		for i, p := range ps {
-			out[i] = newProblemRow(p, counts[p.ID].Count)
+			out[i] = newProblemRow(p, counts[p.ID].Count, len(g.members[p.ID]))
 			rows[p.ID] = out[i]
 		}
 		return out
@@ -191,16 +213,17 @@ func (a *api) problems(ctx context.Context, counts map[string]logdb.PatternCount
 			return page, nil, err
 		}
 		if len(ps) > 0 {
-			page.Asked = newProblemRow(ps[0], counts[asked].Count)
+			page.Asked = newProblemRow(ps[0], counts[asked].Count, len(g.members[asked]))
 			rows[asked] = page.Asked
 		}
 	}
 	return page, rows, nil
 }
 
-func newProblemRow(p store.Pattern, count int64) *problemRow {
+func newProblemRow(p store.Pattern, count int64, members int) *problemRow {
 	row := &problemRow{ID: p.ID, State: p.State(), App: p.App, Hosts: []string{}, Level: p.Level, Template: p.Template,
-		Since: logTime(p.FirstSeen), Count: count}
+		Since: logTime(p.FirstSeen), Count: count, Group: p.GroupedAt != nil, Members: members,
+		Cut: pattern.Cut(p.Template)}
 	if p.ReturnedAt != nil {
 		row.Since = logTime(*p.ReturnedAt)
 	}
@@ -211,13 +234,16 @@ func newProblemRow(p store.Pattern, count int64) *problemRow {
 	return row
 }
 
-// addLines fills in what the log store knows of the rows with these ids: their hits in f's range and their newest line.
-// On an error the first ids may have theirs.
-func (a *api) addLines(ctx context.Context, f logdb.Filter, ids []string, rows map[string]*problemRow) error {
+// addLines fills in what the log store knows of the rows with these ids: their hits in f's range and their newest line,
+// for a group those of its members too. On an error the first ids may have theirs.
+func (a *api) addLines(ctx context.Context, f logdb.Filter, ids []string, g groups, rows map[string]*problemRow) error {
 	long := logdb.Filter{Start: f.End.Add(-problemLineRange), End: f.End}
-	for chunk := range slices.Chunk(ids, maxPatternRows) { // see there
+	newest := map[string]time.Time{}                                  // by row
+	for chunk := range slices.Chunk(g.lineIDs(ids), maxPatternRows) { // see there
 		err := a.eachHit(ctx, f, chunk, problemRange/problemSlots, problemSlots, func(id string, slot int, n int64) {
-			rows[id].Hits[slot] += n
+			if row := rows[g.owner(id)]; row != nil { // none when the group ended while the lists were read
+				row.Hits[slot] += n
+			}
 		})
 		if err != nil {
 			return err
@@ -227,16 +253,24 @@ func (a *api) addLines(ctx context.Context, f logdb.Filter, ids []string, rows m
 			return err
 		}
 		for _, l := range latest {
-			row, ok := rows[l.ID]
+			id := g.owner(l.ID)
+			row, ok := rows[id]
 			if !ok {
 				continue
 			}
+			row.Hosts = append(row.Hosts, l.Hosts...)
+			slices.Sort(row.Hosts)
+			row.Hosts = slices.Compact(row.Hosts)
+			if row.Line != nil && !l.Time.After(newest[id]) {
+				continue
+			}
+			newest[id] = l.Time
 			msg, at := []rune(l.Msg), logTime(l.Time)
 			if len(msg) > maxProblemLine {
 				msg = append(msg[:maxProblemLine-1], '…')
 			}
 			line := string(msg)
-			row.Line, row.LastSeen, row.Hosts = &line, &at, l.Hosts
+			row.Line, row.LastSeen = &line, &at
 		}
 	}
 	return nil
@@ -290,7 +324,7 @@ func (a *api) putProblemState(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, store.ErrNoPattern):
 		httpx.WriteError(w, http.StatusNotFound, "no such problem")
 	case errors.Is(err, store.ErrTooManyMuted):
-		httpx.WriteError(w, http.StatusConflict, fmt.Sprintf("at most %d problems can be ignored", store.MaxMutedPatterns))
+		httpx.WriteError(w, http.StatusConflict, tooManyIgnored)
 	case err != nil:
 		failed(w, r, err)
 	default:

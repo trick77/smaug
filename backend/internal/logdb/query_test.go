@@ -97,6 +97,8 @@ func TestQuery_logsQL(t *testing.T) {
 			Fields: []FieldFilter{{"f", "v"}}},
 			`*:i("x") "host":="h" ("container":="c" or "container_run":="c") "stream":="stdout" ` +
 				`"log.level":~"(?i)^(error|err|fatal|critical|panic)$" "f":="v"`},
+		"one of patterns": {Filter{Host: "h", Patterns: []string{"a1", `b")`}, NotPatterns: []string{"c3"}},
+			`"host":="h" "pattern":in("a1","b\")") !"pattern":in("c3")`},
 		"no patterns out":   {Filter{NotPatterns: []string{}}, `*`},
 		"one pattern out":   {Filter{NotPatterns: []string{"a1"}}, `!"pattern":in("a1")`},
 		"patterns out":      {Filter{Host: "h", NotPatterns: []string{"a1", "b2"}}, `"host":="h" !"pattern":in("a1","b2")`},
@@ -120,6 +122,50 @@ func TestQuery_logsQL(t *testing.T) {
 				t.Errorf("arguments =\n%v, want\n%v", *got, want)
 			}
 		})
+	}
+}
+
+// The room is what the query leaves, whatever the ids are split into.
+func TestPatternRoom(t *testing.T) {
+	const store = 16 << 10
+	nasty := strings.Repeat("\x01", 1024) // four bytes each in the query
+	for name, tc := range map[string]struct {
+		f        Filter
+		min, max int
+	}{
+		"short": {Filter{Host: "web1", MinLevel: LevelDebug}, 800, 850},
+		"long":  {Filter{Terms: []string{strings.Repeat("a", 512)}, App: nasty, MinLevel: LevelWarn}, 300, 400},
+		"full":  {Filter{Terms: []string{nasty}, App: nasty, Host: nasty}, 0, 0},
+	} {
+		n := PatternRoom(tc.f)
+		if n < tc.min || n > tc.max {
+			t.Errorf("%s: room for %d ids, want %d to %d", name, n, tc.min, tc.max)
+		}
+		for _, in := range []int{0, n / 2, n} {
+			f := tc.f
+			for i := range n {
+				if i < in {
+					f.Patterns = append(f.Patterns, anyPattern)
+				} else {
+					f.NotPatterns = append(f.NotPatterns, anyPattern)
+				}
+			}
+			if size := len(logsQL(f)); n > 0 && (size > maxQuery || size < maxQuery-60 || size > store) {
+				t.Errorf("%s: %d ids make %d bytes, want just under %d", name, n, size, maxQuery)
+			}
+		}
+	}
+}
+
+func TestFoldCounts(t *testing.T) {
+	at := func(m int) time.Time { return from.Add(time.Duration(m) * time.Minute) }
+	counts := []PatternCount{{"a", 1, at(3), at(4)}, {"b", 2, at(1), at(2)}, {"g", 4, at(2), at(5)}, {"x", 8, at(0), at(9)}}
+	got := FoldCounts(counts, map[string]string{"a": "g", "b": "g", "gone": "h"})
+	if want := map[string]PatternCount{"g": {"g", 7, at(1), at(5)}, "x": counts[3]}; !reflect.DeepEqual(got, want) {
+		t.Errorf("FoldCounts = %v, want %v", got, want)
+	}
+	if got := FoldCounts(counts, nil); len(got) != len(counts) || got["a"] != counts[0] {
+		t.Errorf("without groups = %v", got)
 	}
 }
 
