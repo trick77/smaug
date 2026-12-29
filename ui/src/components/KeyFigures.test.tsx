@@ -1,4 +1,10 @@
-import { render, screen, waitFor, within } from "@testing-library/react";
+import {
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 
 import {
   getLogHistogram,
@@ -149,12 +155,37 @@ test("the two sources fail apart, a new trigger asks both again", async () => {
   expect(loadSystem).toHaveBeenCalledTimes(2);
 });
 
+test.each([
+  { what: "the count", load: loadLines, name: "Lines today", value: "895" },
+  { what: "the hub", load: loadSystem, name: "Lines stored", value: "4.8M" },
+])(
+  "a failed refresh of $what says the figures are old, Retry asks for them",
+  async ({ load, name, value }) => {
+    const { rerender } = await loaded();
+    expect(screen.queryByRole("alert")).toBeNull();
+    load.mockRejectedValueOnce(new Error("log store down"));
+    rerender(<KeyFigures trigger={1} />);
+    const note = await screen.findByRole("alert");
+    expect(note).toHaveTextContent(
+      "Could not load the key figures: log store down Showing the last data.",
+    );
+    expect(tile(name)).toHaveTextContent(value);
+    fireEvent.click(within(note).getByRole("button", { name: "Retry" }));
+    await waitFor(() => expect(screen.queryByRole("alert")).toBeNull());
+    expect(load).toHaveBeenCalledTimes(3);
+    // The other one did not fail.
+    expect(loadLines.mock.calls.length + loadSystem.mock.calls.length).toBe(5);
+  },
+);
+
 test("without the hub's figures the count stays", async () => {
   loadSystem.mockRejectedValue(new Error("database is locked"));
   await loaded();
   expect(tile("Lines today")).toHaveTextContent("895");
   expect(tile("Hosts reporting")).toHaveTextContent("Hosts reporting—");
   expect(tile("Agent requests")).toHaveTextContent("Agent requests—");
+  // The dashes say so themselves.
+  expect(screen.queryByRole("alert")).toBeNull();
 });
 
 test("a log store never read shows no figures, an old reading its time", async () => {

@@ -124,6 +124,8 @@ export type ProblemList = {
   truncated: boolean;
   // The log store was too slow: some lack their line, hosts and hits.
   incomplete: boolean;
+  // The log store could not count: every count is 0 and says nothing.
+  uncounted: boolean;
 };
 
 // HistogramBucket is one step's lines by level, none those without a known one.
