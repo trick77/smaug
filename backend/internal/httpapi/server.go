@@ -152,9 +152,9 @@ func New(d Deps) http.Handler {
 	mux.HandleFunc("POST "+agentwire.LogsPath, a.postLogs)
 	mux.HandleFunc("GET "+agentwire.CursorsPath, a.getCursors)
 
-	ui := web.Handler(d.Dist)
+	ui := compressed(web.Handler(d.Dist))
 	if d.AuthDisabled {
-		mux.Handle("/api/v1/", apiMux)
+		mux.Handle("/api/v1/", compressed(apiMux))
 		mux.Handle("/", ui)
 	} else {
 		login := NewLoginHandler(d.AdminToken, d.OIDC, d.TrustedHops)
@@ -162,13 +162,13 @@ func New(d Deps) http.Handler {
 			"GET /auth/callback", "GET " + loginStaticPath + "{file}"} {
 			mux.Handle(route, login)
 		}
-		public := web.PublicFiles(d.Dist)
+		public := compressed(web.PublicFiles(d.Dist))
 		for _, p := range web.PublicPaths {
 			mux.Handle("GET /"+p, public)
 		}
 		// The API answers 401 to a caller without a credential; the UI sends the browser to the sign-in page, which
 		// returns it to the page it asked for.
-		mux.Handle("/api/v1/", a.withAPIToken(tokenMux, RequireAdmin(d.AdminToken, false, apiMux)))
+		mux.Handle("/api/v1/", compressed(a.withAPIToken(tokenMux, RequireAdmin(d.AdminToken, false, apiMux))))
 		mux.Handle("/", RequireAdmin(d.AdminToken, true, ui))
 	}
 

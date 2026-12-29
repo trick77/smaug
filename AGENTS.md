@@ -77,6 +77,7 @@ Collects the app logs of self-hosted services (netra, ipverse-core, trakk, flow,
 - Only 400/413 drop a batch (a broken one would block the host for ever); a 401 keeps the buffer, unlike netra.
 - Full hub (8 batches, each up to 32 MiB decompressed): the next waits up to 10 s, body unread. A 503 at once cost the agent 5 s Retry-After (12 hosts: 34k → 405k lines/s, cheaper per-line path included). A waiting batch holds its host's place: a retry after a timeout must not get a second one in. HTTP/1 shows a gone client only once the body is read, so its place may stay taken for the whole wait.
 - gzip at the default level: BestSpeed takes 7.4 instead of 12.3 ms per 5000 ECS lines, but sends 221 instead of 175 KiB. Agent CPU against bandwidth: undecided.
+- The hub gzips the UI and `/api/v1/` itself: no proxy in front is promised to. Never `/api/agent/`, whose answers are a few bytes.
 - Log store down → hub not ready, still alive: a restart would not bring it back.
 - `/api/agent/` authenticates by host token: keep it outside the sign-in gate.
 - Icons and manifest (`web.PublicPaths`) are served before the sign-in gate too, as a fixed list: the sign-in page's tab icon would get a 303, and a manifest fetch never carries the cookie.
