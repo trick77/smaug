@@ -1,6 +1,6 @@
 // Package alert sends a message when a new problem appears (a pattern of errors, never one of warnings), when one called
-// done comes back, when a host falls silent and when it is back, and once a day a reminder of the announced problems that
-// go on.
+// done comes back, when a host falls silent and when it is back (never one marked as not always on), and once a day a
+// reminder of the announced problems that go on.
 //
 // What was said is in the database, marked only after a channel took the message: a failed one is tried again, less and
 // less often, and a restart neither repeats nor forgets any.
@@ -146,6 +146,13 @@ func (n *Notifier) hosts(ctx context.Context) {
 	listened := now.Sub(n.started) >= hostSilence && now.Sub(time.Unix(0, n.helloFailed.Load())) >= hostSilence
 	var silent, back []store.Host
 	for _, h := range hosts {
+		if h.Intermittent {
+			// A message under way when the owner marked the host left its mark afterwards.
+			if h.SilentNotifiedAt != nil {
+				n.failed(ctx, "clear silent mark", n.st.SetSilentNotified(ctx, h.ID, nil))
+			}
+			continue
+		}
 		if h.LastSeen == nil {
 			continue
 		}

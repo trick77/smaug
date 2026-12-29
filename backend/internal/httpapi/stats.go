@@ -252,7 +252,7 @@ type agentRow struct {
 
 type hostCounts struct {
 	Reporting  int `json:"reporting"`
-	Total      int `json:"total"`
+	Total      int `json:"total"` // without those switched off as expected
 	Containers int `json:"containers"`
 }
 
@@ -366,7 +366,7 @@ func (a *api) logStoreInfo() *logStoreInfo {
 
 func (a *api) agentStats(ctx context.Context, now time.Time) ([]agentRow, hostCounts, error) {
 	hosts, err := a.d.Store.Hosts(ctx)
-	rows, counts := make([]agentRow, 0, len(hosts)), hostCounts{Total: len(hosts)}
+	rows, counts := make([]agentRow, 0, len(hosts)), hostCounts{}
 	for _, h := range hosts {
 		row := agentRow{Host: h.Name, Version: h.AgentVersion}
 		if h.LastSeen != nil {
@@ -374,8 +374,13 @@ func (a *api) agentStats(ctx context.Context, now time.Time) ([]agentRow, hostCo
 			row.LastSeen = &at
 		}
 		rows = append(rows, row)
-		if state(h, now) == stateOK {
+		st := state(h, now)
+		if st == stateOK {
 			counts.Reporting++
+		}
+		// One that never reported counts, marked or not: that is a wrong setup, not a host that is off.
+		if !h.Intermittent || st != stateStale {
+			counts.Total++
 		}
 		counts.Containers += len(h.Containers)
 	}

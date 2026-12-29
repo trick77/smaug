@@ -281,6 +281,35 @@ func TestSystemStats_hosts(t *testing.T) {
 	}
 }
 
+// Of the hosts that are not always on, only one that is off is left out of the total, its containers are not.
+func TestSystemStats_intermittentHosts(t *testing.T) {
+	fx := newFixture(t) // web1 never reports
+	fx.addHost(t, "nas", "agt_nas")
+	hello := validHello()
+	if rec := fx.hello(t, "agt_nas", hello); rec.Code != http.StatusNoContent {
+		t.Fatalf("hello = %d", rec.Code)
+	}
+	want := func(when string, reporting, total int) {
+		t.Helper()
+		want := hostCounts{Reporting: reporting, Total: total, Containers: len(hello.Containers)}
+		if got := fx.system(t, "24h").Hosts; got != want {
+			t.Errorf("%s: hosts = %+v, want %+v", when, got, want)
+		}
+	}
+	mark := func(name string) {
+		t.Helper()
+		if err := fx.store.SetHostIntermittent(t.Context(), name, true); err != nil {
+			t.Fatal(err)
+		}
+	}
+	mark("web1")
+	want("marked, never reported", 1, 2)
+	mark("nas")
+	want("marked, reporting", 1, 2)
+	fx.now = fx.now.Add(time.Hour)
+	want("marked, off", 0, 1)
+}
+
 func TestSystemStats_patterns(t *testing.T) {
 	fx := newFixture(t) // it is 10:00
 	fx.now = fx.now.Add(20 * time.Minute)

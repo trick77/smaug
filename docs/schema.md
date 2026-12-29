@@ -59,6 +59,7 @@ Go types:
 | `collect_error` | TEXT | no | `''` |  |
 | `silent_notified_at` | INTEGER | yes |  |  |
 | `journal_since` | INTEGER | yes |  |  |
+| `intermittent` | INTEGER | no | `0` |  |
 
 Indexes:
 
@@ -170,6 +171,7 @@ erDiagram
         TEXT collect_error
         INTEGER silent_notified_at
         INTEGER journal_since
+        INTEGER intermittent
     }
     log_cursor {
         INTEGER host_id PK, FK

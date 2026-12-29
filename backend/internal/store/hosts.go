@@ -36,7 +36,7 @@ type Hello struct {
 }
 
 const hostCols = `id, name, token_hash, created_at, last_seen, agent_version, reported_name, containers, collect_error,
-	silent_notified_at, journal_since`
+	silent_notified_at, journal_since, intermittent`
 
 // scanHost reads a row of hostCols.
 func scanHost(row interface{ Scan(dest ...any) error }) (Host, error) {
@@ -49,7 +49,7 @@ func scanHost(row interface{ Scan(dest ...any) error }) (Host, error) {
 		containers string
 	)
 	if err := row.Scan(&h.ID, &h.Name, &h.TokenHash, &created, &lastSeen, &h.AgentVersion, &h.ReportedName,
-		&containers, &h.CollectError, &silent, &journal); err != nil {
+		&containers, &h.CollectError, &silent, &journal, &h.Intermittent); err != nil {
 		return Host{}, err
 	}
 	h.CreatedAt, h.LastSeen, h.SilentNotifiedAt = time.Unix(created, 0).UTC(), unixOrNil(lastSeen), unixOrNil(silent)
@@ -70,6 +70,14 @@ func (s *Store) AddHost(ctx context.Context, name string, tokenHash []byte, now 
 // SetHostToken replaces a host's token hash; ErrNoHost when the host is unknown.
 func (s *Store) SetHostToken(ctx context.Context, name string, tokenHash []byte) error {
 	res, err := s.db.ExecContext(ctx, `UPDATE host SET token_hash = ? WHERE name = ?`, tokenHash, name)
+	return oneRow(res, err, ErrNoHost)
+}
+
+// SetHostIntermittent marks a host as not always on, or takes that back; ErrNoHost when the host is unknown. Marking it
+// also forgets that its silence was announced, or its return would be.
+func (s *Store) SetHostIntermittent(ctx context.Context, name string, on bool) error {
+	res, err := s.db.ExecContext(ctx, `UPDATE host SET intermittent = ?1,
+		silent_notified_at = CASE WHEN ?1 THEN NULL ELSE silent_notified_at END WHERE name = ?2`, on, name)
 	return oneRow(res, err, ErrNoHost)
 }
 

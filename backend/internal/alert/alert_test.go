@@ -619,6 +619,63 @@ func TestSilentHost(t *testing.T) {
 	})
 }
 
+func (fx *fixture) setIntermittent(name string, on bool) {
+	fx.t.Helper()
+	if err := fx.st.SetHostIntermittent(fx.t.Context(), name, on); err != nil {
+		fx.t.Fatal(err)
+	}
+}
+
+// A host that is not always on may be silent, until the owner takes that back.
+func TestSilentHost_intermittent(t *testing.T) {
+	run(t, func(_ *testing.T, fx *fixture) {
+		fx.addHost("nas")
+		fx.addHost("web1")
+		fx.hello("nas")
+		fx.hello("web1")
+		fx.setIntermittent("nas", true)
+		fx.wait(10 * time.Minute)
+		fx.wantTitles("both quiet", "Smaug: host web1 is silent")
+		fx.setIntermittent("nas", false)
+		fx.wait(time.Minute)
+		fx.wantTitles("no longer marked", "Smaug: host nas is silent")
+	})
+}
+
+// The message about its silence was under way when the host was marked: its return is not announced all the same.
+func TestSilentHost_intermittentLeftover(t *testing.T) {
+	run(t, func(t *testing.T, fx *fixture) {
+		silentSince := func() *time.Time {
+			t.Helper()
+			h, ok, err := fx.st.HostByToken(t.Context(), []byte("nas"))
+			if err != nil || !ok {
+				t.Fatalf("HostByToken = %v, %v", ok, err)
+			}
+			return h.SilentNotifiedAt
+		}
+		fx.addHost("nas")
+		fx.hello("nas")
+		fx.setIntermittent("nas", true)
+		h, _, err := fx.st.HostByToken(t.Context(), []byte("nas"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		at := time.Now()
+		if err := fx.st.SetSilentNotified(t.Context(), h.ID, &at); err != nil {
+			t.Fatal(err)
+		}
+		if silentSince() == nil {
+			t.Fatal("no mark to clear")
+		}
+		fx.wait(time.Minute)
+		fx.wantTitles("back")
+		if got := silentSince(); got != nil {
+			t.Errorf("silence still announced at %v", got)
+		}
+		fx.wantLogged("whole time", 0, 0)
+	})
+}
+
 // The hosts could not report to a hub that was down.
 func TestSilentHost_hubWasDown(t *testing.T) {
 	run(t, func(_ *testing.T, fx *fixture) {

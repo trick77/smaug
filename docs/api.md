@@ -127,4 +127,6 @@ the muted ones. Lines stored before the hub gave each one a pattern have none an
 
 ## `GET /api/v1/hosts`, `GET /api/v1/version`
 
-The hosts with their containers and whether their agents still report; the hub's version.
+The hosts with their containers and whether their agents still report; the hub's version. A host's `state` is `ok`,
+`stale` (its agent stopped reporting) or `never` (it has not reported yet); `intermittent` true means the host is not
+always on, so `stale` is expected of it.
