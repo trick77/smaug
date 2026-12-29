@@ -6,6 +6,7 @@ Collects the app logs of self-hosted services (netra, ipverse-core, trakk, flow,
 
 - `backend/cmd/smaug`: the hub binary, kept thin (excluded from coverage).
 - `backend/cmd/smaug-agent`: one per host, reads the Docker socket and the host's systemd journal; own image `smaug-agent`, which carries `journalctl`.
+- `backend/cmd/smaug-sim`: fills an empty hub with invented logs for `make demo`; in no image.
 - `ui/`: React + Vite, built into `backend/web/dist` and embedded in the binary.
 - VictoriaLogs (container) holds the log lines, SQLite `app.db` the hub's own state.
 
@@ -29,7 +30,8 @@ Collects the app logs of self-hosted services (netra, ipverse-core, trakk, flow,
 - Fresh clone: `make hooks` before the first push (no Makefile: `go run github.com/trick77/ship@master hooks`; check, conform and init install it too); without the pre-push hook a push skips the gate.
 - Env vars: `BACKEND_*` (hub), `AGENT_*` (agent), never the project name. DB file and cookies carry no product name either.
 - Container label `smaug.exclude=true` takes a container out of collection: the owner's choice per container, not meant for a proxy.
-- No README, no LICENSE on purpose.
+- Screenshots in `docs/img/` come from `make demo` (Playwright, 1440×1000, scale 2, the Overview as a full page), taken within 10 minutes: then its hosts count as silent. The Overview, Logs or Statistics page looks different → take them again.
+- README does not mention the license (owner's choice).
 - UI name is "Smaug" (capital S) wherever it is visible; repo, module and image stay lowercase.
 - `docs/schema.md` = `TestSchemaDoc` golden (in `backend/`: `SCHEMADOC_UPDATE=1 go test ./... -run TestSchemaDoc`); regen after a migration or model.go change. model.go holds only row types, each with its `Table:` line.
 - Agent binary imports only `internal/agent/...`, `internal/agentwire` and `internal/linelevel` of this module (shared go.mod: the compiler would link SQLite in silently); gated by `scripts/agent-imports.sh`.
