@@ -5,8 +5,9 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <meta name="theme-color" content="#100d0b">
 <title>Smaug&ensp;·&ensp;{{.Title}}</title>
-<!-- No icon on purpose: an empty data URL keeps the browser from asking for /favicon.ico, which the UI mount gates. -->
-<link rel="icon" href="data:,">
+<link rel="icon" href="/icon-192.png" sizes="192x192" type="image/png">
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/apple-touch-icon.png">
 <style>
 /* This page is served by the Go binary and must render before a byte of the UI bundle exists: the fonts are ASCII
    subsets of ui/src/fonts (the serif in weight 500 only), the colours those of ui/src/index.css, on the picture's own darker ground. */

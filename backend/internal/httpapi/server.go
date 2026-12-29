@@ -98,7 +98,8 @@ type api struct {
 //
 // Every route is reachable from the internet through Traefik, so the credential each one answers to is decided here:
 // the probes and the agent API (its own token) sit outside the admin gate, the sign-in routes too (gating them would
-// loop), everything else needs a session or the admin token as Bearer; an API token opens the reading routes only.
+// loop) and the icons and manifest (web.PublicPaths), everything else needs a session or the admin token as Bearer; an
+// API token opens the reading routes only.
 //
 // The access log is outermost, so a panic's line and its 500 carry the request id; the security headers sit outside
 // Recover, so a 500 keeps them too. The probes are not logged.
@@ -159,6 +160,10 @@ func New(d Deps) http.Handler {
 		for _, route := range []string{"GET /login", "POST /login", "POST /logout", "GET /auth/login",
 			"GET /auth/callback", "GET " + loginStaticPath + "{file}"} {
 			mux.Handle(route, login)
+		}
+		public := web.PublicFiles(d.Dist)
+		for _, p := range web.PublicPaths {
+			mux.Handle("GET /"+p, public)
 		}
 		// The API answers 401 to a caller without a credential; the UI sends the browser to the sign-in page, which
 		// returns it to the page it asked for.

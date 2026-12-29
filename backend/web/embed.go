@@ -36,5 +36,14 @@ func Handler(d fs.FS) http.Handler {
 	return spa.Handler(d, spa.Options{APIPrefix: "/api", Placeholder: placeholder})
 }
 
+// PublicPaths are the files a browser asks for before it can have a session: the sign-in page's tab icon, the
+// home-screen icons, and the manifest, whose fetch carries no cookie. A fixed list, so a new file in ui/public does not
+// become public by itself.
+var PublicPaths = []string{"icon.svg", "icon-192.png", "icon-512.png", "icon-maskable-512.png", "apple-touch-icon.png",
+	"site.webmanifest"}
+
+// PublicFiles serves d's PublicPaths and answers 404 to anything else.
+func PublicFiles(d fs.FS) http.Handler { return spa.Files(d, PublicPaths...) }
+
 // SPAHandler serves the embedded UI (Handler on Dist).
 func SPAHandler() http.Handler { return Handler(Dist()) }

@@ -77,6 +77,7 @@ Collects the app logs of self-hosted services (netra, ipverse-core, trakk, flow,
 - gzip at the default level: BestSpeed takes 7.4 instead of 12.3 ms per 5000 ECS lines, but sends 221 instead of 175 KiB. Agent CPU against bandwidth: undecided.
 - Log store down → hub not ready, still alive: a restart would not bring it back.
 - `/api/agent/` authenticates by host token: keep it outside the sign-in gate.
+- Icons and manifest (`web.PublicPaths`) are served before the sign-in gate too, as a fixed list: the sign-in page's tab icon would get a 303, and a manifest fetch never carries the cookie.
 - Secrets are masked in the agent, not the hub (owner: "der smaug-agent sollte schon gar keine secrets liefern"): lines stored before that, or by an older agent, still hold theirs. In a JSON line string by string: over the whole line a URL password runs past a quote to the next @ and merges two fields. URL parameters go by name: their values have no shape, and masking all would cost the harmless ones access logs are collected for. Price: an unlisted name passes.
 - A line without a trigger skips the masking regexps (clean ECS line: 78 → 1.1 µs). Kit's triggers stay in kit beside its patterns (`logging.MayRedact`): a copy here would drift on a bump and pass a new secret shape, silently. `\u`, `\/`, `\\`, `\b`, `\f` → full path: only these escapes can hide a trigger.
 - API without `level` = `warn`, without `limit` = 100 (owner's choice): lines without a level are left out, so the answer names what was applied and the UI sends `level=all`.
