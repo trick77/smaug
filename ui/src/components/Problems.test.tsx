@@ -830,6 +830,10 @@ test("ungrouping from the list of all groups that failed can be tried again", as
   unfold("Groups");
   // The log store was too slow to say.
   expect(screen.getByText("2 problems.")).toBeInTheDocument();
+  expect(screen.getByRole("link", { name: "View lines" })).toHaveAttribute(
+    "href",
+    "/logs?field=pattern%3Dg&range=7d",
+  );
   ungroup.mockRejectedValueOnce(new Error("down"));
   fireEvent.click(button("Ungroup"));
   const alert = await screen.findByRole("alert");
@@ -837,6 +841,61 @@ test("ungrouping from the list of all groups that failed can be tried again", as
   fireEvent.click(within(alert).getByRole("button", { name: "Retry" }));
   await screen.findByRole("status");
   expect(ungroup).toHaveBeenCalledTimes(2);
+});
+
+test("groups that end wait in both their rows until the list knows", async () => {
+  const both = ["a", "b"].map((id) =>
+    merged({ id, line: `${id} 42`, template: `${id} <*>` }),
+  );
+  const list = () =>
+    problemList({ new: [...both, problem("c")], groups: both });
+  await open(list());
+  unfold("Groups");
+  const entries = [...document.querySelectorAll<HTMLElement>(".gr")];
+  const buttons = (id: string) => [
+    ...within(rowOf(`${id} 42`)).getAllByRole("button"),
+    ...within(entries["ab".indexOf(id)]).getAllByRole("button"),
+  ];
+  const end = (id: string) => fireEvent.click(buttons(id).pop()!);
+  const expectWaiting = (id: string) => {
+    expect(buttons(id)).toHaveLength(5);
+    for (const b of buttons(id)) expect(b).toBeDisabled();
+  };
+  const expectReady = (id: string) => {
+    expect(buttons(id)).toHaveLength(5);
+    for (const b of buttons(id)) expect(b).toBeEnabled();
+  };
+
+  let ended!: () => void;
+  ungroup.mockReturnValueOnce(new Promise((resolve) => (ended = resolve)));
+  end("a");
+  expectWaiting("a");
+  expectReady("b");
+
+  // An answer from before the end does not know it either.
+  load.mockResolvedValue(list());
+  fireEvent.click(button("Refresh"));
+  await readTimes(2);
+  await waitFor(() => expect(button("Refresh")).toBeEnabled());
+  expectWaiting("a");
+
+  let answer!: (list: ProblemList) => void;
+  load.mockReturnValue(new Promise((resolve) => (answer = resolve)));
+  await act(async () => ended());
+  await readTimes(3);
+  expectWaiting("a");
+  expectReady("b");
+  end("b");
+  await readTimes(4);
+  expectWaiting("a");
+  expectWaiting("b");
+  expect(
+    within(rowOf("c 42")).getByRole("button", { name: "Done" }),
+  ).toBeEnabled();
+
+  await act(async () => answer(list()));
+  expectReady("a");
+  expectReady("b");
 });
 
 test("a link to a done group leaves the list of all groups closed", async () => {
