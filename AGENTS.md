@@ -34,6 +34,7 @@ Collects the app logs of self-hosted services (netra, ipverse-core, trakk, flow,
 - `docs/schema.md` = `TestSchemaDoc` golden (in `backend/`: `SCHEMADOC_UPDATE=1 go test ./... -run TestSchemaDoc`); regen after a migration or model.go change. model.go holds only row types, each with its `Table:` line.
 - Agent binary imports only `internal/agent/...`, `internal/agentwire` and `internal/linelevel` of this module (shared go.mod: the compiler would link SQLite in silently); gated by `scripts/agent-imports.sh`.
 - Agent's image stages touched → `make agent-image-check`. Not in the gate: an image build per push costs minutes.
+- `ui/icons/*.svg` touched → `scripts/gen-icons.sh` (needs rsvg-convert, ImageMagick), commit the rasters in `ui/public/` with it. Not in the gate: a byte compare does not hold across rsvg versions.
 - Journal fixtures come from real systemd (`scripts/journal-fixtures.sh`), never from a Go writer: it would mirror the reader's mistakes.
 - `make bench` measures the log path, per stage and end to end (`lines/s`). An optimisation leaves `testdata/*.golden` untouched; `GOLDEN_UPDATE=1` only for a deliberate behaviour change.
 
