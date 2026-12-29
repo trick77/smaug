@@ -2,7 +2,6 @@ package ship
 
 import (
 	"context"
-	"errors"
 	"fmt"
 	"io"
 	"log/slog"
@@ -330,6 +329,77 @@ func TestSupervisor_containerGone(t *testing.T) {
 	})
 }
 
+// A log driver that does not support reading never will: no further reader, no error, no warning, whatever happens to
+// the container, also while its only reader is still busy.
+func TestSupervisor_unreadable(t *testing.T) {
+	for name, meanwhile := range map[string][]string{"running": nil, "died": {"die"}, "restarted": {"die", "start"}} {
+		t.Run(name, func(t *testing.T) {
+			synctest.Test(t, func(t *testing.T) {
+				hub := &fakeHub{}
+				rt := newRuntime(state("a", true))
+				book := &logbook{}
+				p := launch(t, hub, rt, func(o *Options) {
+					o.Log = slog.New(slog.NewTextHandler(book, &slog.HandlerOptions{Level: slog.LevelDebug}))
+				})
+				rt.open(t, "a", true).end <- errDown
+				synctest.Wait()
+				if errs, _ := p.Status(); errs["a"] == "" {
+					t.Fatal("no error of an ordinary fault")
+				}
+				time.Sleep(readRetryFirst)
+				s := rt.open(t, "a", true)
+				rt.set(state("a", true), state("b", true))
+				rt.events <- collect.Event{Action: "start", ID: "b"}
+				other := rt.open(t, "b", true)
+				for _, action := range meanwhile {
+					rt.events <- collect.Event{Action: action, ID: "a"}
+				}
+				synctest.Wait() // the supervisor has them before the reader ends
+				before := strings.Count(book.String(), "\n")
+				s.end <- fmt.Errorf("status 501: %w", collect.ErrUnreadable)
+				rt.none(t, "unreadable")
+				if errs, _ := p.Status(); len(errs) != 0 {
+					t.Errorf("errors %q", errs)
+				}
+
+				looked := func(when string, wait time.Duration) {
+					t.Helper()
+					looks := rt.looks()
+					time.Sleep(wait)
+					rt.none(t, when)
+					if rt.looks() == looks {
+						t.Errorf("%s: no look since", when)
+					}
+				}
+				looked("running", 3*reconcileEvery)
+				rt.set(state("a", false), state("b", true))
+				rt.events <- collect.Event{Action: "die", ID: "a"}
+				looked("stopped", 2*reconcileEvery)
+				rt.set(state("a", true), state("b", true))
+				rt.events <- collect.Event{Action: "start", ID: "a"}
+				looked("started again", 2*reconcileEvery)
+				if errs, _ := p.Status(); len(errs) != 0 {
+					t.Errorf("errors %q", errs)
+				}
+				added := strings.Split(strings.TrimSpace(book.String()), "\n")[before:]
+				if len(added) != 1 || !strings.Contains(added[0], "level=DEBUG") || !strings.Contains(added[0], "n-a") {
+					t.Errorf("logged %q, want one line at debug", added)
+				}
+
+				rt.broken <- io.EOF // the look after a break reads again what stands still
+				looked("events back", eventsRetryFirst)
+
+				// The other one is read all the while.
+				other.lines <- line(1)
+				other.end <- nil
+				if s := rt.open(t, "b", true); s.opt.After.Stdout != line(1).Pos() {
+					t.Errorf("the other one is read on with %+v", s.opt)
+				}
+			})
+		})
+	}
+}
+
 // A clock set back shows in the hello until the timestamps are past the old mark, whatever else the reader does.
 func TestSupervisor_clockBack(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
@@ -381,7 +451,6 @@ func TestSupervisor_readerFails(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		rt := newRuntime(state("a", true), state("b", true))
 		p := launch(t, &fakeHub{}, rt, nil)
-		fault := errors.New("status 501: the log driver does not support reading")
 		status := func() string {
 			synctest.Wait()
 			errs, _ := p.Status()
@@ -401,9 +470,9 @@ func TestSupervisor_readerFails(t *testing.T) {
 		}
 		for _, wait := range []time.Duration{5 * time.Second, 10 * time.Second, 20 * time.Second, 40 * time.Second,
 			time.Minute, time.Minute} {
-			s.end <- fault
+			s.end <- errDown
 			failed := time.Now()
-			if status() != fault.Error() {
+			if status() != errDown.Error() {
 				t.Fatalf("status %q after the fault", status())
 			}
 			time.Sleep(wait)
@@ -420,7 +489,7 @@ func TestSupervisor_readerFails(t *testing.T) {
 		}
 
 		// The next fault starts over with short waits; a silent log counts as readable once it stays connected.
-		s.end <- fault
+		s.end <- errDown
 		if status() == "" {
 			t.Fatal("the second fault is missing")
 		}

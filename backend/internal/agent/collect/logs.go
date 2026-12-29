@@ -66,6 +66,13 @@ type LogOptions struct {
 // There is nothing to try again.
 var ErrGone = errors.New("the container is gone")
 
+// ErrUnreadable is Logs' answer for a container whose log driver does not support reading: "none", or one Docker
+// refuses the log of with 501. The driver is fixed when the container is created, so there is nothing to try again.
+var ErrUnreadable = errors.New("the container's log cannot be read")
+
+// noLogDriver is the log driver of a container that keeps no log.
+const noLogDriver = "none"
+
 // goneError marks err with ErrGone when it stands for a removed container.
 func goneError(err error) error {
 	var ae *answerError
@@ -77,8 +84,8 @@ func goneError(err error) error {
 
 // Logs reads container id's log and calls emit for each line, in the runtime's order. It returns nil when the stream
 // ended (not following: all read; following: the container stopped), ctx's error when ctx ended, emit's error when emit
-// failed, any other error for a runtime fault (the error names socket and container; a log driver without reading
-// support, status 501, says so; ErrGone is in it when the container is gone).
+// failed, any other error for a runtime fault (the error names socket and container; ErrGone is in it when the container
+// is gone, ErrUnreadable when its log driver does not support reading).
 //
 // A line's position is reproducible: its TS is the runtime's, its N counts its stream's lines with exactly this TS.
 // What the runtime delivers as one message is one line, cut only above agentwire.MaxLineBytes; a line the runtime
@@ -91,12 +98,22 @@ func (r *Runtime) Logs(ctx context.Context, id string, opt LogOptions, emit func
 		Config struct {
 			Tty bool `json:"Tty"`
 		} `json:"Config"`
+		HostConfig struct {
+			LogConfig struct {
+				Type string `json:"Type"`
+			} `json:"LogConfig"`
+		} `json:"HostConfig"`
 	}
 	if err := r.get(ctx, path+"/json", &info); err != nil {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
 		return goneError(err) // names the socket, and the container in its path
+	}
+	// Not asked for: dockerd logs each refused log request as an error, and the agent reads its journal. The other
+	// drivers without reading support are told by the 501: Docker keeps a readable copy for most of them.
+	if info.HostConfig.LogConfig.Type == noLogDriver {
+		return fmt.Errorf("socket %s: container %s: log driver %q: %w", r.socket, id, noLogDriver, ErrUnreadable)
 	}
 	var emitErr error
 	m := &message{after: opt.After, clockBack: opt.ClockBack, emit: func(l agentwire.Line) error {
@@ -151,7 +168,11 @@ func (r *Runtime) readLogs(ctx context.Context, path string, tty bool, m *messag
 		return err
 	}
 	defer func() { _ = resp.Body.Close() }()
-	if resp.StatusCode != http.StatusOK {
+	switch resp.StatusCode {
+	case http.StatusOK:
+	case http.StatusNotImplemented:
+		return fmt.Errorf("%w: %w", ErrUnreadable, statusError(resp))
+	default:
 		return statusError(resp)
 	}
 	br := bufio.NewReaderSize(resp.Body, readBuffer)
