@@ -49,7 +49,8 @@ func main() {
 		log.Info("the host's journal is not mounted, only the containers' logs are read", "default", config.DefaultJournalDir)
 	}
 	hub := client.New(cfg.HubURL, cfg.Token, version.String(), nil)
-	shipping := ship.Options{Hub: hub, Runtimes: readers, Backfill: cfg.Backfill, Buffer: cfg.Buffer, Log: log}
+	shipping := ship.Options{Hub: hub, Runtimes: readers, Backfill: cfg.Backfill, Buffer: cfg.Buffer,
+		BatchAge: cfg.BatchAge, Log: log}
 	if cfg.JournalDir != "" {
 		shipping.Journal = &ship.JournalOptions{Dir: cfg.JournalDir}
 	}

@@ -54,6 +54,7 @@ Collects the app logs of self-hosted services (netra, ipverse-core, trakk, flow,
 - Docker is the agent's disk buffer, no spool or state volume: buffer full → readers stop, later resume at the hub's cursor. Price: a container removed while the hub is away and the buffer full loses its unread rest.
 - Cursor in the hub (SQLite `log_cursor`), agent stateless; the hub drops what is not above it. Insert first, cursor second: a crash between stores a batch twice, never loses it. So a gone agent does not cancel the insert. Price: its place stays taken up to 30 s.
 - One batch encoded ahead, never two requests in flight: the cursors need the order, the hub keeps one place per host.
+- A line waits up to 5 s for others before its batch is sent, `AGENT_BATCH_AGE` (owner's choice, was fixed at 1 s: 4 hosts made ~58 requests a minute). Price: lines show up to that much later, the Statistics page's ingest delay rises with it.
 - Position = `(timestamp, n)` per container AND stream, n counts equal timestamps. Docker 29 delivers stdout/stderr out of order to each other (up to 28 ms; seconds for a slowly written >16 KiB line, all pieces carry the first's timestamp), never within a stream. A per-container cursor dropped those as duplicates.
 - Resume from the whole second, one minute before the newer stream cursor: starting inside equal timestamps restarts n at 0; the minute covers cross-stream lateness.
 - Docker's `since`: inclusive, exact to the ns. json-file/local cut lines at 16384 bytes; pieces stay unjoined (ECS lines never exceed 16 KiB).
@@ -124,7 +125,7 @@ Collects the app logs of self-hosted services (netra, ipverse-core, trakk, flow,
 - A failed send, test or not, logs only channel and a fixed class: toolkit scrubs the credentials it knows, but a service's error text may still hold the channel URL, and API tokens read the hub's log.
 - The hub's measurements lie in SQLite (`stat_sample`), not in the log store: that is append-only, and no line keeps when it arrived, so the ingest delay cannot be computed afterwards.
 - Delay = histogram with fixed bounds, so intervals add up exactly. Price: a quantile is its bucket's upper bound (above 100 ms up to twice the real one), above ~55 min only "≥".
-- Agent requests are shown per minute: a quiet host sends one hello a minute, a talkative one up to ~60 batches; per second it would be fractions. Counted only with a valid host token (scanners would drive the figure), then whatever the answer: a retry is load too.
+- Agent requests are shown per minute: a quiet host sends one hello a minute, a talkative one up to ~12 batches (batch age 5 s); per second it would be fractions. Counted only with a valid host token (scanners would drive the figure), then whatever the answer: a retry is load too.
 - `masked` counts lines, not secrets, as one sum per batch, and only when the batch stored a line: a wholly repeated batch adds nothing, a partly repeated one all of it. Approximate on purpose, no batch id for it.
 - The heatmap shows whole weeks (7 days, 28 at 30 d), never the chosen range: only they fill each weekday and hour equally.
 - `/api/v1/stats/volume`, `/stats/system`, `/api/v1/problems`, `/api/v1/settings/` and `PUT /api/v1/hosts/{name}/intermittent` are closed to API tokens and not in `docs/api.md` (owner's choice): UI only, their shape may change.

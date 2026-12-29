@@ -63,6 +63,22 @@ func TestRun_shipsInBatches(t *testing.T) {
 	})
 }
 
+func TestRun_batchAge(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		const age = 2 * time.Second
+		hub, rt := &fakeHub{}, newRuntime(state("a", true))
+		launch(t, hub, rt, func(o *Options) { o.BatchAge = age })
+		a := rt.open(t, "a", true)
+		start := time.Now()
+		a.lines <- line(1)
+		time.Sleep(time.Minute)
+		synctest.Wait()
+		if posts, at := hub.sent(); len(posts) != 1 || at[0].Sub(start) != age {
+			t.Errorf("%d posts at %v, want one %s after %s", len(posts), at, age, start)
+		}
+	})
+}
+
 func TestRun_hubRefusesForNow(t *testing.T) {
 	busy := &client.StatusError{Code: http.StatusServiceUnavailable, RetryAfter: 30 * time.Second}
 	long := &client.StatusError{Code: http.StatusServiceUnavailable, RetryAfter: time.Hour}
@@ -486,7 +502,7 @@ func TestBuffer_removeWithABatchAhead(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		const held = 3 * perFull
 		written, _ := fullLines(held + 1)
-		b, src := newBuffer(held*(agentwire.MaxLineBytes+entryCost)), &source{id: "a"}
+		b, src := newBuffer(held*(agentwire.MaxLineBytes+entryCost), 0), &source{id: "a"}
 		for _, l := range written[:held] {
 			if err := b.push(t.Context(), src, l); err != nil {
 				t.Fatal(err)
@@ -571,7 +587,7 @@ func TestBuffer_countsMasked(t *testing.T) {
 		"none":        {3, nil, []int{0}},
 	} {
 		t.Run(name, func(t *testing.T) {
-			b := newBuffer(64 << 20)
+			b := newBuffer(64<<20, 0)
 			for i := range tc.entries {
 				l := agentwire.Line{Masked: slices.Contains(tc.masked, i)}
 				if err := b.push(t.Context(), &source{id: fmt.Sprint(i % 2)}, l); err != nil {
@@ -607,7 +623,7 @@ func TestBuffer_batchLimits(t *testing.T) {
 		"containers": {agentwire.BatchLines, src, "", agentwire.MaxBatchContainers},
 	} {
 		t.Run(name, func(t *testing.T) {
-			b := newBuffer(64 << 20)
+			b := newBuffer(64<<20, 0)
 			for i := range tc.entries {
 				if err := b.push(t.Context(), tc.src(i), agentwire.Line{Text: tc.text}); err != nil {
 					t.Fatal(err)

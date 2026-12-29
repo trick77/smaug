@@ -45,6 +45,7 @@ type Options struct {
 	Runtimes []Runtime
 	Backfill time.Duration // how far before the start a container the hub does not know is read
 	Buffer   int           // bytes held while the hub is away
+	BatchAge time.Duration // how long a line waits for others; 0 = agentwire.BatchAge
 	Log      *slog.Logger
 	Journal  *JournalOptions // nil: the host's journal is not read
 }
@@ -58,7 +59,7 @@ type Pipeline struct {
 
 // New builds a Pipeline; Run starts it.
 func New(opt Options) *Pipeline {
-	return &Pipeline{opt: opt, buf: newBuffer(opt.Buffer),
+	return &Pipeline{opt: opt, buf: newBuffer(opt.Buffer, opt.BatchAge),
 		status: &status{errs: map[string]string{}, behind: map[stream]clockStep{}}}
 }
 

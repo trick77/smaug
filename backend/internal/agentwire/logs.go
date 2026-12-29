@@ -27,10 +27,10 @@ const ExcludeLabel = "smaug.exclude"
 
 // Limits. What the agent keeps stays well under what the hub enforces, so a correct agent is never refused.
 const (
-	MaxLineBytes = 16 << 10    // Line.Text, bytes; the agent cuts longer lines into several
-	BatchBytes   = 1 << 20     // agent: sum of Text bytes that sends a batch
-	BatchLines   = 5000        // agent: lines that send a batch
-	BatchAge     = time.Second // agent: oldest line's age that sends a batch
+	MaxLineBytes = 16 << 10        // Line.Text, bytes; the agent cuts longer lines into several
+	BatchBytes   = 1 << 20         // agent: sum of Text bytes that sends a batch
+	BatchLines   = 5000            // agent: lines that send a batch
+	BatchAge     = 5 * time.Second // agent: oldest line's age that sends a batch, unless AGENT_BATCH_AGE is set
 
 	MaxLogsBody        = 4 << 20  // hub: compressed request body
 	MaxLogsRaw         = 32 << 20 // hub: decompressed body

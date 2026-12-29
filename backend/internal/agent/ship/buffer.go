@@ -27,6 +27,7 @@ func (e entry) cost() int { return len(e.line.Text) + entryCost }
 // leaves the lines in until remove. The first entries may be in batches already, which next hands out in advance.
 type buffer struct {
 	limit int
+	age   time.Duration // how long a line waits for others
 	wake  chan struct{} // cap 1: a batch may be due earlier than next thinks
 
 	mu        sync.Mutex
@@ -38,8 +39,12 @@ type buffer struct {
 	space     chan struct{} // closed and replaced by remove
 }
 
-func newBuffer(limit int) *buffer {
-	return &buffer{limit: limit, wake: make(chan struct{}, 1), space: make(chan struct{})}
+// newBuffer makes an empty buffer; an age of 0 or less is agentwire.BatchAge.
+func newBuffer(limit int, age time.Duration) *buffer {
+	if age <= 0 {
+		age = agentwire.BatchAge
+	}
+	return &buffer{limit: limit, age: age, wake: make(chan struct{}, 1), space: make(chan struct{})}
 }
 
 // push appends l and blocks while it does not fit. The error is ctx's; l is not in the buffer then.
@@ -123,7 +128,7 @@ func (b *buffer) due() (wait time.Duration, waiting bool) {
 	case b.full():
 		return 0, true
 	}
-	return agentwire.BatchAge - time.Since(b.entries[b.taken].at), true
+	return b.age - time.Since(b.entries[b.taken].at), true
 }
 
 // take builds a batch from the first lines not taken yet, within the batch limits, grouped by container.
