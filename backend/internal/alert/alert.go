@@ -11,6 +11,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"net"
 	"slices"
 	"strings"
 	"sync/atomic"
@@ -232,11 +233,21 @@ func (n *Notifier) remind(ctx context.Context) {
 	var found []finding
 	if len(ps) > 0 {
 		counts, err := n.counts(ctx)
-		if n.failed(ctx, "count announced patterns", err) {
-			return
+		if ctx.Err() != nil {
+			return // the hub stops: nothing found then says nothing about the day
 		}
+		// Without the log store the patterns' own last lines decide, and the reminder goes out without its counts: another
+		// try would scan a day's lines every minute.
+		uncounted := n.failed(ctx, "count announced patterns", err)
 		for _, p := range ps {
-			if c := counts[p.ID]; c.Last.After(*p.NotifiedAt) {
+			c := counts[p.ID]
+			if uncounted {
+				c = logdb.PatternCount{}
+				if !p.LastLineAt.Before(now.Add(-countRange)) {
+					c.Last = p.LastLineAt
+				}
+			}
+			if c.Last.After(*p.NotifiedAt) {
 				found = append(found, finding{p, c.Count})
 			}
 		}
@@ -305,19 +316,46 @@ func (n *Notifier) say(ctx context.Context, what string, count int, message func
 // due reports whether a step may send, after a failure it has to wait.
 func (n *Notifier) due(what string) bool { return !time.Now().Before(n.retries[what].at) }
 
-// sendError is what notify's SendMessage makes of the deliveries, nil when every channel took the message.
+// sendError is what notify's SendMessage makes of the deliveries, nil when every channel took the message. Its text goes
+// to the log, so of a channel's error it has only the class: a service's text may hold the channel's URL with its token,
+// and API tokens read the hub's log.
 func sendError(deliveries []notify.Delivery) error {
 	var failed, texts []string
 	for _, d := range deliveries {
 		if d.Err != nil {
 			failed = append(failed, d.Channel)
-			texts = append(texts, d.Channel+": "+d.Err.Error())
+			texts = append(texts, d.Channel+": "+FailureClass(d.Err))
 		}
 	}
 	if len(failed) == 0 {
 		return nil
 	}
 	return &notify.SendError{Failed: failed, Partial: len(failed) < len(deliveries), Err: errors.New(strings.Join(texts, "; "))}
+}
+
+// FailureClass says in one fixed word why a delivery failed. By the text too: notify wraps no error, it would leak the
+// credentials it has scrubbed.
+func FailureClass(err error) string {
+	has := func(parts ...string) bool {
+		for _, p := range parts {
+			if strings.Contains(err.Error(), p) {
+				return true
+			}
+		}
+		return false
+	}
+	var ne net.Error
+	isNet := errors.As(err, &ne)
+	switch {
+	case errors.Is(err, context.DeadlineExceeded), isNet && ne.Timeout(),
+		has("deadline exceeded", "timed out after", "i/o timeout", "Client.Timeout", "connection timed out"):
+		return "timeout"
+	case isNet, has("dial tcp", "connection refused", "connection reset", "no such host", "no route to host",
+		"network is unreachable"):
+		return "unreachable"
+	default:
+		return "refused"
+	}
 }
 
 // partial reports whether some channel took the message. It counts as sent: the next try would repeat it there.

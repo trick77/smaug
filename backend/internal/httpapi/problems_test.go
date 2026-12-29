@@ -272,19 +272,103 @@ func TestProblems_apiToken(t *testing.T) {
 	}
 }
 
+// With the log store gone or too slow the lists come from the database alone.
+func TestProblems_uncounted(t *testing.T) {
+	for name, count := range map[string]func(ctx context.Context) error{
+		"gone": func(context.Context) error { return errors.New("down") },
+		"slow": func(ctx context.Context) error { <-ctx.Done(); return ctx.Err() },
+	} {
+		t.Run(name, func(t *testing.T) {
+			read := func(what string) { t.Errorf("the %s were read without the counts", what) }
+			fx := newFixture(t, func(d *Deps) {
+				d.LogQueryTimeout = time.Millisecond
+				d.PatternCounts = func(ctx context.Context, _ logdb.Filter) ([]logdb.PatternCount, error) { return nil, count(ctx) }
+				d.PatternHits = func(context.Context, logdb.Filter, []string, time.Duration) ([]logdb.PatternBucket, error) {
+					read("hits")
+					return nil, nil
+				}
+				d.PatternLatest = func(context.Context, logdb.Filter, []string) ([]logdb.PatternLine, error) {
+					read("lines")
+					return nil, nil
+				}
+			})
+			ago := func(age time.Duration) time.Time { return fx.now.Add(-age) }
+			for _, p := range []store.Pattern{
+				{ID: "new", Level: "error"}, // no line for long: still undecided
+				{ID: "known-a", Level: "error", KnownAt: &fx.now, LastLineAt: ago(2 * time.Hour)},
+				{ID: "known-b", Level: "warn", KnownAt: &fx.now, LastLineAt: ago(time.Hour)},
+				{ID: "known-c", Level: "warn", KnownAt: &fx.now, LastLineAt: ago(2 * time.Hour)},
+				{ID: "known-quiet", Level: "error", KnownAt: &fx.now, LastLineAt: ago(problemRange + time.Second)},
+				{ID: "info", Level: "info", LastLineAt: fx.now},
+				{ID: "none", FirstSeen: ago(3 * time.Hour), LastLineAt: fx.now},
+				{ID: "none-later", FirstSeen: ago(time.Hour), LastLineAt: ago(time.Hour)},
+				{ID: "none-quiet", LastLineAt: ago(problemRange + time.Second)},
+				{ID: "done", Level: "error", LastLineAt: fx.now},
+				{ID: "ignored", Level: "error", LastLineAt: fx.now},
+			} {
+				fx.addPattern(t, p)
+			}
+			fx.mustSet(t, "done", "done")
+			fx.mute(t, "ignored")
+
+			var page problemPage
+			fx.admin(t, problemsPath+"?id=done", &page)
+			got := [][]string{rowIDs(page.New), rowIDs(page.Known), rowIDs(page.NoLevel), rowIDs(page.Ignored)}
+			if want := [][]string{{"new"}, {"known-b", "known-a", "known-c"}, {"none-later", "none"}, {"ignored"}}; !reflect.DeepEqual(got, want) {
+				t.Errorf("new, known, without a level, ignored = %v, want %v", got, want)
+			}
+			if !page.Incomplete || !page.Uncounted || page.Truncated || page.Asked == nil || page.Asked.ID != "done" {
+				t.Errorf("page = %+v", page)
+			}
+			for _, row := range page.Known {
+				if row.Count != 0 || row.Line != nil {
+					t.Errorf("%s = %+v, want no count and no line", row.ID, *row)
+				}
+			}
+		})
+	}
+}
+
+// The counts and the lines have one budget together, less than one read may take elsewhere.
+func TestProblems_budget(t *testing.T) {
+	var deadlines []time.Time
+	note := func(ctx context.Context) {
+		at, _ := ctx.Deadline()
+		deadlines = append(deadlines, at)
+	}
+	fx := newFixture(t, func(d *Deps) {
+		d.LogQueryTimeout = time.Hour
+		d.PatternCounts = func(ctx context.Context, _ logdb.Filter) ([]logdb.PatternCount, error) {
+			note(ctx)
+			return nil, nil
+		}
+		d.PatternHits = func(context.Context, logdb.Filter, []string, time.Duration) ([]logdb.PatternBucket, error) {
+			return nil, nil
+		}
+		d.PatternLatest = func(ctx context.Context, _ logdb.Filter, _ []string) ([]logdb.PatternLine, error) {
+			note(ctx)
+			return nil, nil
+		}
+	})
+	fx.addPattern(t, store.Pattern{ID: "p1", Level: "error"})
+	var page problemPage
+	fx.admin(t, problemsPath, &page)
+	if len(deadlines) != 2 || !deadlines[0].Equal(deadlines[1]) || time.Until(deadlines[0]) > problemLinesTimeout {
+		t.Errorf("deadlines = %v, want one for both within %v", deadlines, problemLinesTimeout)
+	}
+	if page.Incomplete || page.Uncounted {
+		t.Errorf("page = %+v, want it complete", page)
+	}
+}
+
 func TestProblems_fails(t *testing.T) {
 	fx, stats, latest := problemFixture(t)
 	fx.addPattern(t, store.Pattern{ID: "p1", Level: "warn"})
-	stats.countsErr = errors.New("down")
-	if rec := fx.adminGet(problemsPath); rec.Code != http.StatusServiceUnavailable {
-		t.Errorf("counts fail = %d, want 503", rec.Code)
-	}
-	stats.countsErr = nil
 	// Without the lines there is still something to decide on.
 	for what, fail := range map[string]*error{"hits": &stats.hitsErr, "lines": &latest.err, "nothing": new(error)} {
 		*fail = errors.New("down")
 		var page problemPage
-		if fx.admin(t, problemsPath, &page); len(page.New) != 1 || page.Incomplete != (what != "nothing") {
+		if fx.admin(t, problemsPath, &page); len(page.New) != 1 || page.Incomplete != (what != "nothing") || page.Uncounted {
 			t.Errorf("%s fail = %+v", what, page)
 		}
 		*fail = nil

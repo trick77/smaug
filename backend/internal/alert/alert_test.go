@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -43,7 +44,7 @@ type fixture struct {
 	sent     []notify.Message // what some channel took
 	tried    []time.Time      // when a send began
 	counts   []logdb.PatternCount
-	countErr error
+	countErr error // errHangs = no answer before the end of the count's context
 	counted  int
 }
 
@@ -117,10 +118,16 @@ func (fx *fixture) start() {
 	if fx.patterns, err = pattern.NewRegistry(ctx, fx.st, time.Now); err != nil {
 		fx.t.Fatal(err)
 	}
-	count := func(context.Context, logdb.Filter) ([]logdb.PatternCount, error) {
+	count := func(ctx context.Context, _ logdb.Filter) ([]logdb.PatternCount, error) {
 		fx.mu.Lock()
 		defer fx.mu.Unlock()
 		fx.counted++
+		if errors.Is(fx.countErr, errHangs) {
+			fx.mu.Unlock()
+			defer fx.mu.Lock()
+			<-ctx.Done()
+			return nil, ctx.Err()
+		}
 		return fx.counts, fx.countErr
 	}
 	if fx.n, err = New(ctx, fx.st, count, fx, "https://logs.example.com", slog.New(slog.NewTextHandler(fx, nil))); err != nil {
@@ -357,6 +364,39 @@ func TestSendFails(t *testing.T) {
 	})
 }
 
+// A service's error may quote the channel's URL. API tokens read the hub's log.
+func TestSendFails_noLeak(t *testing.T) {
+	learned(t, func(t *testing.T, fx *fixture) {
+		fx.channels = []error{errors.New(`Post "https://ntfy.example.com/s3cret?auth=t0ken": status 403`),
+			errors.New(`Post "https://push.example.com/s3cret": context deadline exceeded`)}
+		fx.line("error", "a", long)
+		fx.wait(time.Minute)
+		out := fx.logged.String()
+		if want := `"channel 1 (smtp): refused; channel 2 (smtp): timeout"`; !strings.Contains(out, want) {
+			t.Errorf("logged %s, want %s", out, want)
+		}
+		for _, secret := range []string{"s3cret", "t0ken", "example.com", "403"} {
+			if strings.Contains(out, secret) {
+				t.Errorf("the log holds %q: %s", secret, out)
+			}
+		}
+	})
+}
+
+func TestFailureClass(t *testing.T) {
+	refused := &net.OpError{Op: "dial", Net: "tcp", Err: errors.New("connection refused")}
+	for want, errs := range map[string][]error{
+		"timeout": {context.DeadlineExceeded, fmt.Errorf("x: %w", &net.DNSError{IsTimeout: true}),
+			errors.New("cancelled: context deadline exceeded"), errors.New("timed out after 45s")}, // as notify words them
+		"unreachable": {refused, errors.New(refused.Error()), errors.New("dial tcp: lookup x: no such host")},
+		"refused":     {errors.New("status 401"), errors.New("")},
+	} {
+		if i := slices.IndexFunc(errs, func(err error) bool { return FailureClass(err) != want }); i >= 0 {
+			t.Errorf("FailureClass(%q) = %s, want %s", errs[i], FailureClass(errs[i]), want)
+		}
+	}
+}
+
 // Every try is reported once, with what each channel made of it.
 func TestNotified(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
@@ -517,10 +557,6 @@ func TestReminder(t *testing.T) {
 
 		fx.wait(day - 2*time.Minute)
 		fx.wantTitles("within the first day")
-		fx.countErr = errors.New("log store down")
-		fx.wait(5 * time.Minute)
-		fx.wantTitles("without the log store")
-		fx.countErr = nil
 		fx.wait(time.Minute)
 		if len(fx.sent) != 1 || fx.sent[0].Severity != notify.Normal || fx.sent[0].Title != "Smaug: 2 problems go on" {
 			t.Fatalf("reminder = %+v", fx.sent)
@@ -546,6 +582,65 @@ func TestReminder(t *testing.T) {
 		fx.mute(ids[1], true)
 		fx.wait(3 * day)
 		fx.wantTitles("all muted")
+	})
+}
+
+// Without the log store the patterns' own last lines decide. Either way the day is done with one count, a scan of the
+// whole day's lines.
+func TestReminder_countFails(t *testing.T) {
+	learned(t, func(t *testing.T, fx *fixture) {
+		id := fx.line("error", "goes on", long)
+		fx.line("error", "over", long)
+		fx.wait(time.Minute)
+		fx.wantTitles("new", "Smaug: 2 new problems")
+		fx.wait(time.Hour)
+		fx.line("error", "goes on", long)
+		if err := fx.patterns.Flush(t.Context()); err != nil {
+			t.Fatal(err)
+		}
+		fx.wantLogged("before", 0, 0)
+
+		fx.countErr, fx.counted = errors.New("log store down"), 0
+		fx.wait(day - time.Hour)
+		if want := "In the last 24 hours, ignore a problem to stop this:\n\nflow · error · goes on\nhttps://logs.example.com/?problem=" +
+			id; len(fx.sent) != 1 || fx.sent[0].Title != "Smaug: 1 problem goes on" || !strings.HasPrefix(fx.sent[0].Body, want) {
+			t.Errorf("with a find: sent %+v, want\n%s", fx.sent, want)
+		}
+		fx.sent = nil
+		fx.wait(day - 2*time.Minute)
+		fx.wantTitles("the rest of that day")
+		if fx.counted != 1 {
+			t.Errorf("with a find: %d counts, want 1", fx.counted)
+		}
+
+		// By the next reminder the last line is over a day old.
+		fx.counted = 0
+		fx.wait(day)
+		fx.wantTitles("without a find")
+		if fx.counted != 1 {
+			t.Errorf("without a find: %d counts, want 1", fx.counted)
+		}
+		fx.wantLogged("whole time", 1, 0)
+	})
+}
+
+// A hub that ends while it counts has not looked: the next run does.
+func TestReminder_stoppedWhileCounting(t *testing.T) {
+	learned(t, func(t *testing.T, fx *fixture) {
+		id := fx.line("error", "goes on", long)
+		fx.wait(time.Minute)
+		fx.wantTitles("new", oneNew)
+		fx.counts = []logdb.PatternCount{{ID: id, Count: 2, Last: time.Now().Add(time.Hour)}}
+		fx.countErr, fx.counted = errHangs, 0
+		fx.wait(day - time.Minute)
+		if fx.counted != 1 {
+			t.Fatalf("%d counts, want one that hangs", fx.counted)
+		}
+		fx.stop()
+		fx.countErr = nil
+		fx.start()
+		fx.wait(time.Minute)
+		fx.wantTitles("after the restart", "Smaug: 1 problem goes on")
 	})
 }
 

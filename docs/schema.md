@@ -113,6 +113,7 @@ Go types:
 | `known_at` | INTEGER | yes |  |  |
 | `done_at` | INTEGER | yes |  |  |
 | `returned_at` | INTEGER | yes |  |  |
+| `last_line_at` | INTEGER | no | `0` |  |
 
 Checks:
 
@@ -194,6 +195,7 @@ erDiagram
         INTEGER known_at
         INTEGER done_at
         INTEGER returned_at
+        INTEGER last_line_at
     }
     stat_sample {
         INTEGER time PK

@@ -2,15 +2,14 @@ package httpapi
 
 import (
 	"context"
-	"errors"
-	"net"
 	"net/http"
-	"strings"
 	"sync"
 	"time"
 
 	"github.com/trick77/ship/kit/httpx"
 	"github.com/trick77/toolkit/notify"
+
+	"github.com/trick77/smaug/internal/alert"
 )
 
 // testTimeout is how long the channels may take for a test message, together.
@@ -91,32 +90,7 @@ func (a *api) testNotifications(w http.ResponseWriter, r *http.Request) {
 		}
 		res.Failed = append(res.Failed, label)
 		// Never the error: a service's text may hold the channel's URL with its token, and API tokens read this log.
-		a.d.Log.WarnContext(r.Context(), "test notification not delivered", "channel", label, "reason", failureClass(d.Err))
+		a.d.Log.WarnContext(r.Context(), "test notification not delivered", "channel", label, "reason", alert.FailureClass(d.Err))
 	}
 	httpx.WriteJSON(w, http.StatusOK, res)
-}
-
-// failureClass says in one fixed word why a delivery failed. By the text too: notify wraps no error, it would leak the
-// credentials it has scrubbed.
-func failureClass(err error) string {
-	has := func(parts ...string) bool {
-		for _, p := range parts {
-			if strings.Contains(err.Error(), p) {
-				return true
-			}
-		}
-		return false
-	}
-	var ne net.Error
-	isNet := errors.As(err, &ne)
-	switch {
-	case errors.Is(err, context.DeadlineExceeded), isNet && ne.Timeout(),
-		has("deadline exceeded", "timed out after", "i/o timeout", "Client.Timeout", "connection timed out"):
-		return "timeout"
-	case isNet, has("dial tcp", "connection refused", "connection reset", "no such host", "no route to host",
-		"network is unreachable"):
-		return "unreachable"
-	default:
-		return "refused"
-	}
 }
