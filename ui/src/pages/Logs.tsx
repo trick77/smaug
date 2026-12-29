@@ -4,6 +4,7 @@ import {
   Fragment,
   useCallback,
   useEffect,
+  useLayoutEffect,
   useMemo,
   useRef,
   useState,
@@ -14,14 +15,17 @@ import {
   getLogFacets,
   getLogHistogram,
   getLogs,
+  getProblem,
   type Level,
   type LogFacets,
   type LogHistogram,
   type LogLine,
   type LogQuery,
+  type ProblemRef,
 } from "../api/client";
 import { Empty } from "../components/Empty";
 import { ErrorNote } from "../components/ErrorNote";
+import { GroupDialog } from "../components/GroupDialog";
 import {
   clockOf,
   dateOf,
@@ -31,8 +35,10 @@ import {
   rangeText,
 } from "../components/Histogram";
 import { Template } from "../components/Template";
+import { groupedNotice, Toast, type Notice } from "../components/Toast";
 import { toError } from "../load";
 import { printable } from "../printable";
+import { problemsChanged } from "../problemCount";
 import { setQuery, usePageTitle, useQuery } from "../router";
 
 const minute = 60_000;
@@ -57,10 +63,11 @@ type Filters = Required<LogQuery> & { range: string };
 
 const noFixedRange = { start: "", end: "" };
 
-const noFilters: Omit<Filters, "range" | "ownapp"> = {
+const noFilters: Omit<Filters, "range"> = {
   ...noFixedRange,
   q: "",
   app: "",
+  ownapp: "",
   host: "",
   container: "",
   level: "",
@@ -333,6 +340,17 @@ function named(names: string[], selected: string) {
   return all.map((n) => ({ value: n, label: n }));
 }
 
+// looseApp stands in the App select for the filter app, which only a link sets.
+// No app has a name like it.
+const looseApp = "\0";
+
+function appOptions(names: string[], { app, ownapp }: Filters) {
+  const apps = named(names, ownapp);
+  return app && !ownapp
+    ? [{ value: looseApp, label: `${app} (app or container)` }, ...apps]
+    : apps;
+}
+
 function FilterBar({
   filters,
   facets,
@@ -389,10 +407,10 @@ function FilterBar({
         />
         <Select
           label="App"
-          value={filters.app}
+          value={filters.ownapp || (filters.app && looseApp)}
           all="All apps"
-          options={named(facets.apps ?? [], filters.app)}
-          onChange={(app) => set({ app })}
+          options={appOptions(facets.apps ?? [], filters)}
+          onChange={(ownapp) => ownapp !== looseApp && set({ ownapp, app: "" })}
         />
         <Select
           label="Host"
@@ -465,8 +483,8 @@ function Chips({
       without: noFixedRange,
     },
     { name: "contains", value: q, without: { q: "" } },
-    { name: "app", value: app, without: { app: "" } },
-    { name: "own app", value: ownapp, without: { ownapp: "" } },
+    { name: "app", value: ownapp, without: { ownapp: "" } },
+    { name: "app or container", value: app, without: { app: "" } },
     { name: "host", value: host, without: { host: "" } },
     { name: "container", value: container, without: { container: "" } },
     {
@@ -508,11 +526,7 @@ function Chips({
           </button>
         </span>
       ))}
-      <button
-        type="button"
-        className="clear"
-        onClick={() => set({ ...noFilters, ownapp: "" })}
-      >
+      <button type="button" className="clear" onClick={() => set(noFilters)}>
         Clear all
       </button>
     </div>
@@ -586,6 +600,7 @@ function Row({
   templates,
   dated,
   onFilter,
+  onGroup,
 }: {
   line: LogLine;
   templates: Templates;
@@ -593,6 +608,7 @@ function Row({
   // Say the day too.
   dated: boolean;
   onFilter: AddFilter;
+  onGroup: (problem: ProblemRef) => void;
 }) {
   const [open, setOpen] = useState(false);
   const { level, fields } = line;
@@ -619,40 +635,121 @@ function Row({
         </span>
       </button>
       {open && (
-        <div className="detail">
-          <p className="full">{message}</p>
-          <dl className="fields">
-            {Object.keys(fields)
-              .sort()
-              .map((name) => (
-                <Fragment key={name}>
-                  <dt>{name}</dt>
-                  <dd>
-                    <span>
-                      {name === patternField ? (
-                        <Template text={templateOf(templates, fields[name])} />
-                      ) : (
-                        fields[name]
-                      )}
-                    </span>
-                    {filterable(name, fields[name]) && (
-                      <button
-                        type="button"
-                        className="fadd"
-                        title="Filter by this value"
-                        aria-label={`Filter by ${name}`}
-                        onClick={() => onFilter(name, fields[name])}
-                      >
-                        +
-                      </button>
-                    )}
-                  </dd>
-                </Fragment>
-              ))}
-          </dl>
-        </div>
+        <Detail
+          fields={fields}
+          message={message}
+          templates={templates}
+          onFilter={onFilter}
+          onGroup={onGroup}
+        />
       )}
     </li>
+  );
+}
+
+function Detail({
+  fields,
+  message,
+  templates,
+  onFilter,
+  onGroup,
+}: {
+  fields: LogLine["fields"];
+  message: ReactNode;
+  templates: Templates;
+  onFilter: AddFilter;
+  onGroup: (problem: ProblemRef) => void;
+}) {
+  const similar = useRef<HTMLButtonElement>(null);
+  const [looking, setLooking] = useState(false);
+  // Why there is no dialog: a failure, or lines that cannot be grouped.
+  const [refusal, setRefusal] = useState<Error | "nothing in common">();
+  // The answer for a closed row, or one of an earlier search, is dropped.
+  const live = useRef(false);
+  useEffect(() => {
+    live.current = true;
+    return () => {
+      live.current = false;
+    };
+  }, []);
+  // Disabled, the button lost the focus. It has it again before the dialog
+  // opens, which gives it back there. Not when the row opens: live is false
+  // then.
+  useLayoutEffect(() => {
+    if (!looking && live.current && document.activeElement === document.body)
+      similar.current?.focus({ preventScroll: true });
+  }, [looking]);
+
+  const group = async () => {
+    setLooking(true);
+    setRefusal(undefined);
+    try {
+      const problem = await getProblem(fields[patternField]);
+      if (!live.current) return;
+      if (problem.groupable) onGroup(problem);
+      else setRefusal("nothing in common");
+    } catch (err) {
+      if (live.current) setRefusal(toError(err));
+    }
+    if (live.current) setLooking(false);
+  };
+  return (
+    <div className="detail">
+      <p className="full">{message}</p>
+      <dl className="fields">
+        {Object.keys(fields)
+          .sort()
+          .map((name) => (
+            <Fragment key={name}>
+              <dt>{name}</dt>
+              <dd>
+                <span>
+                  {name === patternField ? (
+                    <Template text={templateOf(templates, fields[name])} />
+                  ) : (
+                    fields[name]
+                  )}
+                </span>
+                {filterable(name, fields[name]) && (
+                  <button
+                    type="button"
+                    className="fadd"
+                    title="Filter by this value"
+                    aria-label={`Filter by ${name}`}
+                    onClick={() => onFilter(name, fields[name])}
+                  >
+                    +
+                  </button>
+                )}
+                {name === patternField && (
+                  <button
+                    ref={similar}
+                    type="button"
+                    className="act"
+                    title="Merge problems that differ only in words you pick."
+                    disabled={looking}
+                    onClick={() => void group()}
+                  >
+                    Group similar…
+                  </button>
+                )}
+              </dd>
+            </Fragment>
+          ))}
+      </dl>
+      {refusal instanceof Error ? (
+        <p className="gd-error" role="alert">
+          {refusal.message}
+        </p>
+      ) : (
+        refusal && (
+          <p className="gd-help" role="status">
+            These lines have nothing in common: this app logs more different
+            messages than Smaug tells apart.
+          </p>
+        )
+      )}
+    </div>
   );
 }
 
@@ -662,6 +759,7 @@ function LineList({
   stale,
   busy,
   onFilter,
+  onGroup,
   onOlder,
 }: {
   result: Result;
@@ -670,6 +768,7 @@ function LineList({
   stale: boolean;
   busy: boolean;
   onFilter: AddFilter;
+  onGroup: (problem: ProblemRef) => void;
   onOlder: () => void;
 }) {
   const terms = termsOf(result.query.q);
@@ -690,6 +789,7 @@ function LineList({
               templates={result.templates}
               dated={dated}
               onFilter={onFilter}
+              onGroup={onGroup}
             />
             {result.gaps.includes(i + 1) && (
               <li className="more-note">
@@ -787,6 +887,11 @@ export function LogsPage() {
   const { result, error, loading, loadingOlder } = search;
   const lines = result?.lines ?? [];
   const span = lines.length > 0 ? spanOf(lines) : undefined;
+  // The problem whose words are being picked.
+  const [grouping, setGrouping] = useState<ProblemRef>();
+  const [notice, setNotice] = useState<Notice>();
+  // The same function every time: a new one would start the ten seconds again.
+  const closeToast = useCallback(() => setNotice(undefined), []);
 
   const addFilter: AddFilter = (name, value) => {
     if (
@@ -846,6 +951,8 @@ export function LogsPage() {
             stale={loading}
             busy={!search.fresh || loadingOlder}
             onFilter={addFilter}
+            // Another row's late answer does not replace an open dialog.
+            onGroup={(p) => setGrouping((open) => open ?? p)}
             onOlder={search.loadOlder}
           />
         </>
@@ -857,6 +964,32 @@ export function LogsPage() {
             Widen the time range or drop a filter.
           </Empty>
         </div>
+      )}
+      {/* The list stays as it is: a stored line keeps its own pattern. */}
+      {grouping && (
+        <GroupDialog
+          key={grouping.id}
+          problem={grouping}
+          onGrouped={(grouped) => {
+            // Closed while it was saved, another one may be open by now.
+            setGrouping((open) => (open === grouping ? undefined : open));
+            setNotice(groupedNotice(grouped, grouping.group));
+            problemsChanged();
+          }}
+          onClose={() => setGrouping(undefined)}
+        />
+      )}
+      {notice && (
+        <Toast
+          key={notice.key}
+          notice={notice}
+          onUndone={() => {
+            // Another notice's toast may have come meanwhile.
+            setNotice((n) => (n === notice ? undefined : n));
+            problemsChanged();
+          }}
+          onClose={closeToast}
+        />
       )}
     </>
   );

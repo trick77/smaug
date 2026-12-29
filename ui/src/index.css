@@ -1106,6 +1106,11 @@ body {
     opacity: 0.5;
     cursor: pointer;
   }
+  .fields .act {
+    flex: none;
+    margin-right: 0;
+    font: 13px/1.5 var(--font-sans);
+  }
   .fields dd:hover .fadd,
   .fadd:focus-visible {
     border-color: var(--color-line);
@@ -1168,6 +1173,9 @@ body {
       padding-top: 0;
       border-top: 0;
       justify-content: space-between;
+    }
+    .fadd:not(:last-child) {
+      margin-left: auto;
     }
     .more-note,
     .older {

@@ -14,7 +14,6 @@ import { createPortal } from "react-dom";
 import {
   setProblemState,
   ungroupProblem,
-  type GroupResult,
   type Problem,
   type ProblemList,
   type ProblemState,
@@ -31,9 +30,9 @@ import { GroupDialog, problemsText } from "./GroupDialog";
 import { RelTime, spanSince, useNow } from "./RelTime";
 import { Sparkline } from "./Sparkline";
 import { Template } from "./Template";
+import { groupedNotice, Toast, type Notice } from "./Toast";
 
 const shownFirst = 5;
-const toastMs = 10_000;
 const slotMs = 30 * 60_000;
 
 // trendOf compares the two halves of the time since the problem began, of the
@@ -146,17 +145,10 @@ const said: Record<ProblemState, string> = {
 // problem is as it was before.
 type Decided = { problem: Problem; to: ProblemState };
 
-// Notice is what a toast says, and how to take back what it is about.
-type Notice = {
-  // Another notice is another toast, with its own ten seconds.
-  key: string;
-  text: string;
-  undo?: () => Promise<void>;
-  // The decision it is about, none for a grouping.
-  decided?: Decided;
-};
+// decided is the decision a notice is about, none for a grouping.
+type ProblemNotice = Notice & { decided?: Decided };
 
-function decidedNotice(decided: Decided): Notice {
+function decidedNotice(decided: Decided): ProblemNotice {
   const { problem, to } = decided;
   const { id, state, doneAt, since } = problem;
   return {
@@ -174,12 +166,6 @@ function decidedNotice(decided: Decided): Notice {
         : setProblemState(id, state),
   };
 }
-
-const groupedNotice = ({ id, members }: GroupResult): Notice => ({
-  key: `${id} grouped`,
-  text: `Grouped ${problemsText(members)}.`,
-  undo: () => ungroupProblem(id),
-});
 
 const ungroupedNotice = ({ id }: Problem): Notice => ({
   key: `${id} ungrouped`,
@@ -608,57 +594,6 @@ function Group({
   );
 }
 
-// Toast says what a click did and takes it back where that is possible.
-function Toast({
-  notice: { text, undo },
-  onUndone,
-  onClose,
-}: {
-  notice: Notice;
-  onUndone: () => void;
-  onClose: () => void;
-}) {
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState<Error>();
-  useEffect(() => {
-    // A failed undo stays until it is read.
-    if (busy || error) return;
-    const timer = window.setTimeout(onClose, toastMs);
-    return () => window.clearTimeout(timer);
-  }, [busy, error, onClose]);
-  const takeBack = async (undo: () => Promise<void>) => {
-    setBusy(true);
-    setError(undefined);
-    try {
-      await undo();
-      onUndone();
-    } catch (err) {
-      setError(toError(err));
-      setBusy(false);
-    }
-  };
-  return (
-    <div className="toast" role="status">
-      <span>{error ? `Could not undo: ${error.message}` : text}</span>
-      {undo && (
-        <button
-          type="button"
-          className="act"
-          disabled={busy}
-          onClick={() => void takeBack(undo)}
-        >
-          {error ? "Try again" : "Undo"}
-        </button>
-      )}
-      {error && (
-        <button type="button" className="act" onClick={onClose}>
-          Close
-        </button>
-      )}
-    </div>
-  );
-}
-
 const headline = (n: number, app: string) =>
   `${n || "No"} new ${n === 1 ? "problem" : "problems"}${app ? ` in ${app}` : ""}`;
 
@@ -690,7 +625,7 @@ export function Problems({
 }) {
   // What was chosen for an app's list; another app's starts short again.
   const [choice, setChoice] = useState<{ app: string; full: boolean }>();
-  const [notice, setNotice] = useState<Notice>();
+  const [notice, setNotice] = useState<ProblemNotice>();
   // The one whose words are being picked.
   const [grouping, setGrouping] = useState<Problem>();
   // Those that went into a group or were one that ended, since the answer in.
@@ -924,7 +859,7 @@ export function Problems({
             // Closed while it was saved, another one may be open by now.
             setGrouping((open) => (open === grouping ? undefined : open));
             markChanged(grouping.id);
-            setNotice(groupedNotice(result));
+            setNotice(groupedNotice(result, grouping.group));
             regrouped();
           }}
           onClose={() => setGrouping(undefined)}
