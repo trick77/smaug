@@ -72,6 +72,9 @@ type problemPage struct {
 	NoLevel []*problemRow `json:"noLevel"`
 	// Ignored are all, the latest first.
 	Ignored []*problemRow `json:"ignored"`
+	// Groups are all groups whatever their state, by app and rule, never cut. One that is in another list too is the same
+	// row.
+	Groups []*problemRow `json:"groups"`
 	// AskedID is the parameter id. Asked is the problem of that id, whatever its state, or the group it is merged into;
 	// null without the parameter or when there is none.
 	AskedID string      `json:"askedId"`
@@ -88,7 +91,7 @@ type problemPage struct {
 func (p *problemPage) ids() []string {
 	var ids []string
 	seen := map[string]bool{}
-	for _, list := range [][]*problemRow{p.New, {p.Asked}, p.Known, p.NoLevel, p.Ignored} {
+	for _, list := range [][]*problemRow{p.New, {p.Asked}, p.Known, p.NoLevel, p.Ignored, p.Groups} {
 		for _, row := range list {
 			if row != nil && !seen[row.ID] {
 				seen[row.ID] = true
@@ -204,10 +207,7 @@ func (a *api) problems(ctx context.Context, counts map[string]logdb.PatternCount
 	}
 	page.New, page.Known = list(fresh, maxPatternRows), list(known, maxPatternRows)
 	page.NoLevel, page.Ignored = list(noLevel, maxNoLevel), list(ignored, store.MaxMutedPatterns)
-	if asked == "" {
-		return page, rows, nil
-	}
-	if page.Asked = rows[asked]; page.Asked == nil {
+	if page.Asked = rows[asked]; page.Asked == nil && asked != "" {
 		ps, err := a.d.Store.Patterns(ctx, []string{asked})
 		if err != nil {
 			return page, nil, err
@@ -216,6 +216,17 @@ func (a *api) problems(ctx context.Context, counts map[string]logdb.PatternCount
 			page.Asked = newProblemRow(ps[0], counts[asked].Count, len(g.members[asked]))
 			rows[asked] = page.Asked
 		}
+	}
+	all, err := a.d.Store.Groups(ctx)
+	if err != nil {
+		return page, nil, err
+	}
+	page.Groups = make([]*problemRow, len(all))
+	for i, p := range all {
+		if rows[p.ID] == nil {
+			rows[p.ID] = newProblemRow(p, counts[p.ID].Count, len(g.members[p.ID]))
+		}
+		page.Groups[i] = rows[p.ID]
 	}
 	return page, rows, nil
 }

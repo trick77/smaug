@@ -174,6 +174,76 @@ func TestGroup_problems(t *testing.T) {
 	}
 }
 
+// Every group is listed, also where no other list has it.
+func TestGroup_list(t *testing.T) {
+	fx, stats, latest := problemFixture(t)
+	fx.addLogins(t, "bob", "ann", "eve")
+	fx.addPattern(t, store.Pattern{ID: "quiet", App: "flow", Level: "warn", Template: "logout bob"})
+	fx.addPattern(t, store.Pattern{ID: "noise", App: "ark", Level: "warn", Template: "scan bob"})
+	fx.addPattern(t, store.Pattern{ID: "single", App: "flow", Level: "warn", Template: "boom"})
+	done, known, ignored := fx.mustGroup(t, "bob"), fx.mustGroup(t, "quiet"), fx.mustGroup(t, "noise")
+	fx.mustSet(t, done, "done")
+	fx.mustSet(t, known, "known")
+	fx.mustSet(t, ignored, "ignored")
+	stats.seen("ann", 4)
+	stats.seen("noise", 3)
+	start := fx.now.Add(-problemRange)
+	stats.buckets = []logdb.PatternBucket{{ID: "ann", Time: start, Count: 4}, {ID: "noise", Time: start, Count: 3}}
+	latest.lines = []logdb.PatternLine{{ID: "ann", Time: logStart, Msg: "login ann!", Hosts: []string{"ark"}}}
+
+	var page problemPage
+	fx.admin(t, problemsPath+"?id=bob", &page)
+	if got := rowIDs(page.Groups); !slices.Equal(got, []string{ignored, done, known}) {
+		t.Fatalf("groups = %v, want %v", got, []string{ignored, done, known})
+	}
+	if len(page.Known) != 0 || !slices.Equal(rowIDs(page.New), []string{"single"}) {
+		t.Errorf("known = %v, new = %v", rowIDs(page.Known), rowIDs(page.New))
+	}
+	if g := page.Groups[0]; g.State != store.StateIgnored || g.Members != 1 || g.Count != 3 || g.Hits[0] != 3 ||
+		len(page.Ignored) != 1 || !reflect.DeepEqual(g, page.Ignored[0]) {
+		t.Errorf("ignored group = %+v, in ignored %+v", g, page.Ignored)
+	}
+	if g := page.Groups[1]; g.State != store.StateDone || g.Members != 3 || g.Count != 4 || g.Hits[0] != 4 || g.Line == nil ||
+		*g.Line != "login ann!" || !slices.Equal(g.Hosts, []string{"ark"}) || !reflect.DeepEqual(g, page.Asked) {
+		t.Errorf("done group = %+v, asked %+v", g, page.Asked)
+	}
+	if g := page.Groups[2]; g.State != store.StateKnown || g.Members != 1 || g.Count != 0 || g.Line != nil {
+		t.Errorf("known group without lines = %+v", g)
+	}
+
+	for i, id := range []string{ignored, done, known} {
+		if code := fx.code(http.MethodDelete, problemsPath+"/"+id+"/group", adminToken); code != http.StatusNoContent {
+			t.Fatalf("DELETE of %s = %d", id, code)
+		}
+		page = problemPage{}
+		fx.admin(t, problemsPath, &page)
+		if got, want := rowIDs(page.Groups), []string{ignored, done, known}[i+1:]; !slices.Equal(got, want) {
+			t.Errorf("groups after the end of %s = %v, want %v", id, got, want)
+		}
+	}
+	if page.Groups == nil {
+		t.Error("groups = null, want an empty list")
+	}
+}
+
+// The groups have no limit of their own, the one per app bounds them.
+func TestGroup_listMany(t *testing.T) {
+	fx, _, _ := problemFixture(t)
+	const n = maxPatternRows + 20
+	for i := range n {
+		from := fmt.Sprintf("p%d", i)
+		fx.addPattern(t, store.Pattern{ID: from, App: fmt.Sprintf("app%d", i/store.MaxGroupsPerApp), Level: "warn", KnownAt: &fx.now})
+		if _, err := fx.store.GroupPatterns(t.Context(), store.Grouping{ID: "g-" + from, Template: from + " <*>", From: from,
+			FirstSeen: fx.now, LastLineAt: fx.now, Members: []string{from}}, fx.now, false); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var page problemPage
+	if fx.admin(t, problemsPath, &page); len(page.Groups) != n || page.Truncated {
+		t.Errorf("%d groups, truncated %v, want all %d", len(page.Groups), page.Truncated, n)
+	}
+}
+
 // Without the counts too a group stands for its members, by the latest line of them all.
 func TestGroup_uncounted(t *testing.T) {
 	fx := newFixture(t, func(d *Deps) {
