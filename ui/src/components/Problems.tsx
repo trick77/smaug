@@ -253,9 +253,10 @@ type RowProps = {
   // The answer it is from.
   data: ProblemList;
   stale: boolean;
-  // It went into a group since data, or was one that ended.
+  // It went into a group since data, or is one that ends or has ended, from
+  // whichever of its rows: the buttons wait.
   regrouped: boolean;
-  onUngrouped: () => void;
+  onUngroup: () => Promise<void>;
 };
 
 // useSave saves what a row's buttons do.
@@ -264,15 +265,15 @@ function useSave({
   data,
   stale,
   regrouped,
-  onUngrouped,
+  onUngroup,
   onDecided,
 }: RowProps & {
   // Answers whether the problems are loaded again.
   onDecided?: (decided: Decided) => boolean;
 }) {
   const [sending, setSending] = useState(false);
-  // The answer it was changed in, when the next one is asked for: until that is
-  // there the buttons wait.
+  // The answer it was decided on in, when the next one is asked for: until that
+  // is there the buttons wait.
   const [changedIn, setChangedIn] = useState<ProblemList>();
   const [failure, setFailure] = useState<{ action?: Action; error: Error }>();
   // Without a decision the group is ended.
@@ -284,9 +285,7 @@ function useSave({
         await setProblemState(p.id, action.to);
         if (onDecided?.({ problem: p, to: action.to })) setChangedIn(data);
       } else {
-        await ungroupProblem(p.id);
-        setChangedIn(data);
-        onUngrouped();
+        await onUngroup();
       }
     } catch (err) {
       setFailure({ action, error: toError(err) });
@@ -296,8 +295,9 @@ function useSave({
   };
   return {
     save,
-    busy: sending || (stale && (regrouped || changedIn === data)),
-    failed: failure && (
+    busy: sending || regrouped || (stale && changedIn === data),
+    // Its Retry waits like the buttons.
+    failed: failure && !regrouped && (
       <div className="pb-error">
         <ErrorNote
           label={`Could not save “${failure.action?.label ?? "Ungroup"}”`}
@@ -563,7 +563,7 @@ function GroupEntry(props: RowProps) {
         </p>
       </div>
       <div className="pb-do">
-        {p.lastSeen && <ViewLines of={p} />}
+        {(p.lastSeen || data.incomplete) && <ViewLines of={p} />}
         <button
           type="button"
           className="btn btn-s"
@@ -693,9 +693,25 @@ export function Problems({
   const [notice, setNotice] = useState<Notice>();
   // The one whose words are being picked.
   const [grouping, setGrouping] = useState<Problem>();
-  // The last one that went into a group or was one that ended, and the answer
-  // it was listed in.
-  const [changed, setChanged] = useState<{ id: string; in?: ProblemList }>();
+  // Those that went into a group or were one that ended, since the answer in.
+  const [changed, setChanged] = useState<{
+    in: ProblemList;
+    ids: Set<string>;
+  }>();
+  // The groups whose end is being saved.
+  const [ending, setEnding] = useState<ReadonlySet<string>>(new Set());
+  // Another answer may come while a change is saved: it does not know it either.
+  const latest = useRef(answer);
+  useLayoutEffect(() => {
+    latest.current = answer;
+  });
+  const markChanged = (id: string) => {
+    const now = latest.current!;
+    setChanged((c) => ({
+      in: now,
+      ids: new Set(c?.in === now ? c.ids : []).add(id),
+    }));
+  };
   const heading = useRef<HTMLHeadingElement>(null);
   // The same function every time: a new one would start the ten seconds again.
   const closeToast = useCallback(() => setNotice(undefined), []);
@@ -718,10 +734,18 @@ export function Problems({
     problem: p,
     data: answer!,
     stale,
-    regrouped: changed?.id === p.id && changed.in === answer,
-    onUngrouped: () => {
+    regrouped:
+      ending.has(p.id) ||
+      (stale && !!changed && changed.in === answer && changed.ids.has(p.id)),
+    onUngroup: async () => {
+      setEnding((ids) => new Set(ids).add(p.id));
+      try {
+        await ungroupProblem(p.id);
+      } finally {
+        setEnding((ids) => new Set([...ids].filter((id) => id !== p.id)));
+      }
       setNotice(ungroupedNotice(p));
-      setChanged({ id: p.id, in: answer });
+      markChanged(p.id);
       regrouped();
       // The clicked button waits and mostly goes with its row: the focus would
       // be lost. One that moved on meanwhile stays where it is.
@@ -899,7 +923,7 @@ export function Problems({
           onGrouped={(result) => {
             // Closed while it was saved, another one may be open by now.
             setGrouping((open) => (open === grouping ? undefined : open));
-            setChanged({ id: grouping.id, in: answer });
+            markChanged(grouping.id);
             setNotice(groupedNotice(result));
             regrouped();
           }}
