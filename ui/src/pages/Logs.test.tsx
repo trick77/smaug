@@ -151,6 +151,22 @@ test("lists lines newest first, a raw one without a level", async () => {
   expect(facets).toHaveBeenCalledWith(start, end);
 });
 
+test("a message shows without its colour codes, its fields stay raw", async () => {
+  const raw = "\x1b[31mERROR\x1b[0m fetch failed";
+  logs.mockResolvedValue(page([line(raw, { fields: { note: raw } })]));
+  open();
+  await screen.findByText("1 line");
+  const row = rows()[0];
+  expect(row.querySelector(".r-msg")!.textContent).toBe("ERROR fetch failed");
+  fireEvent.click(row);
+  expect(document.querySelector(".full")!.textContent).toBe(
+    "ERROR fetch failed",
+  );
+  expect(screen.getByText("note").nextElementSibling!.textContent).toContain(
+    raw,
+  );
+});
+
 test("the range ends a day ahead, for a browser clock behind the hosts'", async () => {
   vi.useFakeTimers({
     toFake: ["Date"],

@@ -32,6 +32,7 @@ import {
 } from "../components/Histogram";
 import { Template } from "../components/Template";
 import { toError } from "../load";
+import { printable } from "../printable";
 import { setQuery, usePageTitle, useQuery } from "../router";
 
 const minute = 60_000;
@@ -596,7 +597,7 @@ function Row({
   const [open, setOpen] = useState(false);
   const { level, fields } = line;
   const time = new Date(line.time);
-  const message = <Highlight text={line.msg} terms={terms} />;
+  const message = <Highlight text={printable(line.msg)} terms={terms} />;
   return (
     <li className={level ? `row lv-${level}` : "row"}>
       <button

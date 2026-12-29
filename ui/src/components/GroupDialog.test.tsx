@@ -1,4 +1,4 @@
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 
 import { groupProblem, type GroupResult, type Problem } from "../api/client";
 import { problem } from "../test/problems";
@@ -67,7 +67,15 @@ test("the words that vary are picked, a masked one is not on offer", async () =>
     "Cancel",
     "Group",
   ]);
-  expect(screen.getByText("<*>")).toHaveClass("ph");
+  expect(within(screen.getByRole("group")).getByText("<*>")).toHaveClass("ph");
+  const help = screen.getByText(/^Click each word/);
+  expect(help).toHaveTextContent(
+    "Click each word that changes from line to line, like a name or a number. " +
+      "A clicked word turns orange and becomes <*>: any one word fits there. " +
+      "All other words must match exactly. " +
+      "Lines like this, already logged and later ones, become one problem.",
+  );
+  expect(within(help).getByText("<*>")).toHaveClass("ph");
   await settle();
   expect(button("Group")).toBeDisabled();
   expect(send).not.toHaveBeenCalled();
