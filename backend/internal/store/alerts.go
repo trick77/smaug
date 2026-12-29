@@ -35,10 +35,10 @@ func (s *Store) PendingPatterns(ctx context.Context) ([]Pattern, error) {
 }
 
 // NotifiedPatterns lists the announced errors that are neither ignored nor done by id. Warnings announced by an older
-// version are left out.
+// version are left out, and the members of a group: it stands for them.
 func (s *Store) NotifiedPatterns(ctx context.Context) ([]Pattern, error) {
 	return s.queryPatterns(ctx, `SELECT `+patternCols+` FROM pattern WHERE notified_at IS NOT NULL AND muted_at IS NULL
-		AND `+announcedLevel+` AND (done_at IS NULL OR returned_at IS NOT NULL) ORDER BY id`)
+		AND merged_into IS NULL AND `+announcedLevel+` AND (done_at IS NULL OR returned_at IS NOT NULL) ORDER BY id`)
 }
 
 // SetPatternsNotified records that the patterns with these ids were announced at, all or none.

@@ -13,6 +13,7 @@ Collects the app logs of self-hosted services (netra, ipverse-core, trakk, flow,
 
 - Agents follow every container live and ship lines in batches, the hub stores them in VictoriaLogs. The Logs page searches a time range by app, host, container, level, stream, exact fields and whole words; no live tail, refresh by hand.
 - Each line gets a pattern at ingest. The UI says "pattern" only as the field's name on the Logs page: to the user it is a problem, new, known, done or ignored (`muted_at`, "muted" in the API).
+- Similar problems of one app and level can be merged into a group: a rule with `<*>` for the words the owner picked, itself a problem that is decided on like any other. Later lines that match get the group's pattern id.
 - The "Overview" is the start page: key figures, the new problems to decide on, the apps by errors.
 - Notifications (`internal/alert`, `BACKEND_NOTIFY_URLS`, `smaug notify-test`): new problems of level error, done ones that are back, a daily reminder of those that go on, hosts silent for 10 minutes and back, unless marked not always on.
 - The "Statistics" page: how much is logged (by level, app, host, hour) and how Smaug itself is doing. Volume comes from the log store, as far back as that holds lines; delay, rate, pipeline and the storage curve from the hub's own 10-minute samples, kept 90 days, beginning with the install.
@@ -93,6 +94,13 @@ Collects the app logs of self-hosted services (netra, ipverse-core, trakk, flow,
 - A one-off container's `-run-<hex>` suffix is cut from the pattern's app (else no mute lasts) and from `container` (else a new stream and facet value per run); full name in `container_run`, which the `container` filter matches too (the Hosts page links by full name). Older lines keep it in `container`, so `logdb` still strips in queries.
 - Mute only hides, lines stay stored and searchable (owner).
 - 2000 patterns with a level per app and as many without, the rest share one catch-all (memory, list length). Apart, because the catch-all is never announced: raw lines without a level must not push an app's errors into it. 300 muted: all their ids go into one query, the store refuses above 16 KiB (~860 ids measured).
+- One `<*>` of a rule = exactly one space-separated word, punctuation included (owner's choice). Price: messages with a varying number of words never share a group.
+- A group's rule lives and dies with its problem row, so rules need no page of their own. Price: an undecided group without lines or members is pruned, the same messages are single new problems again.
+- A rule that overlaps another only in part is refused, one that covers it absorbs it: no ranking, so it is always clear whose a line is.
+- Lines stored before the grouping keep their member's id (the store is append-only) and in the log search their own template. The hub adds the member ids to each query, at most 800 and only as many as the query's other bytes leave room for: a long search text or filter with a fixed count would pass the store's 16 KiB. Beyond that the oldest members' lines are missing from the group's and are not hidden with it.
+- A message is cut at 512 bytes and its end does not count for a group (owner's choice): the cut moves with the varying word's length. The rule ends in `<*> …`. Price: long messages that differ only past ~500 bytes share a group, and one cut before two rules differ goes to the lower id.
+- "Ungroup" deletes a row made only by grouping (owner's choice): an undecided one would stand as a new problem nobody logged. Price: lines stored under it meanwhile have no problem.
+- A member without lines is pruned whatever was decided about it: kept, an ignored group's would fill the app's 2000 and the 800 for ever. So "Ungroup" brings back only those with lines.
 - Pattern row before its line. Prune spares what was assigned in the last hour: such a line may not be visible in the store yet.
 - Prune scans first (owner's choice): the disk limit deletes lines before the retention ends, `last_line_at` would keep their patterns. Fails → by `last_line_at`, retention + 3 days (lines come up to 2 days ahead, a crash loses up to 1).
 - `last_line_at` = the line's own time, at most the hub's clock; written every minute, at once when >24 h ahead of the row. Rows from before the column: the update's time.

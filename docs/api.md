@@ -41,7 +41,8 @@ The answer:
 - `lines`: `time`, `msg`, `level` (`""` without one), `fields` (`service.name`, `host`, `container`, `labels.*`, …;
   `container_run` only on a one-off run's lines).
 - `patterns`: the template of each pattern id in the lines' field `pattern`, `{"<id>": "<template>"}`. All lines of one
-  pattern: `field=pattern=<id>`.
+  pattern: `field=pattern=<id>`. For a group, a problem others were merged into on the Overview, that also finds the
+  lines of the merged ones; with very many of them, or a long search, the oldest are left out.
 - `next`: null on the last page. Else ask again with it as `before` and the answer's `start` and `end`: with `since` or
   no range, the range would have moved on.
 - `start`, `end`, `level`, `limit`: what was applied, defaults filled in.
@@ -76,7 +77,8 @@ The answer:
 - `truncated`: more than 300 matched.
 - `start`, `end`, `level`: what was applied. `step`: how long one of `hits` is, `1h0m0s`.
 
-A muted pattern is a problem ignored on the Overview; an API token cannot do that.
+A muted pattern is a problem ignored on the Overview; an API token cannot do that. A pattern merged into a group is still
+listed on its own, with its own lines, but `muted` is its group's: `show=muted` lists it when the group is muted.
 
 ## Counts
 
@@ -93,8 +95,8 @@ line, never as a warning or an error.
 ### `GET /api/v1/logs/histogram`
 
 The lines of a search over time. Takes the parameters of `/logs` without `limit` and `before`; **`level` is `warn` by
-default** here too. Each of the at most 60 `buckets` has its `time` and the lines per level: `error`, `warn`, `info`,
-`debug`, and `none` for those without one.
+default** here too. A group's id in `field` finds the merged patterns' lines as well. Each of the at most 60 `buckets` has
+its `time` and the lines per level: `error`, `warn`, `info`, `debug`, and `none` for those without one.
 
 ### `GET /api/v1/stats/apps`
 
@@ -111,7 +113,8 @@ Every app that logged in the range, most errors first, in at most 30 steps.
 ### `GET /api/v1/stats/messages`
 
 The patterns of level warn and error with the most lines in the range, in at most 30 steps: those of `/patterns`, without
-the muted ones. Lines stored before the hub gave each one a pattern have none and are not counted.
+the muted ones. A group is one message, with the lines of the patterns merged into it. Lines stored before the hub gave
+each one a pattern have none and are not counted.
 
 | Parameter | Meaning |
 | --- | --- |

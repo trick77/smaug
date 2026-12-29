@@ -13,7 +13,6 @@ import (
 	"github.com/trick77/ship/kit/httpx"
 
 	"github.com/trick77/smaug/internal/logdb"
-	"github.com/trick77/smaug/internal/store"
 )
 
 const (
@@ -109,7 +108,7 @@ func (a *api) getPatterns(w http.ResponseWriter, r *http.Request) {
 		a.logStoreDown(w, r, err)
 		return
 	}
-	rows, err := a.patternRows(r.Context(), pq, counts)
+	rows, err := a.patternRows(r.Context(), pq, logdb.FoldCounts(counts, nil)) // each stored id for itself, grouped or not
 	if err != nil {
 		failed(w, r, err)
 		return
@@ -127,34 +126,38 @@ func (a *api) getPatterns(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteJSON(w, http.StatusOK, page)
 }
 
-func (a *api) patternCounts(ctx context.Context, f logdb.Filter) (map[string]logdb.PatternCount, error) {
+func (a *api) patternCounts(ctx context.Context, f logdb.Filter) ([]logdb.PatternCount, error) {
 	ctx, cancel := context.WithTimeout(ctx, a.d.LogQueryTimeout)
 	defer cancel()
-	list, err := a.d.PatternCounts(ctx, f)
-	if err != nil {
-		return nil, err
-	}
-	counts := make(map[string]logdb.PatternCount, len(list))
-	for _, c := range list {
-		counts[c.ID] = c
-	}
-	return counts, nil
+	return a.d.PatternCounts(ctx, f)
 }
 
 // patternRows is every pattern pq asks for, in the answer's order, without hits, never nil. An id without a row in
-// the database is left out.
+// the database is left out. A member of a group is muted when the group is.
 func (a *api) patternRows(ctx context.Context, pq patternQuery, counts map[string]logdb.PatternCount) ([]patternRow, error) {
-	var ps []store.Pattern
-	var err error
-	if pq.show == showMuted {
-		ps, err = a.d.Store.MutedPatterns(ctx) // those without lines in the range too
+	list, err := a.d.Store.MutedPatterns(ctx)
+	if err != nil {
+		return nil, err
+	}
+	muted := make(map[string]bool, len(list))
+	for _, p := range list {
+		muted[p.ID] = true
+	}
+	var ids []string
+	if pq.show == showMuted { // those without lines in the range too
+		g, err := a.groups(ctx)
+		if err != nil {
+			return nil, err
+		}
+		for id := range muted {
+			ids = append(append(ids, id), g.members[id]...)
+		}
 	} else {
-		ids := make([]string, 0, len(counts))
 		for id := range counts {
 			ids = append(ids, id)
 		}
-		ps, err = a.d.Store.Patterns(ctx, ids)
 	}
+	ps, err := a.d.Store.Patterns(ctx, ids)
 	if err != nil {
 		return nil, err
 	}
@@ -162,7 +165,7 @@ func (a *api) patternRows(ctx context.Context, pq patternQuery, counts map[strin
 	for _, p := range ps {
 		count, found := counts[p.ID]
 		row := patternRow{ID: p.ID, App: p.App, Raw: p.Raw, Level: p.Level, Template: p.Template,
-			FirstSeen: logTime(p.FirstSeen), Count: count.Count, Muted: p.MutedAt != nil,
+			FirstSeen: logTime(p.FirstSeen), Count: count.Count, Muted: muted[cmp.Or(p.MergedInto, p.ID)],
 			New: !p.FirstSeen.Before(pq.start) && p.FirstSeen.Before(pq.end)}
 		if found {
 			last := logTime(count.Last)

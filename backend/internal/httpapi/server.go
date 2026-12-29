@@ -138,6 +138,8 @@ func New(d Deps) http.Handler {
 	apiMux.HandleFunc("GET /api/v1/problems", a.getProblems)
 	apiMux.HandleFunc("GET /api/v1/problems/count", a.countProblems)
 	apiMux.HandleFunc("PUT /api/v1/problems/{id}/state", a.putProblemState)
+	apiMux.HandleFunc("POST /api/v1/problems/{id}/group", a.postProblemGroup)
+	apiMux.HandleFunc("DELETE /api/v1/problems/{id}/group", a.deleteProblemGroup)
 
 	mux := http.NewServeMux()
 	// Liveness stays green without the log store: restarting the hub does not bring it back.

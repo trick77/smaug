@@ -31,6 +31,11 @@ const (
 	AppField = "service.name"
 	// PatternField holds the id of the line's pattern, set by the hub.
 	PatternField = "pattern"
+	// maxQuery is how long a query filled up with pattern ids gets, in bytes. The store refuses one above 16 KiB, the
+	// rest is for the pipes that count lines.
+	maxQuery = 16<<10 - 512
+	// anyPattern is as long as any id of a pattern.
+	anyPattern = "0123456789abcdef"
 )
 
 // Level is a severity rank; LevelNone = no or unknown log.level.
@@ -95,6 +100,8 @@ type Filter struct {
 	// MinLevel is the lowest rank wanted, LevelNone = any. A line without a known log.level has none and never matches.
 	MinLevel Level
 	Fields   []FieldFilter // see Filterable
+	// Patterns wants the PatternField to be one of these, none = any.
+	Patterns []string
 	// NotPatterns leaves out the lines whose PatternField is one of these; lines without the field stay.
 	NotPatterns []string
 	Limit       int // above 0
@@ -299,6 +306,9 @@ func logsQL(f Filter) string {
 	for _, ff := range f.Fields {
 		exact(ff.Name, ff.Value)
 	}
+	if in := patternIn(f.Patterns); in != "" {
+		conds = append(conds, in)
+	}
 	if in := patternIn(f.NotPatterns); in != "" {
 		conds = append(conds, "!"+in)
 	}
@@ -321,6 +331,36 @@ func patternIn(ids []string) string {
 		return ""
 	}
 	return quote(PatternField) + ":in(" + strings.Join(quoted, ",") + ")"
+}
+
+// PatternRoom is how many ids f's Patterns and NotPatterns can hold together before its query is too long for the
+// store, those it has not counted. It can be 0.
+func PatternRoom(f Filter) int {
+	// One in each list: both conditions' own bytes are counted.
+	f.Patterns, f.NotPatterns = []string{anyPattern}, []string{anyPattern}
+	perID := len(quote(anyPattern) + ",")
+	return max(maxQuery-len(logsQL(f))+2*perID, 0) / perID
+}
+
+// FoldCounts is counts by ID, those of a pattern that has a group in groupOf added to the group's.
+func FoldCounts(counts []PatternCount, groupOf map[string]string) map[string]PatternCount {
+	out := make(map[string]PatternCount, len(counts))
+	for _, c := range counts {
+		if group, ok := groupOf[c.ID]; ok {
+			c.ID = group
+		}
+		if sum, ok := out[c.ID]; ok {
+			c.Count += sum.Count
+			if sum.First.Before(c.First) {
+				c.First = sum.First
+			}
+			if sum.Last.After(c.Last) {
+				c.Last = sum.Last
+			}
+		}
+		out[c.ID] = c
+	}
+	return out
 }
 
 // quote is s as a LogsQL string literal, which follows Go's syntax. Nothing a user typed goes into a query without it.

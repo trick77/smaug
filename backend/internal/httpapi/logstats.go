@@ -136,7 +136,7 @@ func (a *api) getLogHistogram(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	if !a.hideMuted(w, r, &f) {
+	if !a.widenPatterns(w, r, &f) {
 		return
 	}
 	step := stepFor(f.End.Sub(f.Start), maxHistogramSteps)
@@ -244,11 +244,17 @@ func (a *api) getMessageStats(w http.ResponseWriter, r *http.Request) {
 	}
 	// Without the app, as in getPatterns.
 	f := logdb.Filter{Start: start, End: end}
-	counts, err := a.patternCounts(r.Context(), f)
+	list, err := a.patternCounts(r.Context(), f)
 	if err != nil {
 		a.logStoreDown(w, r, err)
 		return
 	}
+	g, err := a.groups(r.Context())
+	if err != nil {
+		failed(w, r, err)
+		return
+	}
+	counts := logdb.FoldCounts(list, g.groupOf)
 	msgs, muted, err := a.topMessages(r.Context(), counts, q.Get("app"), limit)
 	if err != nil {
 		failed(w, r, err)
@@ -256,19 +262,20 @@ func (a *api) getMessageStats(w http.ResponseWriter, r *http.Request) {
 	}
 	span := end.Sub(start)
 	step := stepFor(span, maxStatsSteps)
-	err = a.addBuckets(r.Context(), f, msgs, step)
+	err = a.addBuckets(r.Context(), f, msgs, g, step)
 	previous := false
 	if err == nil {
 		previous, err = a.covers(r.Context(), start.Add(-span), logdb.PatternField)
 	}
-	var before map[string]logdb.PatternCount
+	list = nil
 	if err == nil && previous {
-		before, err = a.patternCounts(r.Context(), logdb.Filter{Start: start.Add(-span), End: start})
+		list, err = a.patternCounts(r.Context(), logdb.Filter{Start: start.Add(-span), End: start})
 	}
 	if err != nil {
 		a.logStoreDown(w, r, err)
 		return
 	}
+	before := logdb.FoldCounts(list, g.groupOf)
 	for i := range msgs {
 		m := &msgs[i]
 		if _, seen := before[m.ID]; !seen {
@@ -310,8 +317,8 @@ func (a *api) topMessages(ctx context.Context, counts map[string]logdb.PatternCo
 	return msgs[:min(len(msgs), limit)], muted, nil
 }
 
-// addBuckets fills in the messages' Buckets, one per step of f's range.
-func (a *api) addBuckets(ctx context.Context, f logdb.Filter, msgs []messageStat, step time.Duration) error {
+// addBuckets fills in the messages' Buckets, one per step of f's range, a group's with its members' lines.
+func (a *api) addBuckets(ctx context.Context, f logdb.Filter, msgs []messageStat, g groups, step time.Duration) error {
 	if len(msgs) == 0 {
 		return nil
 	}
@@ -323,13 +330,16 @@ func (a *api) addBuckets(ctx context.Context, f logdb.Filter, msgs []messageStat
 	}
 	ctx, cancel := context.WithTimeout(ctx, a.d.LogQueryTimeout)
 	defer cancel()
-	hits, err := a.d.PatternHits(ctx, f, ids, step)
-	if err != nil {
-		return err
-	}
-	for _, h := range hits {
-		if i := int(h.Time.Sub(f.Start) / step); i >= 0 && i < len(buckets[h.ID]) {
-			buckets[h.ID][i] += h.Count
+	for chunk := range slices.Chunk(g.lineIDs(ids), maxPatternRows) { // see there
+		hits, err := a.d.PatternHits(ctx, f, chunk, step)
+		if err != nil {
+			return err
+		}
+		for _, h := range hits {
+			of := buckets[g.owner(h.ID)]
+			if i := int(h.Time.Sub(f.Start) / step); i >= 0 && i < len(of) {
+				of[i] += h.Count
+			}
 		}
 	}
 	return nil

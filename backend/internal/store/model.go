@@ -86,7 +86,19 @@ type Pattern struct {
 	DoneAt *time.Time
 	// ReturnedAt is the hub's clock when it was logged again after DoneAt, nil when it was not.
 	ReturnedAt *time.Time
+	// GroupedAt is set for a group: its Template is the rule for the lines that get its ID.
+	GroupedAt *time.Time
+	// MergedInto is the ID of the group the pattern is a member of, "" without one. The group's state holds for it then,
+	// its own waits for the group's end.
+	MergedInto string
+	// GroupMade is set for a row that a grouping made: it was no problem before and is none after the group's end.
+	GroupMade bool
 }
+
+// Member is a pattern merged into a group.
+//
+// Table: pattern
+type Member struct{ ID, GroupID string }
 
 // AlertState is what the notifications know besides the patterns and hosts, the only row.
 //

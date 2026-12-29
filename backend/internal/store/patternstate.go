@@ -38,8 +38,8 @@ func (p Pattern) Problem() bool {
 	return p.Level == "warn" || p.Level == "error" || p.ReturnedAt != nil
 }
 
-// newProblem is the condition for a State of StateNew and Problem.
-const newProblem = `muted_at IS NULL AND known_at IS NULL AND
+// newProblem is the condition for a State of StateNew and Problem, of one that is no member of a group.
+const newProblem = `merged_into IS NULL AND muted_at IS NULL AND known_at IS NULL AND
 	(returned_at IS NOT NULL OR (done_at IS NULL AND level IN ('warn', 'error')))`
 
 // NewProblems lists the problems that wait for a decision, errors first, then the latest.
@@ -55,26 +55,26 @@ func (s *Store) CountNewProblems(ctx context.Context) (int, error) {
 	return n, err
 }
 
-// SetPatternState puts a pattern into a state at now; ErrNoPattern when it is unknown, ErrTooManyMuted when
-// MaxMutedPatterns others are ignored. Setting the state it has keeps that one's first time. One ignored before it was
+// SetPatternState puts a pattern into a state at now; ErrNoPattern when it is unknown or a member of a group,
+// ErrTooManyMuted when MaxMutedPatterns others are ignored. Setting the state it has keeps that one's first time. One ignored before it was
 // announced is silent from then on: taken back later, it is no news. An error known before it was announced counts as
 // announced: the owner has seen it, and the daily reminder names it as any other.
 func (s *Store) SetPatternState(ctx context.Context, id string, state PatternState, now time.Time) error {
 	switch state {
 	case StateNew:
 		res, err := s.db.ExecContext(ctx, `UPDATE pattern SET muted_at = NULL, known_at = NULL, done_at = NULL,
-			returned_at = NULL WHERE id = ?`, id)
+			returned_at = NULL WHERE id = ? AND merged_into IS NULL`, id)
 		return oneRow(res, err, ErrNoPattern)
 	case StateKnown:
 		res, err := s.db.ExecContext(ctx, `UPDATE pattern SET muted_at = NULL, known_at = coalesce(known_at, ?1),
 			done_at = NULL, returned_at = NULL,
 			notified_at = iif(silent = 0 AND `+announcedLevel+`, coalesce(notified_at, ?1), notified_at)
-			WHERE id = ?2`, now.Unix(), id)
+			WHERE id = ?2 AND merged_into IS NULL`, now.Unix(), id)
 		return oneRow(res, err, ErrNoPattern)
 	case StateDone:
 		res, err := s.db.ExecContext(ctx, `UPDATE pattern SET muted_at = NULL, known_at = NULL,
 			done_at = iif(done_at IS NOT NULL AND returned_at IS NULL, done_at, ?), returned_at = NULL
-			WHERE id = ?`, now.Unix(), id)
+			WHERE id = ? AND merged_into IS NULL`, now.Unix(), id)
 		return oneRow(res, err, ErrNoPattern)
 	case StateIgnored:
 		return s.mutePattern(ctx, id, now)
@@ -84,10 +84,10 @@ func (s *Store) SetPatternState(ctx context.Context, id string, state PatternSta
 }
 
 // RestoreReturned makes a pattern again one that was done at done and came back at returned: what a decision about it
-// taken back needs, else it would read as never done. ErrNoPattern when it is unknown.
+// taken back needs, else it would read as never done. ErrNoPattern when it is unknown or a member of a group.
 func (s *Store) RestoreReturned(ctx context.Context, id string, done, returned time.Time) error {
 	res, err := s.db.ExecContext(ctx, `UPDATE pattern SET muted_at = NULL, known_at = NULL, done_at = ?,
-		returned_at = ? WHERE id = ?`, done.Unix(), returned.Unix(), id)
+		returned_at = ? WHERE id = ? AND merged_into IS NULL`, done.Unix(), returned.Unix(), id)
 	return oneRow(res, err, ErrNoPattern)
 }
 
@@ -100,12 +100,14 @@ func (s *Store) mutePattern(ctx context.Context, id string, now time.Time) error
 	// Write first, as in PutCursors. One statement counts and mutes: concurrent mutes cannot pass the limit.
 	res, err := tx.ExecContext(ctx, `UPDATE pattern SET muted_at = coalesce(muted_at, ?), known_at = NULL,
 		done_at = NULL, returned_at = NULL, silent = iif(notified_at IS NULL, 1, silent) WHERE id = ? AND
-		(muted_at IS NOT NULL OR (SELECT count(*) FROM pattern WHERE muted_at IS NOT NULL) < ?)`,
+		merged_into IS NULL AND
+		(muted_at IS NOT NULL OR (SELECT count(*) FROM pattern WHERE muted_at IS NOT NULL AND merged_into IS NULL) < ?)`,
 		now.Unix(), id, MaxMutedPatterns)
 	err = oneRow(res, err, ErrTooManyMuted)
 	if errors.Is(err, ErrTooManyMuted) {
 		var known bool
-		if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM pattern WHERE id = ?)`, id).Scan(&known); err != nil {
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM pattern WHERE id = ? AND merged_into IS NULL)`, id).
+			Scan(&known); err != nil {
 			return err
 		}
 		if !known {
