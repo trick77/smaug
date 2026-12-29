@@ -94,9 +94,11 @@ func (c *Client) AppNames(ctx context.Context, start, end time.Time) ([]string, 
 	if !start.Before(end) {
 		return nil, errors.New("log store: app names without a range")
 	}
+	// Counted first, named after: nameApp's regexp then runs per app and container, not per line.
 	// One more than wanted: lines without any name are a row too.
-	names, err := stats(ctx, c, Filter{Start: start, End: end}, nameApp,
-		fmt.Sprintf("by (%s) count() n | sort by (n desc) limit %d", quote(AppField), maxStreamValues+1),
+	names, err := stats(ctx, c, Filter{Start: start, End: end}, "",
+		fmt.Sprintf(`by (%[1]s, "container") count() n%[2]s | stats by (%[1]s) sum(n) n | sort by (n desc) limit %[3]d`,
+			quote(AppField), nameApp, maxStreamValues+1),
 		func(line map[string]string) (string, error) { return line[AppField], nil })
 	if err != nil {
 		return nil, err

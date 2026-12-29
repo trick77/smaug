@@ -209,9 +209,10 @@ func TestAppNames(t *testing.T) {
 		t.Errorf("AppNames = %v, %v, want %v", names, err, want)
 	}
 	args := url.Values{"start": {"2026-12-26T10:00:03Z"}, "end": {"2026-12-26T10:05:03Z"}, "query": {
-		`*  | replace_regexp if ("service.name":="") ("(?:-run-|_run_)[0-9a-f]{12}$", "") at "container"` +
+		`*  | stats by ("service.name", "container") count() n` +
+			` | replace_regexp if ("service.name":="") ("(?:-run-|_run_)[0-9a-f]{12}$", "") at "container"` +
 			` | format if ("service.name":="") "<container>" as "service.name"` +
-			` | stats by ("service.name") count() n | sort by (n desc) limit 1001`}}
+			` | stats by ("service.name") sum(n) n | sort by (n desc) limit 1001`}}
 	if !reflect.DeepEqual(*got, args) {
 		t.Errorf("arguments =\n%v, want\n%v", *got, args)
 	}
