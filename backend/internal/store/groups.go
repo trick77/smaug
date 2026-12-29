@@ -128,6 +128,12 @@ func (s *Store) PatternsOf(ctx context.Context, app, level string, raw bool) ([]
 		ORDER BY id`, app, level, raw)
 }
 
+// Groups lists all groups whatever was decided about them, by app and rule.
+func (s *Store) Groups(ctx context.Context) ([]Pattern, error) {
+	return s.queryPatterns(ctx, `SELECT `+patternCols+` FROM pattern WHERE grouped_at IS NOT NULL
+		ORDER BY app, template, id`)
+}
+
 // GroupMembers lists the members of all groups, the latest first.
 func (s *Store) GroupMembers(ctx context.Context) ([]Member, error) {
 	rows, err := s.db.QueryContext(ctx, `SELECT id, merged_into FROM pattern WHERE merged_into IS NOT NULL

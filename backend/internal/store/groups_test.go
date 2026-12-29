@@ -235,6 +235,23 @@ func TestDeletePatterns_groups(t *testing.T) {
 	del([]string{"g"}, "g")
 }
 
+func TestGroups(t *testing.T) {
+	s := open(t)
+	wantIDs(t, "without any", func() ([]Pattern, error) { return s.Groups(t.Context()) })
+	for _, g := range []struct{ id, app, template string }{
+		{"g1", "trakk", "a <*>"}, {"g2", "flow", "b <*>"}, {"g4", "flow", "a <*>"}, {"g3", "flow", "a <*>"}} {
+		from := "from-" + g.id
+		addPatterns(t, s, Pattern{ID: from, App: g.app, Level: "warn", FirstSeen: now},
+			Pattern{ID: "single-" + g.id, App: g.app, Level: "warn", FirstSeen: now})
+		group(t, s, Grouping{ID: g.id, Template: g.template, From: from, FirstSeen: now, Members: []string{from}})
+	}
+	setMuted(t, s, "g2", true, now)
+	if err := s.SetPatternState(t.Context(), "g1", StateDone, now); err != nil {
+		t.Fatal(err)
+	}
+	wantIDs(t, "Groups", func() ([]Pattern, error) { return s.Groups(t.Context()) }, "g3", "g4", "g2", "g1")
+}
+
 func TestPatternsOf(t *testing.T) {
 	s := open(t)
 	addPatterns(t, s, Pattern{ID: "a", App: "flow", Level: "warn", FirstSeen: now},
