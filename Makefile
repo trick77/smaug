@@ -1,4 +1,4 @@
-.PHONY: agent-image-check bench build dev fe-build test tidy up
+.PHONY: agent-image-check bench build demo dev fe-build test tidy up
 
 tidy:
 	cd backend && go mod tidy
@@ -24,6 +24,10 @@ build: fe-build
 # Hub and UI with hot reload on http://localhost:5173, VictoriaLogs in a container.
 dev:
 	./scripts/dev.sh
+
+# The hub with a month of invented logs on http://127.0.0.1:8143, for the README's screenshots.
+demo: build
+	./scripts/demo.sh
 
 # The whole stack from this checkout in containers, on http://localhost:8140.
 up:

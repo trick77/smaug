@@ -21,12 +21,24 @@ import (
 	"github.com/trick77/toolkit/notify"
 
 	"github.com/trick77/smaug/internal/logdb"
+	"github.com/trick77/smaug/internal/pattern"
 	"github.com/trick77/smaug/internal/store"
 )
 
 // Learning is how long the patterns of a hub that has just begun to notify, or of a host just enrolled, are taken for
 // known: at first every one is new.
 const Learning = 24 * time.Hour
+
+// Arrivals says how h's new patterns begin at now, those of its containers and those of its journal. silent is whether
+// the notifications want none of the host announced yet. The journal of a host enrolled long ago is as new as a new host
+// is: at first everything in it would be a new problem.
+func Arrivals(h store.Host, silent bool, now time.Time) (host, journal pattern.Arrival) {
+	host = pattern.Arrival{Silent: silent, Known: now.Before(h.CreatedAt.Add(Learning))}
+	if h.JournalSince != nil && now.Before(h.JournalSince.Add(Learning)) {
+		return host, pattern.Arrival{Silent: true, Known: true}
+	}
+	return host, host
+}
 
 const (
 	interval = time.Minute
