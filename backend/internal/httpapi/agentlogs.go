@@ -20,7 +20,6 @@ import (
 	"github.com/trick77/smaug/internal/ingest"
 	"github.com/trick77/smaug/internal/logdb"
 	"github.com/trick77/smaug/internal/meter"
-	"github.com/trick77/smaug/internal/pattern"
 	"github.com/trick77/smaug/internal/store"
 )
 
@@ -268,17 +267,9 @@ func hasJournal(b agentwire.Batch) bool {
 	})
 }
 
-// setArrivals says how the new ones of h's patterns begin at now. The journal of a host enrolled long ago is as new as a
-// new host is: at first everything in it would be a new problem.
+// setArrivals says how the new ones of h's patterns begin at now.
 func (a *api) setArrivals(res ingest.Result, h store.Host, now time.Time) {
-	host := pattern.Arrival{
-		Silent: a.d.SilentPatterns == nil || a.d.SilentPatterns(h.CreatedAt),
-		Known:  now.Before(h.CreatedAt.Add(alert.Learning)),
-	}
-	journal := host
-	if h.JournalSince != nil && now.Before(h.JournalSince.Add(alert.Learning)) {
-		journal = pattern.Arrival{Silent: true, Known: true}
-	}
+	host, journal := alert.Arrivals(h, a.d.SilentPatterns == nil || a.d.SilentPatterns(h.CreatedAt), now)
 	for i := range res.Patterns {
 		if res.Journal[i] {
 			res.Patterns[i].Arrival = journal
