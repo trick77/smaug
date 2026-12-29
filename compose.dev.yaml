@@ -23,7 +23,7 @@ services:
       - /tmp:size=64m,mode=1777
     cap_drop: [ALL]
     security_opt:
-      - no-new-privileges:true
+      - no-new-privileges=true
     environment:
       BACKEND_AUTH_DISABLED: "true"
       BACKEND_LOGDB_URL: http://victorialogs:9428
@@ -47,7 +47,7 @@ services:
     read_only: true
     cap_drop: [ALL]
     security_opt:
-      - no-new-privileges:true
+      - no-new-privileges=true
     command:
       - -storageDataPath=/data
       - -retentionPeriod=30d
@@ -80,7 +80,7 @@ services:
     read_only: true
     cap_drop: [ALL]
     security_opt:
-      - no-new-privileges:true
+      - no-new-privileges=true
     environment:
       AGENT_HUB_URL: http://smaug:8080
       # Empty without the profile; the agent refuses to start without it.
