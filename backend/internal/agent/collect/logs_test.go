@@ -489,8 +489,9 @@ func TestLogs_clockBack(t *testing.T) {
 	}
 }
 
-// Docker answers 409 for the log of a container it is removing (seen on 29.10), 404 once that is through.
-func TestLogs_gone(t *testing.T) {
+// Docker answers 409 for the log of a container it is removing (seen on 29.10), 404 once that is through, and 501 when
+// the log driver does not support reading.
+func TestLogs_nothingToTryAgain(t *testing.T) {
 	inspect := func(status int) *Runtime {
 		return New(socket(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(status) })))
 	}
@@ -501,19 +502,43 @@ func TestLogs_gone(t *testing.T) {
 		})
 	}
 	for name, tc := range map[string]struct {
-		r    *Runtime
-		gone bool
+		r                *Runtime
+		gone, unreadable bool
 	}{
-		"inspect 404": {inspect(http.StatusNotFound), true},
-		"inspect 409": {inspect(http.StatusConflict), true},
-		"inspect 500": {inspect(http.StatusInternalServerError), false},
-		"logs 404":    {logs(http.StatusNotFound), true},
-		"logs 409":    {logs(http.StatusConflict), true},
-		"logs 500":    {logs(http.StatusInternalServerError), false},
-		"logs 501":    {logs(http.StatusNotImplemented), false},
+		"inspect 404": {r: inspect(http.StatusNotFound), gone: true},
+		"inspect 409": {r: inspect(http.StatusConflict), gone: true},
+		"inspect 500": {r: inspect(http.StatusInternalServerError)},
+		"inspect 501": {r: inspect(http.StatusNotImplemented)}, // says nothing about the log driver
+		"logs 404":    {r: logs(http.StatusNotFound), gone: true},
+		"logs 409":    {r: logs(http.StatusConflict), gone: true},
+		"logs 500":    {r: logs(http.StatusInternalServerError)},
+		"logs 501":    {r: logs(http.StatusNotImplemented), unreadable: true},
 	} {
-		if _, err := read(t, tc.r, LogOptions{}); err == nil || errors.Is(err, ErrGone) != tc.gone {
-			t.Errorf("%s: err = %v, want gone %t", name, err, tc.gone)
+		_, err := read(t, tc.r, LogOptions{})
+		if err == nil || errors.Is(err, ErrGone) != tc.gone || errors.Is(err, ErrUnreadable) != tc.unreadable {
+			t.Errorf("%s: err = %v, want gone %t, unreadable %t", name, err, tc.gone, tc.unreadable)
+		}
+	}
+}
+
+// A container without a log is not asked for it: dockerd logs each refused request as an error.
+func TestLogs_noLogDriver(t *testing.T) {
+	for driver, unreadable := range map[string]bool{"none": true, "json-file": false, "": false} {
+		asked := 0
+		mux := http.NewServeMux()
+		mux.HandleFunc("GET /containers/"+cid+"/json", func(w http.ResponseWriter, _ *http.Request) {
+			_, _ = fmt.Fprintf(w, `{"Id":%q,"Config":{"Tty":false},"HostConfig":{"LogConfig":{"Type":%q}}}`, cid, driver)
+		})
+		mux.HandleFunc("GET /containers/"+cid+"/logs", func(http.ResponseWriter, *http.Request) { asked++ })
+		_, err := read(t, New(socket(t, mux)), LogOptions{})
+		if errors.Is(err, ErrUnreadable) != unreadable || (err != nil) != unreadable {
+			t.Errorf("driver %q: err = %v, want unreadable %t", driver, err, unreadable)
+		}
+		if want := map[bool]int{true: 0, false: 1}[unreadable]; asked != want {
+			t.Errorf("driver %q: %d log requests, want %d", driver, asked, want)
+		}
+		if unreadable && !strings.Contains(err.Error(), cid) {
+			t.Errorf("driver %q: %v does not name the container", driver, err)
 		}
 	}
 }

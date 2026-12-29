@@ -60,6 +60,8 @@ type container struct {
 	pos     agentwire.StreamCursors // how far it is read: in the buffer or stored
 	handled bool                    // it stands still and was read to its end since: by a reader that did not follow
 	gone    bool                    // the runtime refuses its log for good; still listed until the removal is through
+	// unreadable: its log driver does not support reading. Holds across restarts, the driver is fixed at creation.
+	unreadable bool
 
 	reading   bool
 	followed  bool      // the last reader followed: the end of the log may be missing
@@ -264,7 +266,7 @@ func (s *supervisor) waits(c *container) bool { return !s.known && !c.fresh }
 // check starts the reader a listed container lacks.
 func (s *supervisor) check(ctx context.Context, c *container) {
 	switch {
-	case c.Excluded, c.gone, s.waits(c):
+	case c.Excluded, c.gone, c.unreadable, s.waits(c):
 	case c.reading:
 		// A followed log shows no sign of life before its first line, so staying connected counts as reading again.
 		if s.looked.Sub(c.started) >= reconcileEvery {
@@ -287,7 +289,7 @@ func (s *supervisor) event(ctx context.Context, e collect.Event) bool {
 		return false
 	case c == nil:
 		return true // only the list knows its name and labels
-	case c.Excluded, c.gone, s.waits(c):
+	case c.Excluded, c.gone, c.unreadable, s.waits(c):
 		return false
 	case e.Action == "start":
 		if c.reading {
@@ -350,6 +352,12 @@ func (s *supervisor) ended(ctx context.Context, r ended) bool {
 		s.status.forget(c.ID)
 		s.log.DebugContext(ctx, "a container is gone, its log with it", "container", c.Name, logging.Err(r.err))
 		return true // forgets it
+	}
+	if errors.Is(r.err, collect.ErrUnreadable) {
+		c.unreadable = true
+		s.status.forget(c.ID)
+		s.log.DebugContext(ctx, "a container's log cannot be read, leaving it", "container", c.Name, logging.Err(r.err))
+		return false // whatever happened to it meanwhile
 	}
 	if r.err == nil {
 		s.readsAgain(c.ID, c.Name)
