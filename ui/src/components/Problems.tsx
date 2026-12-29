@@ -29,6 +29,7 @@ import { Link, logsUrl } from "../router";
 import { sum } from "../stats";
 import { ErrorNote } from "./ErrorNote";
 import { GroupDialog, problemsText } from "./GroupDialog";
+import { IconButton } from "./IconButton";
 import { RelTime, spanSince, useNow } from "./RelTime";
 import { Sparkline } from "./Sparkline";
 import { Template } from "./Template";
@@ -901,14 +902,13 @@ export function Problems({
               <option key={name}>{name}</option>
             ))}
           </select>
-          <button
-            type="button"
-            className="btn"
+          <IconButton
+            icon="refresh"
+            label="Refresh"
+            busy={loading}
             disabled={loading}
             onClick={onRefresh}
-          >
-            Refresh
-          </button>
+          />
         </div>
       </div>
       {error && (

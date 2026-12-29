@@ -21,6 +21,7 @@ import { VolumeChart, type MovingLine } from "../components/charts/VolumeChart";
 import { Empty } from "../components/Empty";
 import { ErrorNote } from "../components/ErrorNote";
 import { rangeText } from "../components/Histogram";
+import { IconButton } from "../components/IconButton";
 import { formatDateTime, RelTime } from "../components/RelTime";
 import { useLoad } from "../load";
 import { logsUrl, sep, setQuery, usePageTitle, useQuery } from "../router";
@@ -668,14 +669,13 @@ export function StatisticsPage() {
               value={line}
               onChange={setLine}
             />
-            <button
-              type="button"
-              className="btn"
+            <IconButton
+              icon="refresh"
+              label="Reload"
+              busy={volume.loading || system.loading}
               disabled={volume.loading || system.loading}
               onClick={() => setTick((t) => t + 1)}
-            >
-              Reload
-            </button>
+            />
           </div>
         }
         note={

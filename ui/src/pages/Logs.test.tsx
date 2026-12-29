@@ -409,6 +409,7 @@ test("selects apply at once, the search on submit; back returns", async () => {
   fireEvent.click(button("Refresh"));
   expect(logs).toHaveBeenCalledTimes(calls + 3);
   expect(button("Refresh")).toBeDisabled();
+  expect(button("Refresh")).toHaveClass("busy");
 
   act(() => {
     window.history.replaceState(null, "", "/?level=info");

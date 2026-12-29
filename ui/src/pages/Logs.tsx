@@ -34,6 +34,7 @@ import {
   pad,
   rangeText,
 } from "../components/Histogram";
+import { IconButton } from "../components/IconButton";
 import { Template } from "../components/Template";
 import { groupedNotice, Toast, type Notice } from "../components/Toast";
 import { toError } from "../load";
@@ -440,6 +441,14 @@ function FilterBar({
           options={named(streams, filters.stream)}
           onChange={(stream) => set({ stream })}
         />
+        {/* Not a submit button: disabled, it would also block Enter. */}
+        <IconButton
+          icon="refresh"
+          label="Refresh"
+          busy={busy}
+          disabled={busy}
+          onClick={search}
+        />
         <label className="toggle">
           <input
             type="checkbox"
@@ -449,10 +458,6 @@ function FilterBar({
           />
           Hide ignored problems
         </label>
-        {/* Not a submit button: disabled, it would also block Enter. */}
-        <button type="button" className="btn" disabled={busy} onClick={search}>
-          Refresh
-        </button>
       </div>
       <Chips filters={filters} templates={templates} set={set} />
     </form>
