@@ -1,4 +1,11 @@
-import { act, fireEvent, render, screen, within } from "@testing-library/react";
+import {
+  act,
+  fireEvent,
+  render,
+  screen,
+  waitFor,
+  within,
+} from "@testing-library/react";
 
 import type { Container, Host } from "../api/client";
 import { refreshMs } from "../data";
@@ -385,7 +392,7 @@ test("a refused save says so, keeps the hub's value and can be repeated", async 
   fireEvent.click(await box("ark"));
   hub.refuse();
   expect(await screen.findByRole("alert")).toHaveTextContent(
-    "Not saved: disk full",
+    "Not saved for ark: disk full",
   );
   expect(await box("ark")).not.toBeChecked();
   expect(await box("ark")).toBeEnabled();
@@ -396,6 +403,121 @@ test("a refused save says so, keeps the hub's value and can be repeated", async 
   hub.save();
   expect(await screen.findByRole("img", { name: "off" })).toBeInTheDocument();
   expect(await box("ark")).toBeChecked();
+});
+
+// A hub whose every answer the test gives, to the oldest request of the kind.
+function stubHeldHub() {
+  const waiting = {
+    GET: [] as ((res: Response) => void)[],
+    PUT: [] as ((res: Response) => void)[],
+  };
+  const fetched = vi.fn(
+    (_url: string, init?: RequestInit) =>
+      new Promise<Response>((resolve) =>
+        waiting[init?.method === "PUT" ? "PUT" : "GET"].push(resolve),
+      ),
+  );
+  vi.stubGlobal("fetch", fetched);
+  const answer = async (method: "GET" | "PUT", res: Response) => {
+    await waitFor(() => expect(waiting[method]).not.toHaveLength(0));
+    await act(async () => waiting[method].shift()!(res));
+  };
+  const refusal = () => new Response('{"error":"disk full"}', { status: 500 });
+  return {
+    list: (...hosts: Host[]) =>
+      answer("GET", new Response(JSON.stringify({ hosts }))),
+    failList: () => answer("GET", refusal()),
+    save: () => answer("PUT", new Response(null, { status: 204 })),
+    refuse: () => answer("PUT", refusal()),
+    puts: () =>
+      fetched.mock.calls
+        .filter(([, init]) => init?.method === "PUT")
+        .map(([url, init]) => [url, init!.body]),
+  };
+}
+
+test("a saved box keeps its new value and waits until the list has it", async () => {
+  const hub = stubHeldHub();
+  render(<HostsPage />);
+  await hub.list(ark, vault);
+  fireEvent.click(await box("ark"));
+  expect(await box("ark")).toBeChecked();
+  expect(await box("ark")).toBeDisabled();
+
+  await hub.save();
+  expect(await box("ark")).toBeChecked();
+  expect(await box("ark")).toBeDisabled();
+
+  await hub.failList();
+  expect(await screen.findByRole("alert")).toHaveTextContent(
+    "Could not load: disk full",
+  );
+  expect(await box("ark")).toBeChecked();
+  expect(await box("ark")).toBeDisabled();
+
+  // From here the hub's word counts, whatever was saved.
+  fireEvent.click(screen.getByRole("button", { name: "Retry" }));
+  await hub.list(ark, vault);
+  await waitFor(async () => expect(await box("ark")).toBeEnabled());
+  expect(await box("ark")).not.toBeChecked();
+});
+
+test("a list that arrives during the save does not end the wait", async () => {
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+  try {
+    const hub = stubHeldHub();
+    const { unmount } = render(<HostsPage />);
+    await hub.list(ark, vault);
+    fireEvent.click(await box("ark"));
+    act(() => {
+      vi.advanceTimersByTime(refreshMs);
+    });
+    await hub.list(host({ containers, error: "refreshed" }), vault);
+    expect(await screen.findByText("refreshed")).toBeInTheDocument();
+    expect(await box("ark")).toBeChecked();
+
+    await hub.save();
+    expect(await box("ark")).toBeChecked();
+    expect(await box("ark")).toBeDisabled();
+    unmount();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test("each host has a failure of its own, gone once that host is saved", async () => {
+  const hub = stubHeldHub();
+  const lab = host({ name: "lab" });
+  render(<HostsPage />);
+  await hub.list(ark, vault, lab);
+  const notes = () => screen.queryAllByRole("alert").map((n) => n.textContent);
+  const arkNote = "Not saved for ark: disk fullRetry";
+  const vaultNote = "Not saved for vault: disk fullRetry";
+
+  fireEvent.click(await box("ark"));
+  await hub.refuse();
+  await waitFor(() => expect(notes()).toEqual([arkNote]));
+  fireEvent.click(await box("vault"));
+  await hub.refuse();
+  await waitFor(() => expect(notes()).toEqual([arkNote, vaultNote]));
+
+  fireEvent.click(await box("lab"));
+  await hub.save();
+  expect(await box("lab")).toBeChecked();
+  expect(notes()).toEqual([arkNote, vaultNote]);
+
+  fireEvent.click(screen.getAllByRole("button", { name: "Retry" })[0]);
+  expect(notes()).toEqual([vaultNote]);
+  await hub.save();
+  expect(await box("ark")).toBeChecked();
+  expect(notes()).toEqual([vaultNote]);
+  const on = '{"intermittent":true}';
+  expect(hub.puts()).toEqual([
+    ["/api/v1/hosts/ark/intermittent", on],
+    ["/api/v1/hosts/vault/intermittent", on],
+    ["/api/v1/hosts/lab/intermittent", on],
+    ["/api/v1/hosts/ark/intermittent", on],
+  ]);
 });
 
 test("a host's error and its other name stand under state and name", async () => {

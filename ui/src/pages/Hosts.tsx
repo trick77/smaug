@@ -1,7 +1,14 @@
 // Hosts: every enrolled host on one line, whether its agent still reports and
 // how fresh its containers' logs are. A host opens to list the containers: the
 // ones that need a look first, then all of them by project.
-import { useId, useState, type CSSProperties, type MouseEvent } from "react";
+import {
+  useCallback,
+  useId,
+  useRef,
+  useState,
+  type CSSProperties,
+  type MouseEvent,
+} from "react";
 
 import {
   getHosts,
@@ -34,6 +41,7 @@ import {
   type Group,
   type Sort,
 } from "../hosts";
+import { toError } from "../load";
 import { Link, logsUrl, setQuery, usePageTitle, useQuery } from "../router";
 
 const states = {
@@ -419,7 +427,8 @@ function HostRow({
   onToggle: () => void;
   view: View;
   onView: (view: View) => void;
-  saving: boolean;
+  // The "Not always on" that h does not have yet.
+  saving: boolean | undefined;
   onIntermittent: (on: boolean) => void;
   now: number;
 }) {
@@ -531,8 +540,8 @@ function HostRow({
             <input
               type="checkbox"
               aria-label={`Not always on: ${h.name}`}
-              checked={h.intermittent}
-              disabled={saving}
+              checked={saving ?? h.intermittent}
+              disabled={saving !== undefined}
               onChange={(e) => onIntermittent(e.target.checked)}
             />
           </label>
@@ -573,7 +582,7 @@ function HostRows({
   now,
 }: {
   hosts: Host[];
-  saving: ReadonlySet<string>;
+  saving: ReadonlyMap<string, boolean>;
   onIntermittent: (name: string, on: boolean) => void;
   now: number;
 }) {
@@ -603,52 +612,80 @@ function HostRows({
       onToggle={() => toggle(h.name)}
       view={views.get(h.name) ?? defaultView}
       onView={(view) => setViews((v) => new Map(v).set(h.name, view))}
-      saving={saving.has(h.name)}
+      saving={saving.get(h.name)}
       onIntermittent={(on) => onIntermittent(h.name, on)}
       now={now}
     />
   ));
 }
 
-// useIntermittent saves the "Not always on" of a host. saving is the hosts with
-// a request under way, failed the last one that was refused.
-function useIntermittent(reload: () => void) {
-  const [saving, setSaving] = useState<ReadonlySet<string>>(new Set());
-  const [failed, setFailed] = useState<{ error: Error; retry: () => void }>();
+// A chosen "Not always on". nth is which save it was, missing while the request
+// is under way.
+type Choice = { on: boolean; nth?: number };
+type Failure = { on: boolean; error: Error };
+
+function without<T>(map: ReadonlyMap<string, T>, name: string) {
+  const next = new Map(map);
+  next.delete(name);
+  return next;
+}
+
+// useHosts loads the hosts and saves their "Not always on". saving is what was
+// chosen and is not in the hosts yet, failures what was refused, each by host.
+function useHosts() {
+  // How many were saved. An answer asked for before a save may lack it, so each
+  // keeps the count from when it was asked for.
+  const saves = useRef(0);
+  const load = useCallback(async () => {
+    const asked = saves.current;
+    return { hosts: await getHosts(), asked };
+  }, []);
+  const { data, error, reload } = useApi(load);
+  const [choices, setChoices] = useState<ReadonlyMap<string, Choice>>(
+    new Map(),
+  );
+  const [failures, setFailures] = useState<ReadonlyMap<string, Failure>>(
+    new Map(),
+  );
 
   async function save(name: string, on: boolean) {
-    setSaving((s) => new Set(s).add(name));
-    setFailed(undefined);
+    setChoices((c) => new Map(c).set(name, { on }));
+    setFailures((f) => without(f, name));
     try {
       await setHostIntermittent(name, on);
+      const nth = ++saves.current;
+      setChoices((c) => new Map(c).set(name, { on, nth }));
     } catch (err) {
-      const error = err instanceof Error ? err : new Error(String(err));
-      setFailed({ error, retry: () => void save(name, on) });
-    } finally {
-      setSaving((s) => new Set([...s].filter((n) => n !== name)));
-      // After a failure too: the hub may have saved it all the same.
-      reload();
+      setChoices((c) => without(c, name));
+      setFailures((f) => new Map(f).set(name, { on, error: toError(err) }));
     }
+    // After a failure too: the hub may have saved it all the same.
+    reload();
   }
-  return { saving, failed, save };
+
+  const saving = new Map<string, boolean>();
+  for (const [name, { on, nth }] of choices) {
+    if (nth === undefined || !data || data.asked < nth) saving.set(name, on);
+  }
+  return { hosts: data?.hosts, error, reload, saving, failures, save };
 }
 
 export function HostsPage() {
   usePageTitle("Hosts");
-  const { data: hosts, error, reload } = useApi(getHosts);
-  const { saving, failed, save } = useIntermittent(reload);
+  const { hosts, error, reload, saving, failures, save } = useHosts();
   const now = useNow();
   return (
     <>
       <h1 className="sr-only">Hosts</h1>
       {error && <ErrorNote error={error} onRetry={reload} stale={!!hosts} />}
-      {failed && (
+      {[...failures].map(([name, failure]) => (
         <ErrorNote
-          label="Not saved"
-          error={failed.error}
-          onRetry={failed.retry}
+          key={name}
+          label={`Not saved for ${name}`}
+          error={failure.error}
+          onRetry={() => void save(name, failure.on)}
         />
-      )}
+      ))}
       <div className="panel">
         {hosts?.length === 0 ? (
           <Empty>
