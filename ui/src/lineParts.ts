@@ -28,6 +28,11 @@ const time =
 const duration = `\\d+(?:\\.\\d+)? (?:ns|us|µs|μs|ms|s|m|h)${notWord}`;
 
 const isSpace = new RegExp(`^${space}`, "u");
+// The same for a code point; printable ASCII needs no regexp.
+const isSpaceChar = (char: number) =>
+  char <= 0x20 || char >= 0x7f
+    ? isSpace.test(String.fromCodePoint(char))
+    : false;
 const leading = new RegExp(`^${space}*`, "u");
 const trailing = new RegExp(`${space}*$`, "u");
 const endsInWord = /[\p{L}\p{Nd}_]$/u;
@@ -39,13 +44,19 @@ const afterWord = (line: string, i: number) =>
 const isTime = new RegExp(`^(?:${time}|"${time}")$`, "u");
 const spacedAt = new RegExp(`${time}|${duration}`, "uy");
 
+// How many steps one line may take: characters read and ends tried. A count, not
+// a time: the same line always looks the same.
+const maxSteps = 200_000;
+type Work = { steps: number };
+
 // quoteEnd is the end of the quoted text at i, or i.
-function quoteEnd(line: string, i: number): number {
+function quoteEnd(line: string, i: number, work: Work): number {
   const quote = line[i];
   if (quote !== '"' && quote !== "'") return i;
   const single = quote === "'";
   if (line[i - 1] === "\\" || (single && afterWord(line, i))) return i;
   for (let j = i + 1; j < line.length; j++) {
+    work.steps++;
     if (line[j] === "\\") j++;
     else if (
       line[j] === quote &&
@@ -57,34 +68,38 @@ function quoteEnd(line: string, i: number): number {
 }
 
 // spacedEnd is the end of a variable at i that may hold spaces, or i.
-function spacedEnd(line: string, i: number): number {
-  const end = quoteEnd(line, i);
+function spacedEnd(line: string, i: number, work: Work): number {
+  const end = quoteEnd(line, i, work);
   if (end > i || afterWord(line, i)) return end;
   spacedAt.lastIndex = i;
   return i + (spacedAt.exec(line)?.[0].length ?? 0);
 }
 
-// gapEnds lists where a <*> that begins at from may end. It stands for one word
-// without spaces, but for those inside a quoted text, a time or a duration.
-function gapEnds(line: string, from: number): number[] {
+// A place inside a gap: twice its offset, plus 1 with a space before it.
+type Place = number;
+// Where the gap may end next, and the place it goes on from; -1 for none.
+type Step = { ends: number[]; next: Place };
+
+// stepAt goes on with a gap at a place. A <*> stands for one word without
+// spaces, but for those inside a quoted text, a time or a duration.
+function stepAt(line: string, place: Place, work: Work): Step {
   const ends: number[] = [];
-  // No space since from.
-  let bare = true;
-  let i = from;
-  while (i < line.length) {
-    const spaced = spacedEnd(line, i);
-    const stop = Math.max(spaced, i + 1);
-    while (i < stop) {
-      const char = String.fromCodePoint(line.codePointAt(i)!);
-      if (isSpace.test(char)) {
-        if (spaced < stop) return ends;
-        bare = false;
-      }
-      i += char.length;
-      if (bare || i >= stop) ends.push(i);
+  let i = place >> 1;
+  if (i >= line.length) return { ends, next: -1 };
+  let bare = place % 2 === 0;
+  const spaced = spacedEnd(line, i, work);
+  const stop = Math.max(spaced, i + 1);
+  while (i < stop) {
+    work.steps++;
+    const char = line.codePointAt(i)!;
+    if (isSpaceChar(char)) {
+      if (spaced < stop) return { ends, next: -1 };
+      bare = false;
     }
+    i += char > 0xffff ? 2 : 1;
+    if (bare || i >= stop) ends.push(i);
   }
-  return ends;
+  return { ends, next: 2 * i + Number(!bare) };
 }
 
 // A fixed piece of a template; a space in it stands for any run of them.
@@ -101,38 +116,72 @@ type Gap = { from: number; to: number };
 
 // findGaps finds what the <*> between the pieces stand for, from start on, and
 // where the last piece ends, which has to be done. undefined when there is no
-// way to lay the pieces over the line, or more than one.
+// way to lay the pieces over the line, or more than one, or when it takes more
+// than maxSteps to tell.
 function findGaps(
   line: string,
   start: number,
   pieces: string[],
   done: (at: number) => boolean,
 ): { gaps: Gap[]; end: number } | undefined {
+  const work: Work = { steps: 0 };
   const res = pieces.map(pieceAt);
   const pieceEnd = (k: number, at: number) => {
+    const piece = pieces[k];
+    work.steps++;
+    // Most ends fail at the first character: no regexp for them.
+    if (piece !== "" && piece[0] !== " " && piece[0] !== line[at]) return -1;
+    work.steps += piece.length;
     res[k].lastIndex = at;
     return res[k].test(line) ? res[k].lastIndex : -1;
   };
-  type Found = { ways: number; gap?: Gap; next: number };
-  const known = new Map<string, Found>();
-  // How the pieces from k on fit behind a gap that begins at from: the first way
-  // found, and whether there is another.
-  const walk = (k: number, from: number): Found => {
-    const key = `${k} ${from}`;
-    const before = known.get(key);
-    if (before) return before;
-    const found: Found = { ways: 0, next: -1 };
-    for (const to of gapEnds(line, from)) {
+  const places = 2 * line.length + 2;
+  const steps = new Array<Step | undefined>(places);
+  // The one way found: where the gap ends and the piece behind it.
+  type Way = { to: number; next: number };
+  type Found = Way | "none" | "many";
+  const known: (Found | undefined)[][] = [];
+  // How the pieces from k on fit when the gap before them ends at one of ends.
+  const tried = (k: number, ends: number[]): Found => {
+    let found: Found = "none";
+    for (const to of ends) {
       const next = pieceEnd(k, to);
       if (next < 0) continue;
-      const ways =
-        k < pieces.length - 1 ? walk(k + 1, next).ways : Number(done(next));
-      if (ways === 0) continue;
-      if (found.ways === 0) Object.assign(found, { gap: { from, to }, next });
-      found.ways += ways;
-      if (found.ways > 1) break;
+      if (k < pieces.length - 1) {
+        const rest = walk(k + 1, next);
+        if (rest === "many") return rest;
+        if (rest === "none") continue;
+      } else if (!done(next)) continue;
+      if (found !== "none") return "many";
+      found = { to, next };
     }
-    known.set(key, found);
+    return found;
+  };
+  // The same for a gap that begins at from. Gaps run through the same places:
+  // what is known of one holds for all, so each is looked at once per piece.
+  const walk = (k: number, from: number): Found => {
+    const row = (known[k] ??= new Array<Found | undefined>(places));
+    const path: Place[] = [];
+    const own: Found[] = [];
+    let found: Found = "none";
+    let place: Place = 2 * from;
+    while (place >= 0) {
+      const before = row[place];
+      if (before || work.steps++ > maxSteps) {
+        found = before ?? "many";
+        break;
+      }
+      const step = (steps[place] ??= stepAt(line, place, work));
+      const here = tried(k, step.ends);
+      path.push(place);
+      own.push(here);
+      if (here === "many") break;
+      place = step.next;
+    }
+    for (let i = path.length - 1; i >= 0; i--) {
+      if (own[i] !== "none") found = found === "none" ? own[i] : "many";
+      row[path[i]] = found;
+    }
     return found;
   };
 
@@ -140,13 +189,15 @@ function findGaps(
   if (first < 0) return undefined;
   if (pieces.length === 1)
     return done(first) ? { gaps: [], end: first } : undefined;
-  if (walk(1, first).ways !== 1) return undefined;
+  walk(1, first);
+  if (work.steps > maxSteps) return undefined;
   const gaps: Gap[] = [];
   let end = first;
   for (let k = 1; k < pieces.length; k++) {
-    const { gap, next } = known.get(`${k} ${end}`)!;
-    gaps.push(gap!);
-    end = next;
+    const found = known[k][2 * end];
+    if (typeof found !== "object") return undefined;
+    gaps.push({ from: end, to: found.to });
+    end = found.next;
   }
   return { gaps, end };
 }

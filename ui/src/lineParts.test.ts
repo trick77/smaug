@@ -110,6 +110,43 @@ test.each([
   expect(marked(lineParts(line, line.trim(), false))).toBe(want);
 });
 
+// Many variables with the same text between them, in lines as long as the hub
+// sends them. The steps are limited: a line taken apart took few.
+describe("a line of many variables", () => {
+  const list = (n: number, of: (i: number) => string) =>
+    Array.from({ length: n }, (_, i) => of(i)).join(",");
+  const ids = (n: number) => `ids ${list(n, (i) => String(1_000_000 + i))}`;
+  const idsTemplate = (n: number) => `ids ${list(n, () => "<*>")}`;
+  const vars = (parts: LinePart[]) =>
+    parts.filter((p) => p.kind === "var").map((p) => p.text);
+
+  test("compact JSON", () => {
+    const line = `{${list(60, (i) => `"key${i}":${10_000_000 + i}`)}}`;
+    const parts = lineParts(line, `{${list(60, () => "<*>:<*>")}}`, false);
+    expect(joined(parts)).toBe(line);
+    expect(vars(parts)).toHaveLength(120);
+    expect(vars(parts).slice(-2)).toEqual(['"key59"', "10000059"]);
+  });
+
+  test("numbers", () => {
+    const parts = lineParts(ids(120), idsTemplate(120), false);
+    expect(joined(parts)).toBe(ids(120));
+    expect(vars(parts)).toHaveLength(120);
+  });
+
+  test("numbers, cut by the hub", () => {
+    const line = `${ids(130).slice(0, 999)}…`;
+    expect(lineParts(line, idsTemplate(120), false)).toEqual(whole(line));
+  });
+
+  // It fits, in one way only.
+  test("one that takes too many steps stays whole", () => {
+    const line = ids(300);
+    expect(lineParts(line, idsTemplate(300), true)).toEqual(whole(line));
+    expect(lineParts(line, idsTemplate(300), false)).toEqual(whole(line));
+  });
+});
+
 // By hand after the rule for groups (pattern.Rule): one <*> is one word, and an
 // open rule ends in <*>, a no-break space and an ellipsis.
 describe("a group's rule", () => {
