@@ -173,6 +173,33 @@ func TestSignedOut(t *testing.T) {
 	}
 }
 
+// The icons and the manifest are fetched without a session; any other file of the UI stays behind the log-in.
+func TestSignedOut_publicFiles(t *testing.T) {
+	types := map[string]string{"icon.svg": "image/svg+xml", "icon-192.png": "image/png", "icon-512.png": "image/png",
+		"icon-maskable-512.png": "image/png", "apple-touch-icon.png": "image/png",
+		"site.webmanifest": "application/manifest+json"}
+	dist := fstest.MapFS{"index.html": {Data: []byte("INDEX")}, "robots.txt": {Data: []byte("ROBOTS")}}
+	for name := range types {
+		dist[name] = &fstest.MapFile{Data: []byte("body of " + name)}
+	}
+	fx := newFixture(t, func(d *Deps) { d.Dist = dist })
+	for name, want := range types {
+		rec := fx.do(http.MethodGet, "/"+name, "")
+		if ct := rec.Header().Get("Content-Type"); rec.Code != http.StatusOK || !strings.HasPrefix(ct, want) ||
+			rec.Body.String() != "body of "+name {
+			t.Errorf("/%s = %d %q %q, want 200 %s and the file", name, rec.Code, ct, rec.Body, want)
+		}
+	}
+	if rec := fx.do(http.MethodGet, "/robots.txt", ""); rec.Code != http.StatusSeeOther ||
+		rec.Header().Get("Location") != "/login" {
+		t.Errorf("/robots.txt = %d %q, want 303 /login", rec.Code, rec.Header().Get("Location"))
+	}
+	page := fx.do(http.MethodGet, "/login", "").Body.String()
+	if !strings.Contains(page, `href="/icon.svg"`) || strings.Contains(page, "data:,") {
+		t.Errorf("/login = %s, want a link to /icon.svg and no empty icon", page)
+	}
+}
+
 // The page asks for its picture and fonts before anyone is signed in.
 func TestLoginStatic(t *testing.T) {
 	fx := newFixture(t)
