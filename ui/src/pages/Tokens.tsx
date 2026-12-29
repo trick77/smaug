@@ -13,6 +13,7 @@ import {
 import { Cell } from "../components/Cell";
 import { Empty, SkeletonRows } from "../components/Empty";
 import { ErrorNote } from "../components/ErrorNote";
+import { IconButton } from "../components/IconButton";
 import { formatDateTime, RelTime } from "../components/RelTime";
 import { useApi } from "../data";
 
@@ -208,14 +209,11 @@ function TokenRow({
             </button>
           </span>
         ) : (
-          <button
-            type="button"
-            className="act"
-            aria-label={`Revoke ${token.name}`}
+          <IconButton
+            icon="trash"
+            label={`Revoke ${token.name}`}
             onClick={() => setAsking(true)}
-          >
-            Revoke
-          </button>
+          />
         )}
         {error && (
           <span role="alert" className="l2 warn-t">

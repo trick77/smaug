@@ -1,6 +1,7 @@
 // The top bar: wordmark, nav, and who is signed in.
 import type { Me } from "../api/client";
 import { Link, type Route } from "../router";
+import { IconButton } from "./IconButton";
 
 const nav = [
   { to: "/", label: "Overview", route: "overview" },
@@ -75,9 +76,7 @@ export function Header({
           {/* A form, not a link: POST /logout clears the session, a GET could
               be fired by a prefetch. */}
           <form method="post" action="/logout">
-            <button type="submit" className="signout">
-              Log out
-            </button>
+            <IconButton type="submit" icon="logout" label="Log out" />
           </form>
         </div>
       )}
