@@ -71,6 +71,9 @@ type Pattern struct {
 	Raw bool
 	// FirstSeen is the hub's clock when the first line arrived.
 	FirstSeen time.Time
+	// LastLineAt is the newest line's own time, never after the hub's clock at its arrival. It may lag by a minute, after
+	// a crash by a day.
+	LastLineAt time.Time
 	// MutedAt is nil when the pattern is not muted.
 	MutedAt *time.Time
 	// Silent is set for a pattern that is never announced as new.

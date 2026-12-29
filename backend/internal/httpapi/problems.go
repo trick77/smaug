@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"maps"
 	"net/http"
 	"slices"
 	"time"
@@ -26,7 +27,8 @@ const (
 	maxProblemLine = 1000
 	// maxNoLevel is how many patterns without a level the answer has: a proxy's access log alone makes hundreds.
 	maxNoLevel = 100
-	// problemLinesTimeout ends the reads of the lines: the lists stand in SQLite and must not wait long for them.
+	// problemLinesTimeout ends the reads of the log store, all together: the lists stand in SQLite and must not wait long
+	// for them.
 	problemLinesTimeout = 10 * time.Second
 	// maxStateBody is far above any body of the state route.
 	maxStateBody = 1 << 10
@@ -55,7 +57,7 @@ type problemRow struct {
 type problemPage struct {
 	// New are all that wait for a decision, errors first, then the latest.
 	New []*problemRow `json:"new"`
-	// Known go on: only those with lines in problemRange, most lines first.
+	// Known go on: only those with lines in problemRange, most lines first, uncounted the latest.
 	Known []*problemRow `json:"known"`
 	// NoLevel have lines in problemRange too, the latest first. Nobody knows whether they are errors.
 	NoLevel []*problemRow `json:"noLevel"`
@@ -67,6 +69,8 @@ type problemPage struct {
 	Truncated bool `json:"truncated"`
 	// Incomplete says that the log store was too slow or failed: some rows lack their line, hosts and hits.
 	Incomplete bool `json:"incomplete"`
+	// Uncounted says that not even the counts came: every count is 0, and the lists go by what SQLite knows.
+	Uncounted bool `json:"uncounted"`
 }
 
 // ids is every row's, once, in the order they matter in.
@@ -92,28 +96,35 @@ func (a *api) getProblems(w http.ResponseWriter, r *http.Request) {
 	}
 	now := a.d.Now()
 	f := logdb.Filter{Start: now.Add(-problemRange), End: now}
-	counts, err := a.patternCounts(r.Context(), f)
-	if err != nil {
-		a.logStoreDown(w, r, err)
-		return
+	ctx, cancel := context.WithTimeout(r.Context(), min(a.d.LogQueryTimeout, problemLinesTimeout))
+	defer cancel()
+	// Nobody could decide on anything without the lists: they are answered in any case.
+	counts, countErr := a.patternCounts(ctx, f)
+	if countErr != nil {
+		if r.Context().Err() != nil {
+			a.logStoreDown(w, r, countErr)
+			return
+		}
+		a.d.Log.WarnContext(r.Context(), "lines of the problems not counted", logging.Err(countErr))
 	}
-	page, rows, err := a.problems(r.Context(), counts, r.URL.Query().Get("id"))
+	page, rows, err := a.problems(r.Context(), counts, f.Start, r.URL.Query().Get("id"))
 	if err != nil {
 		failed(w, r, err)
 		return
 	}
-	// Nobody could decide on anything without the lists: they are answered in any case.
-	if err := a.addLines(r.Context(), f, page.ids(), rows); err != nil {
+	if countErr != nil {
+		page.Incomplete, page.Uncounted = true, true
+	} else if err := a.addLines(ctx, f, page.ids(), rows); err != nil {
 		a.d.Log.WarnContext(r.Context(), "lines of the problems not read", logging.Err(err))
 		page.Incomplete = true
 	}
 	httpx.WriteJSON(w, http.StatusOK, page)
 }
 
-// problems sorts the patterns into the page's lists, still without what the log store knows but counts. rows is every
-// row on the page, once.
-func (a *api) problems(ctx context.Context, counts map[string]logdb.PatternCount, asked string) (page problemPage,
-	rows map[string]*problemRow, err error,
+// problems sorts the patterns into the page's lists, still without what the log store knows but counts. With nil
+// counts the patterns' own last lines say which have lines since a time. rows is every row on the page, once.
+func (a *api) problems(ctx context.Context, counts map[string]logdb.PatternCount, since time.Time, asked string) (
+	page problemPage, rows map[string]*problemRow, err error,
 ) {
 	fresh, err := a.d.Store.NewProblems(ctx)
 	if err != nil {
@@ -123,16 +134,17 @@ func (a *api) problems(ctx context.Context, counts map[string]logdb.PatternCount
 	if err != nil {
 		return page, nil, err
 	}
-	ids := make([]string, 0, len(counts))
-	for id := range counts {
-		ids = append(ids, id)
+	var logged []store.Pattern
+	if counts == nil {
+		logged, err = a.d.Store.PatternsWithLinesSince(ctx, since)
+	} else {
+		logged, err = a.d.Store.Patterns(ctx, slices.Collect(maps.Keys(counts)))
 	}
-	counted, err := a.d.Store.Patterns(ctx, ids)
 	if err != nil {
 		return page, nil, err
 	}
 	var known, noLevel []store.Pattern
-	for _, p := range counted {
+	for _, p := range logged {
 		switch state := p.State(); {
 		case state != store.StateNew && state != store.StateKnown:
 		case p.Problem():
@@ -144,6 +156,9 @@ func (a *api) problems(ctx context.Context, counts map[string]logdb.PatternCount
 		}
 	}
 	slices.SortFunc(known, func(a, b store.Pattern) int {
+		if counts == nil {
+			return cmp.Or(b.LastLineAt.Compare(a.LastLineAt), cmp.Compare(a.ID, b.ID))
+		}
 		return cmp.Or(cmp.Compare(counts[b.ID].Count, counts[a.ID].Count), cmp.Compare(a.ID, b.ID))
 	})
 	slices.SortFunc(noLevel, func(a, b store.Pattern) int {
@@ -199,8 +214,6 @@ func newProblemRow(p store.Pattern, count int64) *problemRow {
 // addLines fills in what the log store knows of the rows with these ids: their hits in f's range and their newest line.
 // On an error the first ids may have theirs.
 func (a *api) addLines(ctx context.Context, f logdb.Filter, ids []string, rows map[string]*problemRow) error {
-	ctx, cancel := context.WithTimeout(ctx, min(a.d.LogQueryTimeout, problemLinesTimeout))
-	defer cancel()
 	long := logdb.Filter{Start: f.End.Add(-problemLineRange), End: f.End}
 	for chunk := range slices.Chunk(ids, maxPatternRows) { // see there
 		err := a.eachHit(ctx, f, chunk, problemRange/problemSlots, problemSlots, func(id string, slot int, n int64) {

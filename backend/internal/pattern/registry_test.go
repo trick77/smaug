@@ -17,8 +17,17 @@ import (
 // spyStore is a real store that counts AddPatterns and fails on demand.
 type spyStore struct {
 	*store.Store
-	adds                      int
-	addErr, delErr, returnErr error
+	adds                               int
+	lasts                              int // calls of SetPatternsLastLine
+	addErr, delErr, returnErr, lastErr error
+}
+
+func (s *spyStore) SetPatternsLastLine(ctx context.Context, last map[string]time.Time) error {
+	s.lasts++
+	if s.lastErr != nil {
+		return s.lastErr
+	}
+	return s.Store.SetPatternsLastLine(ctx, last)
 }
 
 func (s *spyStore) SetPatternsReturned(ctx context.Context, ids []string, at time.Time) error {
@@ -328,6 +337,119 @@ func TestRegistry_pruneAfterRestart(t *testing.T) {
 	fx.prune(1)
 	if len(fx.reg.known) != 0 || len(fx.reg.count) != 0 {
 		t.Errorf("still in memory: %v, %v", fx.reg.known, fx.reg.count)
+	}
+}
+
+// at is c with a line of that time.
+func (c Candidate) at(t time.Time) Candidate {
+	c.Time = t
+	return c
+}
+
+func (fx *registryFixture) flush() {
+	fx.t.Helper()
+	if err := fx.reg.Flush(fx.t.Context()); err != nil {
+		fx.t.Fatal(err)
+	}
+}
+
+func (fx *registryFixture) wantLastLine(when, id string, want time.Time) {
+	fx.t.Helper()
+	if got := fx.rows()[id].LastLineAt; !got.Equal(want) {
+		fx.t.Errorf("%s: last line at %v, want %v", when, got, want)
+	}
+}
+
+func TestRegistry_lastLine(t *testing.T) {
+	fx := newRegistryFixture(t)
+	a, start := cand("flow", 0), fx.now
+	// The newest of its first batch, whatever the order; a clock that runs ahead does not count.
+	fx.assign(a.at(start.Add(-2*time.Hour)), a.at(start.Add(-time.Hour)), a.at(start.Add(-3*time.Hour)))
+	fx.wantLastLine("new", a.id(), start.Add(-time.Hour))
+	ahead := cand("flow", 1)
+	fx.assign(ahead.at(start.Add(time.Hour)))
+	fx.wantLastLine("new and ahead", ahead.id(), start)
+
+	fx.now = start.Add(2 * time.Hour)
+	fx.assign(a.at(start.Add(time.Hour)), a.at(start), ahead.at(start.Add(9*time.Hour)))
+	fx.wantLastLine("not flushed", a.id(), start.Add(-time.Hour))
+	fx.st.lastErr = errors.New("disk full")
+	if err := fx.reg.Flush(t.Context()); !errors.Is(err, fx.st.lastErr) {
+		t.Errorf("Flush = %v, want the store's error", err)
+	}
+	fx.st.lastErr = nil
+	fx.flush() // what failed is written now
+	fx.wantLastLine("flushed", a.id(), start.Add(time.Hour))
+	fx.wantLastLine("flushed and ahead", ahead.id(), fx.now)
+	lasts := fx.st.lasts
+	fx.load()
+	fx.assign(a.at(start))
+	if fx.flush(); fx.st.lasts != lasts {
+		t.Error("written again with nothing new")
+	}
+}
+
+// A last line far ahead of its row is written at once, in however many steps it got there.
+func TestRegistry_lastLineJumps(t *testing.T) {
+	fx := newRegistryFixture(t)
+	a, start := cand("flow", 0), fx.now
+	fx.assign(a.at(start))
+	fx.now = start.Add(48 * time.Hour)
+	fx.assign(a.at(start.Add(maxUnsaved)))
+	if fx.st.lasts != 0 {
+		t.Error("a day ahead was written")
+	}
+	late := start.Add(maxUnsaved + time.Hour)
+	fx.st.lastErr = errors.New("disk full")
+	for range 2 {
+		if ids, err := fx.reg.Assign(t.Context(), []Candidate{a.at(late)}); !errors.Is(err, fx.st.lastErr) || ids != nil {
+			t.Errorf("Assign = %v, %v, want the store's error", ids, err)
+		}
+		// The retry of the same batch must not take it for written.
+		late = late.Add(time.Second)
+	}
+	fx.st.lastErr = nil
+	fx.assign(a.at(late))
+	fx.wantLastLine("over a day ahead", a.id(), late)
+}
+
+func TestRegistry_pruneBefore(t *testing.T) {
+	fx := newRegistryFixture(t)
+	start := fx.now
+	old, muted, done, recent, late := cand("flow", 0), cand("flow", 1), cand("flow", 2), cand("flow", 3), cand("flow", 4)
+	fx.assign(old.at(start), muted.at(start), done.at(start), recent.at(start), late.at(start))
+	overflow := store.Pattern{ID: Overflow("flow"), App: "flow", Template: OverflowTemplate, FirstSeen: start, LastLineAt: start}
+	if err := fx.st.Store.AddPatterns(t.Context(), []store.Pattern{overflow}); err != nil {
+		t.Fatal(err)
+	}
+	for id, state := range map[string]store.PatternState{muted.id(): store.StateIgnored, done.id(): store.StateDone} {
+		if err := fx.reg.SetState(t.Context(), id, state); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fx.now = start.Add(10 * 24 * time.Hour)
+	before := start.Add(time.Second)
+	fx.assign(recent.at(before))
+	fx.flush()
+	fx.load() // the last lines outlive a restart
+	pruneBefore := func(want int) {
+		t.Helper()
+		if n, err := fx.reg.PruneBefore(t.Context(), before); err != nil || n != want {
+			t.Errorf("PruneBefore = %d, %v, want %d", n, err, want)
+		}
+		fx.wantConsistent()
+	}
+	pruneBefore(0) // all count as just assigned
+	fx.now = fx.now.Add(2 * pruneGrace)
+	fx.assign(late.at(start)) // an old line that just came
+	fx.st.delErr = errors.New("disk full")
+	if n, err := fx.reg.PruneBefore(t.Context(), before); n != 0 || !errors.Is(err, fx.st.delErr) {
+		t.Errorf("PruneBefore without the database = %d, %v", n, err)
+	}
+	fx.st.delErr = nil
+	pruneBefore(1)
+	if rows := fx.rows(); len(rows) != 5 || rows[old.id()].ID != "" {
+		t.Errorf("rows = %v, want all but %s", rows, old.id())
 	}
 }
 

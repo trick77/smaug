@@ -250,11 +250,31 @@ const (
 	// patternPruneTimeout bounds the scan of the whole log store a run needs. The store ends it earlier unless its
 	// -search.maxQueryDuration (default 30 s) allows as much.
 	patternPruneTimeout = 2 * time.Minute
+	// patternPruneMargin is added to the retention when patterns are pruned by their last line: the store takes lines up
+	// to 2 days ahead, and a crash loses up to a day of what the registry knows.
+	patternPruneMargin = 3 * 24 * time.Hour
+	// patternFlushInterval is how often the patterns' last lines are written.
+	patternFlushInterval = time.Minute
 )
 
+// flushPatterns writes the patterns' last lines every patternFlushInterval, and a last time when ctx ends.
+func flushPatterns(ctx context.Context, patterns *pattern.Registry, log *slog.Logger) {
+	flush := func() {
+		if err := patterns.Flush(context.WithoutCancel(ctx)); err != nil {
+			log.Warn("save the patterns' last lines", logging.Err(err))
+		}
+	}
+	for run.Sleep(ctx, patternFlushInterval) {
+		flush()
+	}
+	flush()
+}
+
 // prunePatterns deletes the patterns whose lines are gone, first after patternPruneDelay, then every pruneInterval
-// until ctx ends.
-func prunePatterns(ctx context.Context, patterns *pattern.Registry, logs *logdb.Client, log *slog.Logger) {
+// until ctx ends. When the log store cannot say which these are, the patterns' own last lines and the retention do.
+func prunePatterns(ctx context.Context, patterns *pattern.Registry, logs *logdb.Client, storeInfo *httpapi.StoreInfoCache,
+	log *slog.Logger,
+) {
 	alive := func(ctx context.Context) ([]string, error) {
 		ctx, cancel := context.WithTimeout(ctx, patternPruneTimeout)
 		defer cancel()
@@ -273,6 +293,19 @@ func prunePatterns(ctx context.Context, patterns *pattern.Registry, logs *logdb.
 			return
 		case err != nil:
 			log.Warn("prune patterns", logging.Err(err))
+			info, _, _ := storeInfo.Get()
+			if info.Retention <= 0 {
+				continue // not known
+			}
+			n, err := patterns.PruneBefore(ctx, time.Now().Add(-info.Retention-patternPruneMargin))
+			switch {
+			case ctx.Err() != nil:
+				return
+			case err != nil:
+				log.Warn("prune patterns by their last line", logging.Err(err))
+			default:
+				log.Debug("pruned patterns by their last line", "count", n)
+			}
 		default:
 			log.Debug("pruned patterns", "count", n)
 		}
@@ -307,15 +340,16 @@ func serve(log *slog.Logger) error {
 
 	storeInfo := httpapi.NewStoreInfoCache(logs.StoreInfo, time.Now)
 	counts := meter.New(meter.Options{Store: st, StoreBytes: storeInfo.Refresh, Log: log})
-	// The meter saves a last time after all that counts has stopped, the requests and the background work, and before
-	// the database closes: hence a context of its own, and this place among the defers.
-	meterCtx, stopMeter := context.WithCancel(context.WithoutCancel(ctx))
-	var metering sync.WaitGroup
+	// The meter and the registry save a last time after all that counts has stopped, the requests and the background work,
+	// and before the database closes: hence a context of their own, and this place among the defers.
+	savingCtx, stopSaving := context.WithCancel(context.WithoutCancel(ctx))
+	var saving sync.WaitGroup
 	defer func() {
-		stopMeter()
-		metering.Wait()
+		stopSaving()
+		saving.Wait()
 	}()
-	metering.Go(func() { counts.Run(meterCtx) })
+	saving.Go(func() { counts.Run(savingCtx) })
+	saving.Go(func() { flushPatterns(savingCtx, patterns, log) })
 
 	var background sync.WaitGroup
 	defer func() {
@@ -325,7 +359,7 @@ func serve(log *slog.Logger) error {
 	background.Go(func() { storeInfo.Refresh(ctx) }) // the meter's first reading is up to an interval away
 	background.Go(func() { pruneCursors(ctx, st, log) })
 	background.Go(func() { pruneSamples(ctx, st, log) })
-	background.Go(func() { prunePatterns(ctx, patterns, logs, log) })
+	background.Go(func() { prunePatterns(ctx, patterns, logs, storeInfo, log) })
 	var silentPatterns func(time.Time) bool
 	var helloFailed func()
 	if cfg.Channels != nil {
@@ -352,7 +386,13 @@ func serve(log *slog.Logger) error {
 		LogHasLines: logs.HasLines, LogAppTotals: logs.AppTotals, LogHostTotals: logs.HostTotals, Meter: counts,
 		StoreInfo: storeInfo, Started: started, Notify: notifications(cfg), AdminToken: cfg.AdminToken,
 		AuthDisabled: cfg.AuthDisabled, TrustedHops: hops, OIDC: browserSignIn(ctx, cfg, log, &background), Stopping: ctx.Done()}))
-	return httpx.ServeReady(ctx, srv, shutdownTimeout, func(net.Addr) {
+	err = httpx.ServeReady(ctx, srv, shutdownTimeout, func(net.Addr) {
 		log.Info("started", "addr", cfg.Addr)
 	})
+	// Requests outlasted shutdownTimeout, a long log query does. The server has closed their connections: a normal stop.
+	if errors.Is(err, context.DeadlineExceeded) {
+		log.Info("stopping, requests cut off")
+		return nil
+	}
+	return err
 }

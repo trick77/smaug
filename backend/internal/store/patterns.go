@@ -23,8 +23,8 @@ var (
 // idChunk is how many ids one statement takes: SQLite limits the parameters of a statement.
 const idChunk = 500
 
-const patternCols = `id, app, level, template, raw, first_seen, muted_at, silent, notified_at, known_at, done_at,
-	returned_at`
+const patternCols = `id, app, level, template, raw, first_seen, last_line_at, muted_at, silent, notified_at, known_at,
+	done_at, returned_at`
 
 // AddPatterns stores the patterns not known yet, all or none, neither muted, done nor announced: these times of ps are
 // ignored, KnownAt is not. A known id keeps its row as it is.
@@ -39,8 +39,32 @@ func (s *Store) AddPatterns(ctx context.Context, ps []Pattern) error {
 	defer func() { _ = tx.Rollback() }()
 	for _, p := range ps {
 		if _, err := tx.ExecContext(ctx, `INSERT OR IGNORE INTO pattern (id, app, level, template, raw, first_seen,
-			silent, known_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)`, p.ID, p.App, p.Level, p.Template, p.Raw, p.FirstSeen.Unix(),
-			p.Silent, unixOf(p.KnownAt)); err != nil {
+			last_line_at, silent, known_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`, p.ID, p.App, p.Level, p.Template, p.Raw,
+			p.FirstSeen.Unix(), p.LastLineAt.Unix(), p.Silent, unixOf(p.KnownAt)); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
+}
+
+// SetPatternsLastLine records when the patterns' newest lines were logged, all or none. A later time stays; a pattern
+// deleted meanwhile is no error.
+func (s *Store) SetPatternsLastLine(ctx context.Context, last map[string]time.Time) error {
+	if len(last) == 0 {
+		return nil
+	}
+	tx, err := s.db.BeginTx(ctx, nil)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = tx.Rollback() }()
+	stmt, err := tx.PrepareContext(ctx, `UPDATE pattern SET last_line_at = max(last_line_at, ?) WHERE id = ?`)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = stmt.Close() }()
+	for id, at := range last {
+		if _, err := stmt.ExecContext(ctx, at.Unix(), id); err != nil {
 			return err
 		}
 	}
@@ -71,6 +95,11 @@ func (s *Store) AllPatterns(ctx context.Context) ([]Pattern, error) {
 // MutedPatterns lists the muted patterns by id.
 func (s *Store) MutedPatterns(ctx context.Context) ([]Pattern, error) {
 	return s.queryPatterns(ctx, `SELECT `+patternCols+` FROM pattern WHERE muted_at IS NOT NULL ORDER BY id`)
+}
+
+// PatternsWithLinesSince lists the patterns whose newest line is not older than since by id.
+func (s *Store) PatternsWithLinesSince(ctx context.Context, since time.Time) ([]Pattern, error) {
+	return s.queryPatterns(ctx, `SELECT `+patternCols+` FROM pattern WHERE last_line_at >= ? ORDER BY id`, since.Unix())
 }
 
 // PatternTotals counts the known patterns.
@@ -183,17 +212,19 @@ func (s *Store) queryPatterns(ctx context.Context, query string, args ...any) ([
 		var (
 			p         Pattern
 			firstSeen int64
+			lastLine  int64
 			muted     sql.NullInt64
 			notified  sql.NullInt64
 			known     sql.NullInt64
 			done      sql.NullInt64
 			returned  sql.NullInt64
 		)
-		if err := rows.Scan(&p.ID, &p.App, &p.Level, &p.Template, &p.Raw, &firstSeen, &muted, &p.Silent,
-			&notified, &known, &done, &returned); err != nil {
+		if err := rows.Scan(&p.ID, &p.App, &p.Level, &p.Template, &p.Raw, &firstSeen, &lastLine, &muted,
+			&p.Silent, &notified, &known, &done, &returned); err != nil {
 			return nil, err
 		}
-		p.FirstSeen, p.MutedAt, p.NotifiedAt = time.Unix(firstSeen, 0).UTC(), unixOrNil(muted), unixOrNil(notified)
+		p.FirstSeen, p.LastLineAt = time.Unix(firstSeen, 0).UTC(), time.Unix(lastLine, 0).UTC()
+		p.MutedAt, p.NotifiedAt = unixOrNil(muted), unixOrNil(notified)
 		p.KnownAt, p.DoneAt, p.ReturnedAt = unixOrNil(known), unixOrNil(done), unixOrNil(returned)
 		out = append(out, p)
 	}

@@ -1,12 +1,20 @@
 package store
 
 import (
+	"database/sql"
 	"errors"
 	"fmt"
+	"io/fs"
+	"path"
+	"path/filepath"
 	"reflect"
 	"slices"
 	"testing"
+	"testing/fstest"
 	"time"
+
+	"github.com/trick77/ship/kit/migrate"
+	"github.com/trick77/ship/kit/sqlitex"
 )
 
 // testPatterns are n silent patterns in id order.
@@ -124,6 +132,71 @@ func TestPatterns(t *testing.T) {
 		if got, err := s.Patterns(t.Context(), ids); err != nil || len(got) != 0 {
 			t.Errorf("Patterns(%q) = %+v, %v, want none", ids, got, err)
 		}
+	}
+}
+
+func TestSetPatternsLastLine(t *testing.T) {
+	s := open(t)
+	ps := testPatterns(3)
+	for i := range ps {
+		ps[i].LastLineAt = now
+	}
+	addPatterns(t, s, ps...)
+	later := now.Add(time.Hour)
+	if err := s.SetPatternsLastLine(t.Context(), map[string]time.Time{ps[0].ID: later, ps[1].ID: now.Add(-time.Hour),
+		"unknown": later}); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.SetPatternsLastLine(t.Context(), nil); err != nil {
+		t.Errorf("of none: %v", err)
+	}
+	ps[0].LastLineAt = later
+	wantAllPatterns(t, s, ps...)
+	for since, want := range map[time.Time][]Pattern{now: ps, now.Add(time.Second): ps[:1], later: ps[:1], later.Add(time.Second): nil} {
+		if got, err := s.PatternsWithLinesSince(t.Context(), since); err != nil || !reflect.DeepEqual(got, want) {
+			t.Errorf("PatternsWithLinesSince(%v) = %+v, %v, want %+v", since, got, err, want)
+		}
+	}
+}
+
+// Of a pattern from before the column nobody knows its last line: it counts as just logged, not as long silent.
+func TestMigrateLastLine_existingRows(t *testing.T) {
+	dbPath := filepath.Join(t.TempDir(), "app.db")
+	db, err := sql.Open("sqlite3", sqlitex.DSN(dbPath))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = db.Close() }()
+	all, err := fs.Glob(migrationsFS, "migrations/*.sql")
+	if err != nil {
+		t.Fatal(err)
+	}
+	before := fstest.MapFS{}
+	for _, name := range all {
+		if path.Base(name) >= "0008" {
+			continue
+		}
+		script, err := migrationsFS.ReadFile(name)
+		if err != nil {
+			t.Fatal(err)
+		}
+		before[path.Base(name)] = &fstest.MapFile{Data: script}
+	}
+	if _, err := migrate.Up(t.Context(), db, before, migrate.Options{Dialect: migrate.SQLite}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(t.Context(), `INSERT INTO pattern (id, app, level, template, raw, first_seen)
+		VALUES ('a', 'flow', 'error', 't', 0, 1)`); err != nil {
+		t.Fatal(err)
+	}
+	begun := time.Now().Truncate(time.Second)
+	s, err := Open(t.Context(), dbPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = s.Close() }()
+	if ps, err := s.PatternsWithLinesSince(t.Context(), begun); err != nil || len(ps) != 1 {
+		t.Errorf("logged since the migration = %+v, %v, want the one there was", ps, err)
 	}
 }
 

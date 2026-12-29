@@ -20,6 +20,10 @@ const returnGrace = time.Hour
 // retention. Not for ever: each one counts for MaxPerApp.
 const decisionKept = 90 * 24 * time.Hour
 
+// maxUnsaved is how far a pattern's last line may run ahead of its row before Assign writes it itself: a crash before the
+// next Flush loses no more.
+const maxUnsaved = 24 * time.Hour
+
 // Candidate is what makes up a line's pattern before it has an ID.
 type Candidate struct {
 	App, Level, Template string
@@ -41,6 +45,8 @@ type Store interface {
 	AllPatterns(ctx context.Context) ([]store.Pattern, error)
 	// AddPatterns stores all or none and leaves known ones as they are.
 	AddPatterns(ctx context.Context, ps []store.Pattern) error
+	// SetPatternsLastLine records all or none; an id without a row is no error.
+	SetPatternsLastLine(ctx context.Context, last map[string]time.Time) error
 	// DeletePatterns deletes all or none but the muted ones and those done or known since decided, and returns the ids
 	// it deleted.
 	DeletePatterns(ctx context.Context, ids []string, decided time.Time) ([]string, error)
@@ -71,6 +77,8 @@ type share struct {
 type entry struct {
 	share
 	assigned time.Time // when a line last got this ID
+	lastLine time.Time // the newest line's own time, never after the clock at its arrival
+	saved    time.Time // the lastLine its row has
 	// returnsAfter is the time after which a line means that the problem is back, zero for one that is not done. It
 	// holds for the hub's clock too: an app's may run hours ahead.
 	returnsAfter time.Time
@@ -85,7 +93,7 @@ func NewRegistry(ctx context.Context, st Store, now func() time.Time) (*Registry
 	r := &Registry{st: st, now: now, known: make(map[string]entry, len(rows)), count: map[share]int{}}
 	at := now()
 	for _, p := range rows {
-		e := entry{share: share{p.App, p.Level != ""}, assigned: at}
+		e := entry{share: share{p.App, p.Level != ""}, assigned: at, lastLine: p.LastLineAt, saved: p.LastLineAt}
 		if p.State() == store.StateDone {
 			e.returnsAfter = p.DoneAt.Add(returnGrace)
 		}
@@ -116,9 +124,10 @@ func (r *Registry) Assign(ctx context.Context, cands []Candidate) ([]string, err
 	defer r.mu.Unlock()
 	now := r.now()
 	var rows []store.Pattern
-	added := map[string]bool{}  // the ids in rows
+	added := map[string]int{}   // the ids in rows, and where
 	addedPer := map[share]int{} // the overflow ones left out
 	var returned []string
+	overdue := map[string]time.Time{} // the last lines too far ahead of their rows
 	// seen reports whether id, the one of a line at a time, needs no new row.
 	seen := func(id string, at time.Time) bool {
 		if e, ok := r.known[id]; ok {
@@ -126,17 +135,27 @@ func (r *Registry) Assign(ctx context.Context, cands []Candidate) ([]string, err
 				returned = append(returned, id)
 			}
 			e.assigned = now
+			if at = earlier(at, now); at.After(e.lastLine) {
+				e.lastLine = at
+				if at.Sub(e.saved) > maxUnsaved {
+					overdue[id] = at
+				}
+			}
 			r.known[id] = e
 			return true
 		}
-		return added[id]
+		i, ok := added[id]
+		if at = earlier(at, now); ok && at.After(rows[i].LastLineAt) {
+			rows[i].LastLineAt = at
+		}
+		return ok
 	}
 	for i, c := range cands {
 		if seen(ids[i], c.Time) {
 			continue
 		}
 		row := store.Pattern{ID: ids[i], App: c.App, Level: c.Level, Template: c.Template, Raw: c.Raw, FirstSeen: now,
-			Silent: c.Arrival.Silent}
+			LastLineAt: earlier(c.Time, now), Silent: c.Arrival.Silent}
 		if c.Arrival.Known {
 			row.KnownAt = &now
 		}
@@ -146,11 +165,12 @@ func (r *Registry) Assign(ctx context.Context, cands []Candidate) ([]string, err
 			if seen(ids[i], c.Time) {
 				continue
 			}
-			row = store.Pattern{ID: ids[i], App: c.App, Template: OverflowTemplate, FirstSeen: now, Silent: true}
+			row = store.Pattern{ID: ids[i], App: c.App, Template: OverflowTemplate, FirstSeen: now,
+				LastLineAt: earlier(c.Time, now), Silent: true}
 		} else {
 			addedPer[of]++
 		}
-		added[row.ID] = true
+		added[row.ID] = len(rows)
 		rows = append(rows, row)
 	}
 	if len(returned) > 0 {
@@ -161,6 +181,9 @@ func (r *Registry) Assign(ctx context.Context, cands []Candidate) ([]string, err
 			r.setReturnsAfter(id, time.Time{})
 		}
 	}
+	if err := r.saveLastLines(ctx, overdue); err != nil {
+		return nil, err
+	}
 	if len(rows) == 0 {
 		return ids, nil
 	}
@@ -168,9 +191,46 @@ func (r *Registry) Assign(ctx context.Context, cands []Candidate) ([]string, err
 		return nil, err
 	}
 	for _, p := range rows {
-		r.add(p.ID, entry{share: share{p.App, p.Level != ""}, assigned: now})
+		r.add(p.ID, entry{share: share{p.App, p.Level != ""}, assigned: now, lastLine: p.LastLineAt,
+			saved: p.LastLineAt})
 	}
 	return ids, nil
+}
+
+func earlier(a, b time.Time) time.Time {
+	if a.Before(b) {
+		return a
+	}
+	return b
+}
+
+// Flush writes the last lines the rows do not have yet. On an error they are written by the next one.
+func (r *Registry) Flush(ctx context.Context) error {
+	r.mu.Lock()
+	defer r.mu.Unlock()
+	last := map[string]time.Time{}
+	for id, e := range r.known {
+		if e.lastLine.After(e.saved) {
+			last[id] = e.lastLine
+		}
+	}
+	return r.saveLastLines(ctx, last)
+}
+
+// saveLastLines writes these last lines of known IDs. The caller holds mu.
+func (r *Registry) saveLastLines(ctx context.Context, last map[string]time.Time) error {
+	if len(last) == 0 {
+		return nil
+	}
+	if err := r.st.SetPatternsLastLine(ctx, last); err != nil {
+		return err
+	}
+	for id, at := range last {
+		e := r.known[id]
+		e.saved = at
+		r.known[id] = e
+	}
+	return nil
 }
 
 // SetState puts a pattern into a state, with the Store's errors.
@@ -222,12 +282,24 @@ func (r *Registry) Prune(ctx context.Context, alive func(context.Context) ([]str
 		living[id] = true
 	}
 
+	return r.deleteDead(ctx, func(id string, e entry) bool { return !living[id] && e.assigned.Before(started) })
+}
+
+// PruneBefore is Prune by the patterns' own last lines, for when the log store cannot say which have lines: it deletes
+// those whose last line is older than before, and spares what Prune spares.
+func (r *Registry) PruneBefore(ctx context.Context, before time.Time) (int, error) {
+	return r.deleteDead(ctx, func(_ string, e entry) bool { return e.lastLine.Before(before) })
+}
+
+// deleteDead deletes the patterns that are dead, but the overflow ones, those assigned within pruneGrace and those
+// DeletePatterns leaves. It returns how many.
+func (r *Registry) deleteDead(ctx context.Context, isDead func(id string, e entry) bool) (int, error) {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	oldest := r.now().Add(-pruneGrace)
 	var dead []string
 	for id, e := range r.known {
-		if !living[id] && e.assigned.Before(started) && e.assigned.Before(oldest) && id != Overflow(e.app) {
+		if isDead(id, e) && e.assigned.Before(oldest) && id != Overflow(e.app) {
 			dead = append(dead, id)
 		}
 	}

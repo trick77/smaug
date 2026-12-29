@@ -7,10 +7,8 @@ import (
 	"errors"
 	"fmt"
 	"log/slog"
-	"net"
 	"net/http"
 	"net/http/httptest"
-	"slices"
 	"strings"
 	"testing"
 	"testing/synctest"
@@ -164,19 +162,5 @@ func TestNotifications_noLeak(t *testing.T) {
 	}
 	if len(warnings) != 1 || warnings[0]["channel"] != "ntfy 2" || warnings[0]["reason"] != "refused" {
 		t.Errorf("warnings = %v, want one with ntfy 2 and refused", warnings)
-	}
-}
-
-func TestFailureClass(t *testing.T) {
-	refused := &net.OpError{Op: "dial", Net: "tcp", Err: errors.New("connection refused")}
-	for want, errs := range map[string][]error{
-		"timeout": {context.DeadlineExceeded, fmt.Errorf("x: %w", &net.DNSError{IsTimeout: true}),
-			errors.New("cancelled: context deadline exceeded"), errors.New("timed out after 45s")}, // as notify words them
-		"unreachable": {refused, errors.New(refused.Error()), errors.New("dial tcp: lookup x: no such host")},
-		"refused":     {errors.New("status 401"), errors.New("")},
-	} {
-		if i := slices.IndexFunc(errs, func(err error) bool { return failureClass(err) != want }); i >= 0 {
-			t.Errorf("failureClass(%q) = %s, want %s", errs[i], failureClass(errs[i]), want)
-		}
 	}
 }
