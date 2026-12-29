@@ -159,13 +159,15 @@ export function useDecisions(loaded: ReturnType<typeof useLoad<ProblemList>>) {
     problemsChanged();
     const { data, loading, retry } = latest.current.loaded;
     // An answer under way, or one that came meanwhile, may be from before the
-    // decision or from after it.
+    // decision or from after it. One that came back gets another since, which
+    // only the hub knows.
     if (
       loading ||
       data !== from ||
       from.truncated ||
       from.uncounted ||
-      decided.problem.state === "done"
+      decided.problem.state === "done" ||
+      decided.problem.doneAt
     ) {
       retry();
       return true;
