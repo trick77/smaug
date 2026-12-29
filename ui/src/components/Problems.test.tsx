@@ -17,6 +17,7 @@ import {
   type ProblemList,
 } from "../api/client";
 import { useLoad } from "../load";
+import { optionsOf, pick } from "../test/combobox";
 import { minutesAgo, problem, problemList } from "../test/problems";
 import { Problems, trendOf, useDecisions } from "./Problems";
 
@@ -201,13 +202,12 @@ test("five apps first with all they have, then all", async () => {
   expect(blocks()).toHaveLength(5);
   expect(screen.queryByText(msg("p5 42"))).toBeNull();
 
-  const app = screen.getByRole("combobox", { name: "App" });
-  expect([...app.children].map((o) => o.textContent)).toEqual([
+  expect(optionsOf("App")).toEqual([
     "All apps",
     ...sixApps().map((p) => p.app),
   ]);
   // One of the hidden apps, by itself.
-  fireEvent.change(app, { target: { value: "app5" } });
+  pick("App", "app5");
   expect(title()).toBe("1 new problem in app5");
   expect(linesIn(document)).toEqual(["p5 42"]);
   expect(screen.queryByRole("button", { name: /^Show / })).toBeNull();
@@ -625,9 +625,7 @@ test("the toast leaves after ten seconds", async () => {
     await act(async () => vi.advanceTimersByTimeAsync(9_000));
     expect(screen.getByRole("status")).toBeInTheDocument();
     // The page drawn again does not start them anew.
-    fireEvent.change(screen.getByRole("combobox", { name: "App" }), {
-      target: { value: "netra" },
-    });
+    act(() => fireEvent.click(screen.getByRole("combobox", { name: "App" })));
     await act(async () => vi.advanceTimersByTimeAsync(1_500));
     expect(screen.queryByRole("status")).toBeNull();
   } finally {
@@ -960,13 +958,8 @@ test("the list of all groups holds a done one too, Ungroup ends it", async () =>
     within(entry).getByRole("link", { name: "View lines" }),
   ).toHaveAttribute("href", "/logs?field=pattern%3Dg&range=7d");
 
-  const app = screen.getByRole("combobox", { name: "App" });
-  expect([...app.children].map((o) => o.textContent)).toEqual([
-    "All apps",
-    "flow",
-    "netra",
-  ]);
-  fireEvent.change(app, { target: { value: "netra" } });
+  expect(optionsOf("App")).toEqual(["All apps", "flow", "netra"]);
+  pick("App", "netra");
   expect(group("Groups")).toHaveTextContent("Groups (1)");
   expect(first).not.toBeInTheDocument();
 

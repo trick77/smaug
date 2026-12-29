@@ -17,6 +17,7 @@ import {
   type AppStats,
   type LogHistogram,
 } from "../api/client";
+import { pick } from "../test/combobox";
 import { minutesAgo, problem, problemList } from "../test/problems";
 import { OverviewPage } from "./Overview";
 
@@ -343,9 +344,7 @@ test("the table counts each app's new problems and leads to them", async () => {
   );
   expect(Object.fromEntries(url())).toEqual({ range: "7d", app: "netra" });
   expect(screen.getByText("2 new problems in netra")).toBeInTheDocument();
-  fireEvent.change(screen.getByRole("combobox", { name: "App" }), {
-    target: { value: "" },
-  });
+  pick("App", "");
   expect(url().has("app")).toBe(false);
 });
 

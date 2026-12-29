@@ -20,6 +20,7 @@ import {
   type LogPage,
   type ProblemRef,
 } from "../api/client";
+import { optionsOf, pick as choose } from "../test/combobox";
 import { LogsPage } from "./Logs";
 
 vi.mock("../api/client", () => ({
@@ -112,8 +113,9 @@ function deferred<T>() {
 
 const rows = () => screen.getAllByRole("button", { expanded: false });
 const select = (name: string) => screen.getByRole("combobox", { name });
-const choose = (name: string, value: string) =>
-  fireEvent.change(select(name), { target: { value } });
+// facetsIn waits until the lists offer what the facets named.
+const facetsIn = () =>
+  waitFor(() => expect(optionsOf("App").length).toBeGreaterThan(1));
 const button = (name: string) => screen.getByRole("button", { name });
 const url = () => new URLSearchParams(window.location.search);
 const lastQuery = () => logs.mock.lastCall![0];
@@ -378,7 +380,7 @@ test("selects apply at once, the search on submit; back returns", async () => {
   choose("Time range", "1h");
   expect(url().has("range")).toBe(false);
   choose("Stream", "stderr");
-  await screen.findByRole("option", { name: "netra" });
+  await facetsIn();
   choose("Container", "netra");
   choose("App", "trakk");
   choose("Host", "nas");
@@ -488,13 +490,8 @@ test("ownapp from the URL filters list and histogram until its chip goes", async
 
 test("the App select filters by an app of the facets", async () => {
   open();
-  await screen.findByRole("option", { name: "trakk" });
-  const options = within(select("App")).getAllByRole("option");
-  expect(options.map((o) => o.textContent)).toEqual([
-    "All apps",
-    "flow",
-    "trakk",
-  ]);
+  await facetsIn();
+  expect(optionsOf("App")).toEqual(["All apps", "flow", "trakk"]);
   choose("App", "trakk");
   expect(window.location.search).toBe("?ownapp=trakk");
   expect(lastQuery()).toMatchObject({ ownapp: "trakk", app: "" });
@@ -507,23 +504,24 @@ test("the App select filters by an app of the facets", async () => {
 
 test("an old link's app shows in the select until another choice", async () => {
   open("/?app=x");
-  await screen.findByRole("option", { name: "flow" });
+  const old = "x (app or container)";
+  await waitFor(() =>
+    expect(optionsOf("App")).toEqual(["All apps", old, "flow", "trakk"]),
+  );
   expect(select("App")).toHaveDisplayValue("x (app or container)");
   expect(button("Remove filter app or container x")).toBeInTheDocument();
   expect(lastQuery()).toMatchObject({ app: "x", ownapp: "" });
 
   // Choosing it again is no other search.
   const calls = logs.mock.calls.length;
-  fireEvent.change(select("App"));
+  choose("App", old);
   expect(window.location.search).toBe("?app=x");
   expect(logs).toHaveBeenCalledTimes(calls);
 
   choose("App", "flow");
   expect(window.location.search).toBe("?ownapp=flow");
   expect(lastQuery()).toMatchObject({ app: "", ownapp: "flow" });
-  expect(
-    screen.queryByRole("option", { name: "x (app or container)" }),
-  ).toBeNull();
+  expect(optionsOf("App")).toEqual(["All apps", "flow", "trakk"]);
 
   act(() => {
     window.history.replaceState(null, "", "/?app=x&ownapp=flow");
@@ -666,15 +664,11 @@ test("a failed Load older keeps the list and the button", async () => {
 
 test("the facets fill the selects; a selected value stays", async () => {
   open("/?host=gone");
-  await screen.findByRole("option", { name: "nas" });
-  const options = (name: string) =>
-    within(select(name))
-      .getAllByRole("option")
-      .map((o) => o.textContent);
-  expect(options("Host")).toEqual(["All hosts", "gone", "nas", "web1"]);
+  await facetsIn();
+  expect(optionsOf("Host")).toEqual(["All hosts", "gone", "nas", "web1"]);
   expect(select("Host")).toHaveValue("gone");
-  expect(options("Container")).toEqual(["All containers", "netra"]);
-  expect(options("App")).toEqual(["All apps", "flow", "trakk"]);
+  expect(optionsOf("Container")).toEqual(["All containers", "netra"]);
+  expect(optionsOf("App")).toEqual(["All apps", "flow", "trakk"]);
 
   // Failed facets leave the options and the list alone.
   facets.mockRejectedValue(new Error("log store unavailable"));
@@ -682,7 +676,7 @@ test("the facets fill the selects; a selected value stays", async () => {
   choose("Time range", "24h");
   expect(await screen.findByText("1 line")).toBeInTheDocument();
   expect(screen.queryByRole("alert")).toBeNull();
-  expect(options("Host")).toEqual(["All hosts", "gone", "nas", "web1"]);
+  expect(optionsOf("Host")).toEqual(["All hosts", "gone", "nas", "web1"]);
 });
 
 test("the facets are asked for again with the range or Refresh only", async () => {
@@ -695,17 +689,17 @@ test("the facets are asked for again with the range or Refresh only", async () =
 
   choose("Time range", "24h");
   expect(facets).toHaveBeenCalledTimes(2);
-  await screen.findByRole("option", { name: "nas" });
+  await facetsIn();
   await act(async () =>
     late.resolve({ apps: [], hosts: ["old"], containers: [] }),
   );
-  expect(screen.queryByRole("option", { name: "old" })).toBeNull();
+  expect(optionsOf("Host")).toEqual(["All hosts", "nas", "web1"]);
 
   // The app names took too long: the known ones stay.
   facets.mockResolvedValueOnce({ apps: null, hosts: ["new"], containers: [] });
   fireEvent.click(button("Refresh"));
-  await screen.findByRole("option", { name: "new" });
-  expect(screen.getByRole("option", { name: "trakk" })).toBeInTheDocument();
+  await waitFor(() => expect(optionsOf("Host")).toEqual(["All hosts", "new"]));
+  expect(optionsOf("App")).toContain("trakk");
 
   // A failed request is made up for by the next search.
   await waitFor(() => expect(button("Refresh")).toBeEnabled());
@@ -897,7 +891,7 @@ test("late answers of an earlier search are dropped", async () => {
   choose("Level", "warn");
   choose("Level", "error");
   expect(await screen.findByText("current")).toBeInTheDocument();
-  await screen.findByRole("option", { name: "nas" });
+  await facetsIn();
   await act(async () => {
     first.resolve(page([line("late"), line("later")], { next: "n1" }));
     failing.reject(new Error("too late"));

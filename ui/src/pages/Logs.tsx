@@ -23,6 +23,7 @@ import {
   type LogQuery,
   type ProblemRef,
 } from "../api/client";
+import { Combobox } from "../components/Combobox";
 import { Empty } from "../components/Empty";
 import { ErrorNote } from "../components/ErrorNote";
 import { GroupDialog } from "../components/GroupDialog";
@@ -333,6 +334,16 @@ function Select({
   );
 }
 
+// Names is a filter whose names are many: one types to find one.
+function Names(props: Parameters<typeof Combobox>[0]) {
+  return (
+    <label className="field">
+      <span className="field-l">{props.label}</span>
+      <Combobox {...props} />
+    </label>
+  );
+}
+
 // named lists names as options, the selected one too when it did not log in
 // the range.
 function named(names: string[], selected: string) {
@@ -406,21 +417,21 @@ function FilterBar({
           options={ranges}
           onChange={(range) => set({ range, ...noFixedRange })}
         />
-        <Select
+        <Names
           label="App"
           value={filters.ownapp || (filters.app && looseApp)}
           all="All apps"
           options={appOptions(facets.apps ?? [], filters)}
           onChange={(ownapp) => ownapp !== looseApp && set({ ownapp, app: "" })}
         />
-        <Select
+        <Names
           label="Host"
           value={filters.host}
           all="All hosts"
           options={named(facets.hosts, filters.host)}
           onChange={(host) => set({ host })}
         />
-        <Select
+        <Names
           label="Container"
           value={filters.container}
           all="All containers"
