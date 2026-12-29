@@ -11,6 +11,8 @@ import (
 	"time"
 
 	"github.com/trick77/ship/kit/env"
+
+	"github.com/trick77/smaug/internal/agentwire"
 )
 
 // Defaults.
@@ -29,6 +31,11 @@ const (
 	// minBufferMiB leaves room for some full batches; maxBufferMiB only keeps the bytes an int.
 	minBufferMiB = 8
 	maxBufferMiB = 1 << 20
+
+	DefaultBatchAge = agentwire.BatchAge
+	// Below a second it is a request per line again; above a minute a line would arrive later than the next hello.
+	minBatchAge = time.Second
+	maxBatchAge = time.Minute
 )
 
 // Config holds the agent's runtime settings.
@@ -45,6 +52,8 @@ type Config struct {
 	Backfill time.Duration
 	// Buffer is how many bytes of log lines are held while the hub does not take them.
 	Buffer int
+	// BatchAge is how long a line waits for others before its batch is sent.
+	BatchAge time.Duration
 	// JournalDir is the host's systemd journal, "" = not read.
 	JournalDir string
 }
@@ -63,6 +72,7 @@ func LoadWith(lookup func(string) string, stat func(string) (fs.FileInfo, error)
 		HostnameFile: r.String("AGENT_HOSTNAME_FILE", DefaultHostnameFile),
 		Backfill:     backfill(r, "AGENT_BACKFILL"),
 		Buffer:       buffer(r, "AGENT_BUFFER_MIB"),
+		BatchAge:     batchAge(r, "AGENT_BATCH_AGE"),
 		JournalDir:   journalDir(r, "AGENT_JOURNAL_DIR", stat),
 	}
 	return cfg, r.Err()
@@ -112,6 +122,15 @@ func buffer(r *env.Reader, name string) int {
 		return 0
 	}
 	return n << 20
+}
+
+// batchAge reads a duration from minBatchAge to maxBatchAge.
+func batchAge(r *env.Reader, name string) time.Duration {
+	d := r.Duration(name, DefaultBatchAge)
+	if d < minBatchAge || d > maxBatchAge {
+		r.Fail("%s: %s is not between %s and %s", name, d, minBatchAge, maxBatchAge)
+	}
+	return d
 }
 
 // hubURL reads the required hub URL: http(s), a host, no path beyond "/", no query; a trailing slash is dropped.

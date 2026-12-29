@@ -68,7 +68,7 @@ func TestLoad_journalDir(t *testing.T) {
 func TestLoad(t *testing.T) {
 	cfg, err := load(nil)
 	want := Config{HubURL: "https://logs.example.com", Token: "agt_topsecret", Sockets: []string{DefaultSocket},
-		HostnameFile: DefaultHostnameFile, Backfill: 24 * time.Hour, Buffer: 64 << 20}
+		HostnameFile: DefaultHostnameFile, Backfill: 24 * time.Hour, Buffer: 64 << 20, BatchAge: 5 * time.Second}
 	if err != nil || !reflect.DeepEqual(cfg, want) {
 		t.Errorf("Load = %+v, %v, want %+v", cfg, err, want)
 	}
@@ -79,6 +79,12 @@ func TestLoad(t *testing.T) {
 	cfg, err = load(map[string]string{"AGENT_SOCKETS": "/a.sock,/b.sock"})
 	if err != nil || !reflect.DeepEqual(cfg.Sockets, []string{"/a.sock", "/b.sock"}) {
 		t.Errorf("two sockets = %q, %v", cfg.Sockets, err)
+	}
+	for value, want := range map[string]time.Duration{"1s": time.Second, "2s": 2 * time.Second, "1m": time.Minute} {
+		cfg, err = load(map[string]string{"AGENT_BATCH_AGE": value})
+		if err != nil || cfg.BatchAge != want {
+			t.Errorf("batch age %s = %s, %v", value, cfg.BatchAge, err)
+		}
 	}
 }
 
@@ -94,6 +100,8 @@ func TestLoad_faults(t *testing.T) {
 		"backfill":        {"AGENT_BACKFILL", "-1h", "negative"},
 		"small buffer":    {"AGENT_BUFFER_MIB", "7", "not between 8 and"},
 		"huge buffer":     {"AGENT_BUFFER_MIB", "99999999999999", "not between 8 and"},
+		"short batch age": {"AGENT_BATCH_AGE", "500ms", "not between 1s and"},
+		"long batch age":  {"AGENT_BATCH_AGE", "2m", "not between 1s and"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			_, err := load(map[string]string{tc.key: tc.value})
