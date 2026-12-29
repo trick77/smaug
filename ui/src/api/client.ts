@@ -108,6 +108,21 @@ export type Problem = {
   // Its lines in the last 24 hours, and the same per half hour, oldest first.
   count: number;
   hits: number[];
+  // A group stands for other problems merged into it, members is how many.
+  group: boolean;
+  members: number;
+  // The template's last word is only where the message was cut off.
+  cut: boolean;
+};
+
+// GroupResult is a group, or the one a dry run would make.
+export type GroupResult = {
+  id: string;
+  template: string;
+  members: number;
+  // Not always the problem's it was made from: the group may be a problem that
+  // was there already.
+  state: ProblemState;
 };
 
 export type ProblemList = {
@@ -118,7 +133,9 @@ export type ProblemList = {
   // Nobody can tell whether these are errors.
   noLevel: Problem[];
   ignored: Problem[];
-  // The one asked for, whatever its state; null when there is none.
+  // The id asked for, "" without one, and its problem, whatever its state: the
+  // group's when it is merged into one, null when there is none.
+  askedId: string;
   asked: Problem | null;
   // There are more than the hub lists.
   truncated: boolean;
@@ -288,6 +305,26 @@ export async function setProblemState(
     headers: { "Content-Type": "application/json" },
     body: JSON.stringify({ state, ...returned }),
   });
+}
+
+// groupProblem merges the problems that differ from this one only in some words
+// of its template, given by their index when it is split at its spaces. A dry
+// run only says what that would make.
+export async function groupProblem(
+  id: string,
+  words: number[],
+  dryRun: boolean,
+): Promise<GroupResult> {
+  const res = await send(`/problems/${encodeURIComponent(id)}/group`, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ words, dryRun }),
+  });
+  return (await res.json()) as GroupResult;
+}
+
+export async function ungroupProblem(id: string): Promise<void> {
+  await send(`/problems/${encodeURIComponent(id)}/group`, { method: "DELETE" });
 }
 
 // getLogHistogram counts all lines of a search, over exactly its range.

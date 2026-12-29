@@ -11,6 +11,8 @@ import {
 
 import {
   setProblemState,
+  ungroupProblem,
+  type GroupResult,
   type Problem,
   type ProblemList,
   type ProblemState,
@@ -22,6 +24,7 @@ import { Link, logsUrl } from "../router";
 import { sum } from "../stats";
 import { Dot } from "./Dot";
 import { ErrorNote } from "./ErrorNote";
+import { GroupDialog, problemsText } from "./GroupDialog";
 import { RelTime, spanSince, useNow } from "./RelTime";
 import { Sparkline } from "./Sparkline";
 import { Template } from "./Template";
@@ -140,6 +143,46 @@ const said: Record<ProblemState, string> = {
 // problem is as it was before.
 type Decided = { problem: Problem; to: ProblemState };
 
+// Notice is what a toast says, and how to take back what it is about.
+type Notice = {
+  // Another notice is another toast, with its own ten seconds.
+  key: string;
+  text: string;
+  undo?: () => Promise<void>;
+  // The decision it is about, none for a grouping.
+  decided?: Decided;
+};
+
+function decidedNotice(decided: Decided): Notice {
+  const { problem, to } = decided;
+  const { id, state, doneAt, since } = problem;
+  return {
+    decided,
+    key: `${id} ${to}`,
+    text:
+      state === "ignored" && to === "known"
+        ? "No longer ignored."
+        : to === "done"
+          ? `${said.done} ${ifBack(problem)}`
+          : said[to],
+    undo: () =>
+      state === "new" && doneAt
+        ? setProblemState(id, state, { doneAt, returnedAt: since })
+        : setProblemState(id, state),
+  };
+}
+
+const groupedNotice = ({ id, members }: GroupResult): Notice => ({
+  key: `${id} grouped`,
+  text: `Grouped ${problemsText(members)}.`,
+  undo: () => ungroupProblem(id),
+});
+
+const ungroupedNotice = ({ id }: Problem): Notice => ({
+  key: `${id} ungrouped`,
+  text: "Ungrouped.",
+});
+
 // useDecisions lays the decisions over the loaded problems, until other data
 // comes. Where the browser cannot know where a row goes, it loads again.
 export function useDecisions(loaded: ReturnType<typeof useLoad<ProblemList>>) {
@@ -184,6 +227,11 @@ export function useDecisions(loaded: ReturnType<typeof useLoad<ProblemList>>) {
     setTaken((t) => t && { ...t, list: t.list.filter((d) => d !== decided) });
     if (now.loading || !list.includes(decided)) now.retry();
   };
+  // regrouped loads again: only the hub knows a group's rows.
+  const regrouped = () => {
+    problemsChanged();
+    latest.current.loaded.retry();
+  };
   return {
     ...loaded,
     data:
@@ -193,6 +241,7 @@ export function useDecisions(loaded: ReturnType<typeof useLoad<ProblemList>>) {
     answer,
     decide,
     undo,
+    regrouped,
   };
 }
 
@@ -201,7 +250,10 @@ function Item({
   data,
   stale,
   marked,
+  grouped,
   onDecided,
+  onUngrouped,
+  onGroup,
 }: {
   problem: Problem;
   // The answer it is from.
@@ -209,32 +261,44 @@ function Item({
   stale: boolean;
   // The one a link asked for.
   marked: boolean;
+  // It went into a group since data.
+  grouped: boolean;
   // Answers whether the problems are loaded again.
   onDecided: (decided: Decided) => boolean;
+  onUngrouped: () => void;
+  // Asks which words of it vary.
+  onGroup: () => void;
 }) {
   const [sending, setSending] = useState(false);
-  // The answer it was decided in, when the next one is asked for: until that is
+  // The answer it was changed in, when the next one is asked for: until that is
   // there the buttons wait.
-  const [decidedIn, setDecidedIn] = useState<ProblemList>();
-  const [failure, setFailure] = useState<{ action: Action; error: Error }>();
+  const [changedIn, setChangedIn] = useState<ProblemList>();
+  const [failure, setFailure] = useState<{ action?: Action; error: Error }>();
   const item = useRef<HTMLLIElement>(null);
   useEffect(() => {
     if (marked) item.current?.scrollIntoView?.({ block: "center" });
   }, [marked]);
 
-  const decide = async (action: Action) => {
+  // Without a decision the group is ended.
+  const save = async (action?: Action) => {
     setSending(true);
     setFailure(undefined);
     try {
-      await setProblemState(p.id, action.to);
-      if (onDecided({ problem: p, to: action.to })) setDecidedIn(data);
+      if (action) {
+        await setProblemState(p.id, action.to);
+        if (onDecided({ problem: p, to: action.to })) setChangedIn(data);
+      } else {
+        await ungroupProblem(p.id);
+        setChangedIn(data);
+        onUngrouped();
+      }
     } catch (err) {
       setFailure({ action, error: toError(err) });
     } finally {
       setSending(false);
     }
   };
-  const busy = sending || (stale && decidedIn === data);
+  const busy = sending || (stale && (grouped || changedIn === data));
   const back = p.state === "new" && p.doneAt;
   return (
     <li ref={item} className={marked ? "pb marked" : "pb"}>
@@ -255,8 +319,18 @@ function Item({
               </span>
             )}
             {p.state === "done" && <span className="tag">done</span>}
+            {p.group && (
+              <span className="tag">
+                Group of {p.members.toLocaleString("en-US")}
+              </span>
+            )}
           </div>
           <p className="pb-msg">{p.line || <Template text={p.template} />}</p>
+          {p.group && p.line && (
+            <p className="pb-tpl">
+              <Template text={p.template} />
+            </p>
+          )}
           <Facts problem={p} uncounted={data.uncounted} />
         </div>
         <Sparkline
@@ -278,19 +352,41 @@ function Item({
               className="btn btn-s"
               title={action.title}
               disabled={busy}
-              onClick={() => void decide(action)}
+              onClick={() => void save(action)}
             >
               {action.label}
             </button>
           ))}
+          {p.state !== "done" && (
+            <button
+              type="button"
+              className="btn btn-s"
+              title="Merge problems that differ only in words you pick."
+              disabled={busy}
+              onClick={onGroup}
+            >
+              Group similar
+            </button>
+          )}
+          {p.group && (
+            <button
+              type="button"
+              className="btn btn-s"
+              title="Its problems stand alone again."
+              disabled={busy}
+              onClick={() => void save()}
+            >
+              Ungroup
+            </button>
+          )}
         </div>
       </div>
       {failure && (
         <div className="pb-error">
           <ErrorNote
-            label={`Could not save “${failure.action.label}”`}
+            label={`Could not save “${failure.action?.label ?? "Ungroup"}”`}
             error={failure.error}
-            onRetry={() => void decide(failure.action)}
+            onRetry={() => void save(failure.action)}
           />
         </div>
       )}
@@ -327,56 +423,48 @@ function Group({
   );
 }
 
-// Toast says what a click did and takes it back.
+// Toast says what a click did and takes it back where that is possible.
 function Toast({
-  decided,
+  notice: { text, undo },
   onUndone,
   onClose,
 }: {
-  decided: Decided;
+  notice: Notice;
   onUndone: () => void;
   onClose: () => void;
 }) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<Error>();
-  const { problem, to } = decided;
   useEffect(() => {
     // A failed undo stays until it is read.
     if (busy || error) return;
     const timer = window.setTimeout(onClose, toastMs);
     return () => window.clearTimeout(timer);
   }, [busy, error, onClose]);
-  const undo = async () => {
+  const takeBack = async (undo: () => Promise<void>) => {
     setBusy(true);
     setError(undefined);
     try {
-      const { id, state, doneAt, since } = problem;
-      if (state === "new" && doneAt)
-        await setProblemState(id, state, { doneAt, returnedAt: since });
-      else await setProblemState(id, state);
+      await undo();
       onUndone();
     } catch (err) {
       setError(toError(err));
       setBusy(false);
     }
   };
-  const text =
-    problem.state === "ignored" && to === "known"
-      ? "No longer ignored."
-      : to === "done"
-        ? `${said.done} ${ifBack(problem)}`
-        : said[to];
   return (
     <div className="toast" role="status">
       <span>{error ? `Could not undo: ${error.message}` : text}</span>
-      <button
-        type="button"
-        className="act"
-        disabled={busy}
-        onClick={() => void undo()}
-      >
-        {error ? "Try again" : "Undo"}
-      </button>
+      {undo && (
+        <button
+          type="button"
+          className="act"
+          disabled={busy}
+          onClick={() => void takeBack(undo)}
+        >
+          {error ? "Try again" : "Undo"}
+        </button>
+      )}
       {error && (
         <button type="button" className="act" onClick={onClose}>
           Close
@@ -390,7 +478,17 @@ const headline = (n: number, app: string) =>
   `${n || "No"} new ${n === 1 ? "problem" : "problems"}${app ? ` in ${app}` : ""}`;
 
 export function Problems({
-  problems: { data, answer, stale, loading, error, retry, decide, undo },
+  problems: {
+    data,
+    answer,
+    stale,
+    loading,
+    error,
+    retry,
+    decide,
+    undo,
+    regrouped,
+  },
   app,
   asked,
   onApp,
@@ -407,9 +505,13 @@ export function Problems({
 }) {
   // What was chosen for an app's list; another app's starts short again.
   const [choice, setChoice] = useState<{ app: string; full: boolean }>();
-  const [decided, setDecided] = useState<Decided>();
+  const [notice, setNotice] = useState<Notice>();
+  // The one whose words are being picked.
+  const [grouping, setGrouping] = useState<Problem>();
+  // The last one that went into a group, and the answer it was listed in.
+  const [grouped, setGrouped] = useState<{ id: string; in?: ProblemList }>();
   // The same function every time: a new one would start the ten seconds again.
-  const closeToast = useCallback(() => setDecided(undefined), []);
+  const closeToast = useCallback(() => setNotice(undefined), []);
 
   const of = (list: Problem[]) =>
     app ? list.filter((p) => p.app === app) : list;
@@ -419,18 +521,29 @@ export function Problems({
     noLevel: of(data.noLevel),
     ignored: of(data.ignored),
   };
-  const has = (list: Problem[]) => list.some((p) => p.id === asked);
+  // An earlier answer may be to another link, or to none.
+  const answered = !!asked && data?.askedId === asked;
+  const single = answered ? data.asked : null;
+  // A link to a problem merged into a group since leads to the group.
+  const target = single?.id ?? asked;
+  const has = (list: Problem[]) => list.some((p) => p.id === target);
   const row = (p: Problem) => (
     <Item
       key={p.id}
       problem={p}
       data={answer!}
       stale={stale}
-      marked={p.id === asked}
+      marked={p.id === target}
+      grouped={grouped?.id === p.id && grouped.in === answer}
       onDecided={(d) => {
-        setDecided(d);
+        setNotice(decidedNotice(d));
         return decide(d, answer!);
       }}
+      onUngrouped={() => {
+        setNotice(ungroupedNotice(p));
+        regrouped();
+      }}
+      onGroup={() => setGrouping(p)}
     />
   );
   const names = new Set(
@@ -443,13 +556,11 @@ export function Problems({
 
   // One a link asks for is in view wherever it is listed, else by itself.
   const listed = lists && Object.values(lists).some(has);
-  // An earlier answer may be to another link, or to none.
-  const single = data?.asked?.id === asked ? data.asked : null;
-  const gone = !single && !stale;
+  const gone = answered && !single && !stale;
   const full =
     choice?.app === app
       ? choice.full
-      : !!lists && lists.fresh.findIndex((p) => p.id === asked) >= shownFirst;
+      : !!lists && lists.fresh.findIndex((p) => p.id === target) >= shownFirst;
   const groups =
     lists &&
     lists.known.length + lists.noLevel.length + lists.ignored.length > 0;
@@ -539,7 +650,7 @@ export function Problems({
       )}
       {lists && groups && (
         // Another link opens another group.
-        <div className="panel pb-groups" key={asked}>
+        <div className="panel pb-groups" key={target}>
           <Group
             title="Known, still going on"
             sub="You have seen these, and they are still logged."
@@ -571,15 +682,29 @@ export function Problems({
           There are more than Smaug lists here. The Logs page finds them all.
         </p>
       )}
-      {decided && (
+      {grouping && (
+        <GroupDialog
+          key={grouping.id}
+          problem={grouping}
+          onGrouped={(result) => {
+            // Closed while it was saved, another one may be open by now.
+            setGrouping((open) => (open === grouping ? undefined : open));
+            setGrouped({ id: grouping.id, in: answer });
+            setNotice(groupedNotice(result));
+            regrouped();
+          }}
+          onClose={() => setGrouping(undefined)}
+        />
+      )}
+      {notice && (
         <Toast
-          // Another decision is another toast, with its own ten seconds.
-          key={`${decided.problem.id} ${decided.to}`}
-          decided={decided}
+          key={notice.key}
+          notice={notice}
           onUndone={() => {
-            // Another decision's toast may have come meanwhile.
-            setDecided((d) => (d === decided ? undefined : d));
-            undo(decided);
+            // Another notice's toast may have come meanwhile.
+            setNotice((n) => (n === notice ? undefined : n));
+            if (notice.decided) undo(notice.decided);
+            else regrouped();
           }}
           onClose={closeToast}
         />
