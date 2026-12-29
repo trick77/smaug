@@ -88,6 +88,25 @@ func (c *Client) AppStats(ctx context.Context, start, end time.Time, step time.D
 	return apps, nil
 }
 
+// AppNames returns the apps with lines in [start, end), named as in AppStat, sorted by name; of more than
+// maxStreamValues those with the most lines. It costs a scan of the range, where StreamValues reads an index.
+func (c *Client) AppNames(ctx context.Context, start, end time.Time) ([]string, error) {
+	if !start.Before(end) {
+		return nil, errors.New("log store: app names without a range")
+	}
+	// One more than wanted: lines without any name are a row too.
+	names, err := stats(ctx, c, Filter{Start: start, End: end}, nameApp,
+		fmt.Sprintf("by (%s) count() n | sort by (n desc) limit %d", quote(AppField), maxStreamValues+1),
+		func(line map[string]string) (string, error) { return line[AppField], nil })
+	if err != nil {
+		return nil, err
+	}
+	names = slices.DeleteFunc(names, func(name string) bool { return name == "" })
+	names = names[:min(len(names), maxStreamValues)]
+	slices.Sort(names)
+	return names, nil
+}
+
 // Total is the lines of one app or host by level.
 type Total struct {
 	Name   string

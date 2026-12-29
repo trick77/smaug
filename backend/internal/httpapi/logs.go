@@ -72,8 +72,7 @@ type logPage struct {
 
 // logFacets is GET /api/v1/logs/facets' answer: who logged in the range.
 type logFacets struct {
-	// Apps is the names apps give themselves; raw lines have only their container's. Null when finding them took too
-	// long.
+	// Apps is named as GET /api/v1/stats/apps names them. Null when finding them failed or took too long.
 	Apps       []string `json:"apps"`
 	Hosts      []string `json:"hosts"`
 	Containers []string `json:"containers"`
@@ -241,7 +240,7 @@ func (a *api) queryLogs(ctx context.Context, f logdb.Filter) ([]logdb.Record, er
 }
 
 func (a *api) getLogFacets(w http.ResponseWriter, r *http.Request) {
-	if a.d.LogStreamValues == nil || a.d.LogFieldValues == nil {
+	if a.d.LogStreamValues == nil || a.d.LogAppNames == nil {
 		httpx.WriteError(w, http.StatusServiceUnavailable, "no log store")
 		return
 	}
@@ -255,26 +254,32 @@ func (a *api) getLogFacets(w http.ResponseWriter, r *http.Request) {
 		httpx.WriteError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	type reader = func(ctx context.Context, field string, start, end time.Time) ([]string, error)
-	values := func(read reader, field string, timeout time.Duration) ([]string, error) {
+	values := func(timeout time.Duration, read func(context.Context) ([]string, error)) ([]string, error) {
 		ctx, cancel := context.WithTimeout(r.Context(), timeout)
 		defer cancel()
-		v, err := read(ctx, field, start, end)
+		v, err := read(ctx)
 		if err != nil {
 			return nil, err
 		}
 		return append([]string{}, v...), nil // not null in the answer
 	}
+	stream := func(field string) ([]string, error) {
+		return values(a.d.LogQueryTimeout, func(ctx context.Context) ([]string, error) {
+			return a.d.LogStreamValues(ctx, field, start, end)
+		})
+	}
 	var facets logFacets
-	if facets.Hosts, err = values(a.d.LogStreamValues, "host", a.d.LogQueryTimeout); err == nil {
-		facets.Containers, err = values(a.d.LogStreamValues, "container", a.d.LogQueryTimeout)
+	if facets.Hosts, err = stream("host"); err == nil {
+		facets.Containers, err = stream("container")
 	}
 	if err != nil {
 		a.logStoreDown(w, r, err)
 		return
 	}
 	// A scan of the range, unlike the two from the index: too slow a one must not cost their answer.
-	facets.Apps, err = values(a.d.LogFieldValues, logdb.AppField, min(a.d.LogQueryTimeout, appsTimeout))
+	facets.Apps, err = values(min(a.d.LogQueryTimeout, appsTimeout), func(ctx context.Context) ([]string, error) {
+		return a.d.LogAppNames(ctx, start, end)
+	})
 	if err != nil {
 		a.d.Log.WarnContext(r.Context(), "app names not read", logging.Err(err))
 	}

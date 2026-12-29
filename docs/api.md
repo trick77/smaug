@@ -52,8 +52,9 @@ A page never ends inside a timestamp, so it can be longer than `limit`.
 
 ## `GET /api/v1/logs/facets`
 
-What to filter by: `apps`, `hosts` and `containers` that logged in the range; `apps` is null when a long range takes too
-long to scan. Takes `since`, `start` and `end` as above.
+What to filter by: `apps`, `hosts` and `containers` that logged in the range. `apps` are named as `/stats/apps` names
+them, containers without the common log format and journal units too: filter by them with `ownapp`. It is null when a
+long range takes too long to scan. Takes `since`, `start` and `end` as above.
 
 ## `GET /api/v1/patterns`
 

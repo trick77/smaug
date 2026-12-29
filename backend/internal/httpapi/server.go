@@ -38,10 +38,10 @@ type Deps struct {
 	// Stopping is closed when the hub begins to shut down; nil is never. From then on no log batch waits for a place:
 	// its insert would outlast the drain.
 	Stopping <-chan struct{}
-	// QueryLogs, LogStreamValues and LogFieldValues read the log store. Without them their routes answer 503.
+	// QueryLogs, LogStreamValues and LogAppNames read the log store. Without them their routes answer 503.
 	QueryLogs       func(ctx context.Context, f logdb.Filter) ([]logdb.Record, error)
 	LogStreamValues func(ctx context.Context, field string, start, end time.Time) ([]string, error)
-	LogFieldValues  func(ctx context.Context, field string, start, end time.Time) ([]string, error)
+	LogAppNames     func(ctx context.Context, start, end time.Time) ([]string, error)
 	// Patterns gives each ingested line its pattern. Without it the agents' logs route answers 503, like without a log
 	// store.
 	Patterns *pattern.Registry
@@ -138,6 +138,7 @@ func New(d Deps) http.Handler {
 	apiMux.HandleFunc("POST /api/v1/settings/notifications/test", a.testNotifications)
 	apiMux.HandleFunc("GET /api/v1/problems", a.getProblems)
 	apiMux.HandleFunc("GET /api/v1/problems/count", a.countProblems)
+	apiMux.HandleFunc("GET /api/v1/problems/{id}", a.getProblem)
 	apiMux.HandleFunc("PUT /api/v1/problems/{id}/state", a.putProblemState)
 	apiMux.HandleFunc("POST /api/v1/problems/{id}/group", a.postProblemGroup)
 	apiMux.HandleFunc("DELETE /api/v1/problems/{id}/group", a.deleteProblemGroup)

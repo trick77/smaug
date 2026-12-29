@@ -315,6 +315,39 @@ func (a *api) countProblems(w http.ResponseWriter, r *http.Request) {
 	httpx.WriteJSON(w, http.StatusOK, map[string]int{"new": n})
 }
 
+// problemAnswer is GET /api/v1/problems/{id}'s answer: what a problemRow has without the log store.
+type problemAnswer struct {
+	ID       string             `json:"id"`
+	State    store.PatternState `json:"state"`
+	App      string             `json:"app"`
+	Level    string             `json:"level"` // "" without a known one
+	Template string             `json:"template"`
+	Cut      bool               `json:"cut"`
+	Group    bool               `json:"group"`
+	// Groupable is false for the overflow pattern: its lines have nothing in common, a grouping refuses it.
+	Groupable bool `json:"groupable"`
+}
+
+// getProblem answers the problem of a pattern id, for a member of a group the group. No read of the log store.
+func (a *api) getProblem(w http.ResponseWriter, r *http.Request) {
+	ps, err := a.d.Store.Patterns(r.Context(), []string{r.PathValue("id")})
+	if err == nil && len(ps) > 0 && ps[0].MergedInto != "" {
+		ps, err = a.d.Store.Patterns(r.Context(), []string{ps[0].MergedInto})
+	}
+	if err != nil {
+		failed(w, r, err)
+		return
+	}
+	if len(ps) == 0 {
+		httpx.WriteError(w, http.StatusNotFound, "no such problem")
+		return
+	}
+	p := ps[0]
+	httpx.WriteJSON(w, http.StatusOK, problemAnswer{ID: p.ID, State: p.State(), App: p.App, Level: p.Level,
+		Template: p.Template, Cut: pattern.Cut(p.Template), Group: p.GroupedAt != nil,
+		Groupable: p.ID != pattern.Overflow(p.App)})
+}
+
 // putProblemState sets what the owner made of a pattern.
 func (a *api) putProblemState(w http.ResponseWriter, r *http.Request) {
 	if a.d.Patterns == nil {

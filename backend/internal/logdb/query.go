@@ -23,7 +23,7 @@ import (
 const (
 	// maxResponse limits what an answer may take in memory.
 	maxResponse = 64 << 20
-	// maxStreamValues is how many values StreamValues asks for.
+	// maxStreamValues is how many values StreamValues and AppNames return at most.
 	maxStreamValues = 1000
 	// levelField holds an ECS line's severity.
 	levelField = "log.level"
@@ -186,11 +186,6 @@ func toRecord(line map[string]string) (Record, error) {
 // StreamValues returns the values the stream field has in lines of [start, end), sorted, at most maxStreamValues.
 func (c *Client) StreamValues(ctx context.Context, field string, start, end time.Time) ([]string, error) {
 	return c.values(ctx, "/select/logsql/stream_field_values", field, start, end)
-}
-
-// FieldValues is StreamValues for any field. It costs a scan of the range, where StreamValues reads an index.
-func (c *Client) FieldValues(ctx context.Context, field string, start, end time.Time) ([]string, error) {
-	return c.values(ctx, "/select/logsql/field_values", field, start, end)
 }
 
 // values asks path for field's values, "" (a line without the field) left out.
