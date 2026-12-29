@@ -17,6 +17,7 @@ import {
   type AppStats,
   type LogHistogram,
 } from "../api/client";
+import { forgetAll } from "../load";
 import { pick } from "../test/combobox";
 import { minutesAgo, problem, problemList } from "../test/problems";
 import { OverviewPage } from "./Overview";
@@ -88,7 +89,7 @@ function volume(): LogHistogram {
 
 function open(url = "/") {
   window.history.replaceState(null, "", url);
-  render(<OverviewPage />);
+  return render(<OverviewPage />);
 }
 
 const button = (name: string) => screen.getByRole("button", { name });
@@ -309,12 +310,97 @@ test("Refresh loads everything again and keeps the rows meanwhile", async () => 
   let answer!: (stats: AppStats) => void;
   apps.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
   fireEvent.click(button("Refresh"));
-  expect((await rowOf("netra")).closest(".stale")).not.toBeNull();
+  expect(button("Refresh")).toHaveClass("busy");
+  // Not dimmed: they answer the same question.
+  expect((await rowOf("netra")).closest(".stale")).toBeNull();
   await act(async () => answer(appStats([app("flow")])));
-  expect((await rowOf("flow")).closest(".stale")).toBeNull();
+  await rowOf("flow");
   expect(screen.queryByRole("link", { name: "netra" })).toBeNull();
   expect(problems).toHaveBeenCalledTimes(2);
   expect(system).toHaveBeenCalledTimes(2);
+});
+
+// A request that is not answered.
+const never = <T,>() => new Promise<T>(() => {});
+
+test("coming back shows the last answers at once, the decisions in them", async () => {
+  problems.mockResolvedValue(
+    problemList({
+      new: [problem("a", { template: "a 42" }), problem("b")],
+    }),
+  );
+  const { unmount } = open();
+  await rowOf("netra");
+  fireEvent.click(
+    within((await screen.findByText("a 42")).closest("li")!).getByRole(
+      "button",
+      { name: "Done" },
+    ),
+  );
+  await screen.findByText("1 new problem");
+  unmount();
+
+  apps.mockReturnValue(never());
+  problems.mockReturnValue(never());
+  open();
+  expect(screen.getByText("1 new problem")).toBeInTheDocument();
+  expect(screen.queryByText("a 42")).toBeNull();
+  expect(screen.getByRole("link", { name: "netra" })).toBeInTheDocument();
+  expect(screen.queryByText("Loading…")).toBeNull();
+  // It asks for newer ones meanwhile.
+  expect(apps).toHaveBeenCalledTimes(2);
+  expect(problems).toHaveBeenCalledTimes(2);
+});
+
+test("a decision that needs the hub leaves no last answer from before it", async () => {
+  problems.mockResolvedValue(
+    problemList({ new: [problem("a")], truncated: true }),
+  );
+  const { unmount } = open();
+  await screen.findByText("1 new problem");
+  problems.mockReturnValue(never());
+  fireEvent.click(button("Done"));
+  await waitFor(() => expect(problems).toHaveBeenCalledTimes(2));
+  unmount();
+  open();
+  expect(screen.queryByText("1 new problem")).toBeNull();
+  expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent(
+    /^Problems$/,
+  );
+});
+
+test("the placeholders have the last visit's rows and the table's head", async () => {
+  const height = vi
+    .spyOn(HTMLElement.prototype, "offsetHeight", "get")
+    .mockImplementation(function (this: HTMLElement) {
+      return this.matches(".pb-fresh") ? 321 : 0;
+    });
+  try {
+    const list = ["netra", "flow", "caddy"].map((name) => app(name));
+    apps.mockResolvedValue(appStats(list));
+    problems.mockResolvedValue(problemList({ new: [problem("a")] }));
+    const { unmount } = open("/?range=1h");
+    await rowOf("netra");
+    await screen.findByText("1 new problem");
+    unmount();
+    // The page is opened again: only the sizes are still there.
+    forgetAll();
+    expect(JSON.stringify(localStorage)).not.toContain("netra");
+
+    apps.mockReturnValue(never());
+    problems.mockReturnValue(never());
+    open("/?range=1h");
+    expect(section().querySelectorAll(".orow .skeleton")).toHaveLength(9);
+    expect(screen.getByText("vs. previous 1 h")).toBeInTheDocument();
+    expect(screen.getByText("Per 2 min")).toBeInTheDocument();
+    expect(document.querySelector<HTMLElement>(".pb-fresh")!.style.height).toBe(
+      "321px",
+    );
+    // There were no lists below.
+    expect(document.querySelector(".pb-groups")).toBeNull();
+  } finally {
+    height.mockRestore();
+  }
 });
 
 test("an earlier request's answer never replaces a newer one's", async () => {

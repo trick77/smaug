@@ -1,3 +1,6 @@
+import { renderHook, waitFor } from "@testing-library/react";
+
+import { useLoad } from "../load";
 import {
   ApiError,
   createApiToken,
@@ -342,9 +345,15 @@ test("a refused request says why", async () => {
 test("a 401 reloads the page and still throws", async () => {
   const reload = vi.fn();
   vi.stubGlobal("location", { ...window.location, reload });
+  const opened = () => renderHook(() => useLoad(async () => "x", 0, "kind"));
+  const page = opened();
+  await waitFor(() => expect(page.result.current.data).toBe("x"));
+  page.unmount();
   stubFetch(401, '{"error":"unauthorized"}');
   await expect(getMe()).rejects.toMatchObject({ status: 401 });
   expect(reload).toHaveBeenCalledTimes(1);
+  // The answers the page kept are gone with the session.
+  expect(opened().result.current.data).toBeUndefined();
   stubFetch(403, "{}");
   await expect(getMe()).rejects.toMatchObject({ status: 403 });
   expect(reload).toHaveBeenCalledTimes(1);

@@ -2,6 +2,7 @@ import {
   act,
   fireEvent,
   render,
+  renderHook,
   screen,
   waitFor,
   within,
@@ -20,6 +21,8 @@ import {
   type LogPage,
   type ProblemRef,
 } from "../api/client";
+import { useLoad } from "../load";
+import { problemsKind } from "../problemCount";
 import { optionsOf, pick as choose } from "../test/combobox";
 import { LogsPage } from "./Logs";
 
@@ -1033,6 +1036,41 @@ describe("Group similar…", () => {
     fireEvent.click(rows()[0]);
     expect(button("Filter by host")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "Group similar…" })).toBeNull();
+  });
+
+  test("grouping and its Undo leave the Overview no last answer from before", async () => {
+    const load = async () => "problems";
+    // What the Overview would begin with.
+    const kept = () => {
+      const { result, unmount } = renderHook(() =>
+        useLoad(load, 0, problemsKind),
+      );
+      const { data } = result.current;
+      unmount();
+      return data;
+    };
+    const visit = async () => {
+      const { result, unmount } = renderHook(() =>
+        useLoad(load, 0, problemsKind),
+      );
+      await waitFor(() => expect(result.current.loading).toBe(false));
+      unmount();
+    };
+    await visit();
+    expect(kept()).toBe("problems");
+    lookup.mockResolvedValue(ref());
+    await openRow();
+    fireEvent.click(similar());
+    await groupBy("amy");
+    await screen.findByText("Grouped 2 problems.");
+    expect(kept()).toBeUndefined();
+
+    await visit();
+    fireEvent.click(button("Undo"));
+    await waitFor(() =>
+      expect(screen.queryByText("Grouped 2 problems.")).toBeNull(),
+    );
+    expect(kept()).toBeUndefined();
   });
 
   test("groups the line's problem, Undo ends the new group", async () => {

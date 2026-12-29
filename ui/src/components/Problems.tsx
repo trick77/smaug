@@ -8,6 +8,7 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
   type KeyboardEvent,
   type ReactNode,
 } from "react";
@@ -21,11 +22,12 @@ import {
   type ProblemState,
 } from "../api/client";
 import { lineParts } from "../lineParts";
-import { toError, type useLoad } from "../load";
+import { forget, toError, type useLoad } from "../load";
 import { printable } from "../printable";
 import { problemsChanged } from "../problemCount";
 import { applyDecision } from "../problems";
 import { Link, logsUrl } from "../router";
+import { rememberSize, sizeOf } from "../sizes";
 import { sum } from "../stats";
 import { Combobox } from "./Combobox";
 import { ErrorNote } from "./ErrorNote";
@@ -251,55 +253,89 @@ const ungroupedNotice = ({ id }: Problem): Notice => ({
   text: "Ungrouped.",
 });
 
+// The kind useLoad keeps the last answer of.
+export const problemsKind = "problems";
+
+// The decisions since an answer, oldest first, by the answer they lie over:
+// they outlive the page's leaving, like the answer. Each is kept by itself, not
+// the list it led to: one taken back leaves the others.
+const taken = new WeakMap<ProblemList, Decided[]>();
+const none: Decided[] = [];
+let takenVersion = 0;
+const takenListeners = new Set<() => void>();
+const takenOver = (answer?: ProblemList) =>
+  (answer && taken.get(answer)) ?? none;
+
+function setTaken(over: ProblemList, list: Decided[]) {
+  taken.set(over, list);
+  takenVersion++;
+  takenListeners.forEach((l) => l());
+}
+
+function subscribeTaken(onChange: () => void) {
+  takenListeners.add(onChange);
+  return () => {
+    takenListeners.delete(onChange);
+  };
+}
+
 // useDecisions lays the decisions over the loaded problems, until other data
 // comes. Where the browser cannot know where a row goes, it loads again.
 export function useDecisions(loaded: ReturnType<typeof useLoad<ProblemList>>) {
-  // The decisions since the answer over, oldest first. Each is kept by itself,
-  // not the list it led to: one taken back leaves the others.
-  const [taken, setTaken] = useState<{ over: ProblemList; list: Decided[] }>();
+  useSyncExternalStore(subscribeTaken, () => takenVersion);
   const { data: answer } = loaded;
-  const list = taken && taken.over === answer ? taken.list : [];
+  const list = takenOver(answer);
   // What a decision is laid over is known only once the hub has saved it.
-  const latest = useRef({ loaded, list });
+  const latest = useRef(loaded);
   useLayoutEffect(() => {
-    latest.current = { loaded, list };
+    latest.current = loaded;
   });
-
-  // decide answers whether it loads again. from is the answer the row is from.
-  const decide = (decided: Decided, from: ProblemList): boolean => {
+  // Loads again. Whoever leaves before the answer must not come back to the
+  // last one: it does not say what was changed.
+  const again = () => {
     problemsChanged();
-    const { data, loading, retry } = latest.current.loaded;
-    // An answer under way, or one that came meanwhile, may be from before the
-    // decision or from after it. One that came back gets another since, which
-    // only the hub knows.
+    forget(problemsKind);
+    latest.current.retry();
+  };
+
+  // decide answers whether its row waits for another answer. from is the answer
+  // the row is from.
+  const decide = (decided: Decided, from: ProblemList): boolean => {
+    const { data, loading, retry } = latest.current;
+    // One that came back gets another since, which only the hub knows. An
+    // answer that came meanwhile may be from before the decision or after it.
     if (
-      loading ||
       data !== from ||
       from.truncated ||
       from.uncounted ||
       decided.problem.state === "done" ||
       decided.problem.doneAt
     ) {
-      retry();
+      again();
       return true;
     }
-    setTaken((t) => ({
-      over: from,
-      list: [...(t?.over === from ? t.list : []), decided],
-    }));
+    problemsChanged();
+    setTaken(from, [...takenOver(from), decided]);
+    // So may the answer under way.
+    if (loading) retry();
     return false;
   };
   const undo = (decided: Decided) => {
+    const { data, loading, retry } = latest.current;
+    const over = takenOver(data);
+    if (!data || !over.includes(decided)) {
+      again();
+      return;
+    }
     problemsChanged();
-    const { loaded: now, list } = latest.current;
-    setTaken((t) => t && { ...t, list: t.list.filter((d) => d !== decided) });
-    if (now.loading || !list.includes(decided)) now.retry();
+    setTaken(
+      data,
+      over.filter((d) => d !== decided),
+    );
+    if (loading) retry();
   };
   // regrouped loads again: only the hub knows a group's rows.
-  const regrouped = () => {
-    problemsChanged();
-    latest.current.loaded.retry();
-  };
+  const regrouped = again;
   return {
     ...loaded,
     data:
@@ -740,6 +776,72 @@ function Group({
   );
 }
 
+// The panels' heights at the very first visit: three apps' problems and three
+// closed lists.
+const defaults = { fresh: 380, below: 148 };
+// One app's problems are another view than all of them.
+const sizeNamesOf = (app: string) => ({
+  fresh: app ? "app problems" : "problems",
+  below: app ? "app lists" : "lists",
+});
+
+// ProblemsLoading stands in for the two panels, as high as they were last time.
+function ProblemsLoading({ fresh, below }: { fresh: number; below: number }) {
+  const entry = (width: number) => (
+    <li key={width} className="en tone-quiet">
+      <div className="en-main">
+        <span className="sk-line">
+          <span className="skeleton" style={{ width: `${width}%` }} />
+        </span>
+        <span className="sk-line">
+          <span className="skeleton" style={{ width: "28%" }} />
+        </span>
+      </div>
+    </li>
+  );
+  const widths = [
+    [82, 46, 58],
+    [70, 64],
+    [88, 52],
+  ];
+  return (
+    <>
+      <p className="sr-only">Loading…</p>
+      {fresh > 0 && (
+        <div
+          className="panel pb-fresh pb-loading"
+          style={{ height: fresh }}
+          aria-hidden="true"
+        >
+          <ul>
+            {/* A block is over 90px high, whatever is too many is cut off. */}
+            {Array.from({ length: Math.ceil(fresh / 90) }, (_, i) => (
+              <li key={i} className="blk">
+                <div className="blk-head">
+                  <span className="sk-line">
+                    <span className="skeleton" style={{ width: 90 }} />
+                  </span>
+                  <span className="sk-line">
+                    <span className="skeleton" style={{ width: 60 }} />
+                  </span>
+                </div>
+                <ul>{widths[i % widths.length].map(entry)}</ul>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
+      {below > 0 && (
+        <div
+          className="panel pb-groups"
+          style={{ height: below }}
+          aria-hidden="true"
+        />
+      )}
+    </>
+  );
+}
+
 const headline = (n: number, app: string) =>
   `${n || "No"} new ${n === 1 ? "problem" : "problems"}${app ? ` in ${app}` : ""}`;
 
@@ -868,6 +970,17 @@ export function Problems({
     [lists.known, lists.noLevel, lists.ignored, groups].some(
       (list) => list.length > 0,
     );
+  const sizeNames = sizeNamesOf(app);
+  const freshPanel = useRef<HTMLDivElement>(null);
+  const belowPanel = useRef<HTMLDivElement>(null);
+  // As they stand after a load: with nothing opened by hand.
+  const untouched = !!lists && choice === undefined;
+  useLayoutEffect(() => {
+    if (!untouched) return;
+    rememberSize(sizeNames.fresh, freshPanel.current?.offsetHeight ?? 0);
+    if (!belowPanel.current?.querySelector("details[open]"))
+      rememberSize(sizeNames.below, belowPanel.current?.offsetHeight ?? 0);
+  });
   return (
     <section className="ov-problems" aria-label="Problems">
       <div className="ov-head">
@@ -908,9 +1021,10 @@ export function Problems({
         />
       )}
       {!lists && loading && (
-        <div className="panel">
-          <p className="empty">Loading…</p>
-        </div>
+        <ProblemsLoading
+          fresh={sizeOf(sizeNames.fresh, defaults.fresh)}
+          below={sizeOf(sizeNames.below, defaults.below)}
+        />
       )}
       {data?.incomplete && (
         <p className="result">
@@ -930,7 +1044,7 @@ export function Problems({
         </div>
       )}
       {lists && blocks.length > 0 && (
-        <div className="panel pb-fresh">
+        <div className="panel pb-fresh" ref={freshPanel}>
           <ul>
             {(full ? blocks : blocks.slice(0, shownFirst)).map((list) => (
               <Block key={list[0].app} of={list} entry={entry} />
@@ -949,7 +1063,7 @@ export function Problems({
       )}
       {lists && below && (
         // Another link opens another group.
-        <div className="panel pb-groups" key={target}>
+        <div className="panel pb-groups" key={target} ref={belowPanel}>
           <Group
             title="Known, still going on"
             sub="You have seen these, and they are still logged."

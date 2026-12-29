@@ -1,4 +1,5 @@
 // The hub's JSON API.
+import { forgetAll } from "../load";
 
 const base = "/api/v1";
 
@@ -224,7 +225,10 @@ async function send(path: string, init: RequestInit = {}): Promise<Response> {
   if (!res.ok) {
     // The session ended. A reload rather than a jump to /login: it passes the
     // hub's sign-in gate, which remembers this page to return to.
-    if (res.status === 401) window.location.reload();
+    if (res.status === 401) {
+      forgetAll();
+      window.location.reload();
+    }
     throw new ApiError(res.status, await errorMessage(res));
   }
   return res;

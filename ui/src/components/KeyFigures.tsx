@@ -84,8 +84,8 @@ function TodayTile({ today, failed }: { today?: Today; failed: boolean }) {
 
 // trigger loads all of them again when it changes.
 export function KeyFigures({ trigger }: { trigger: unknown }) {
-  const today = useLoad(loadToday, trigger);
-  const system = useLoad(loadSystem, trigger);
+  const today = useLoad(loadToday, trigger, "today");
+  const system = useLoad(loadSystem, trigger, "system");
   return (
     <>
       <StaleNote load={today} />

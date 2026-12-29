@@ -40,7 +40,7 @@ import { Template } from "../components/Template";
 import { groupedNotice, Toast, type Notice } from "../components/Toast";
 import { toError } from "../load";
 import { printable } from "../printable";
-import { problemsChanged } from "../problemCount";
+import { problemsOutdated } from "../problemCount";
 import { setQuery, usePageTitle, useQuery } from "../router";
 
 const minute = 60_000;
@@ -995,7 +995,7 @@ export function LogsPage() {
             // Closed while it was saved, another one may be open by now.
             setGrouping((open) => (open === grouping ? undefined : open));
             setNotice(groupedNotice(grouped, grouping.group));
-            problemsChanged();
+            problemsOutdated();
           }}
           onClose={() => setGrouping(undefined)}
         />
@@ -1007,7 +1007,7 @@ export function LogsPage() {
           onUndone={() => {
             // Another notice's toast may have come meanwhile.
             setNotice((n) => (n === notice ? undefined : n));
-            problemsChanged();
+            problemsOutdated();
           }}
           onClose={closeToast}
         />
