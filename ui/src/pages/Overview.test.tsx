@@ -351,7 +351,9 @@ test("the table counts each app's new problems and leads to them", async () => {
 
 test("a decision reads nothing again, the table counts on", async () => {
   problems.mockResolvedValue(
-    problemList({ new: [problem("a"), problem("b")] }),
+    problemList({
+      new: [problem("a", { template: "a 42" }), problem("b")],
+    }),
   );
   open("/?problem=a");
   await screen.findByRole("button", { name: "2 new in netra" });
@@ -373,7 +375,9 @@ test("a decision reads nothing again, the table counts on", async () => {
 
 test("the parts fail apart", async () => {
   apps.mockRejectedValueOnce(new Error("log store down"));
-  problems.mockResolvedValue(problemList({ new: [problem("a")] }));
+  problems.mockResolvedValue(
+    problemList({ new: [problem("a", { template: "a 42" })] }),
+  );
   open();
   expect(await screen.findByText("a 42")).toBeInTheDocument();
   const alert = await screen.findByRole("alert");

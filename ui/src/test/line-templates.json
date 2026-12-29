@@ -1,0 +1,86 @@
+[
+  {
+    "line": "2026-12-29T14:36:11Z ERROR tls.obtain will retry: [media.example.net] acme: error 429 urn:ietf:params:acme:error:rateLimited",
+    "template": "<*> ERROR tls.obtain will retry: [media.example.net] acme: error <*> urn:ietf:params:acme:error:rateLimited"
+  },
+  {
+    "line": "2026-12-29T13:02:40Z WARN http.log.error dial tcp 172.18.0.9:8080: connect: connection refused",
+    "template": "<*> WARN http.log.error dial tcp <*>: connect: connection refused"
+  },
+  {
+    "line": "import failed: musicbrainz: 503 Service Unavailable (release 7c1e0d52)",
+    "template": "import failed: musicbrainz: <*> Service Unavailable (release <*>)"
+  },
+  {
+    "line": "probe timed out after 5s target=10.20.0.14 attempt=3",
+    "template": "probe timed out after <*> target=<*> attempt=<*>"
+  },
+  {
+    "line": "store: write sample: database is locked",
+    "template": "store: write sample: database is locked"
+  },
+  {
+    "line": "session 01a2c20d: sandbox start: context deadline exceeded",
+    "template": "session <*>: sandbox start: context deadline exceeded"
+  },
+  {
+    "line": "Dec 29 08:00:03 scheduler.go:44 ▶ ERROR [Job \"sogo_sessions\" (a1f3c9d2e7b4)] failed: error creating exec: container not running",
+    "template": "<*> scheduler.go:<*> ▶ ERROR [Job <*> (<*>)] failed: error creating exec: container not running"
+  },
+  {
+    "line": "level=warning msg=\"Health check for container 3f9a1c0be4d2 exceeded timeout (30s)\"",
+    "template": "level=warning msg=<*>"
+  },
+  {
+    "line": "ata3.00: failed command: READ FPDMA QUEUED",
+    "template": "ata3.<*>: failed command: READ FPDMA QUEUED"
+  },
+  {
+    "line": "[2026-12-29T09:12:02.319+0100] ERR only.murders.in.the.building.s06e06.dv.hdr.2160p.web.h265-cakes.mkv at landof.tv:80 Announce error: Unregistered torrent",
+    "template": "[<*>] ERR only.murders.in.the.building.s06e06.dv.hdr.<*>.web.h265-cakes.mkv at landof.tv:<*> Announce error: Unregistered torrent"
+  },
+  {
+    "line": "2026-12-28T23:30:42.950985Z ERROR obscura::console: ERROR ConsentMode: ConsentManger is not loaded on current page",
+    "template": "<*> ERROR obscura::console: ERROR ConsentMode: ConsentManger is not loaded on current page"
+  },
+  {
+    "line": "2026-12-28T23:30:35.979895Z ERROR obscura::console: Dynamic script fetch error: HTTP 401",
+    "template": "<*> ERROR obscura::console: Dynamic script fetch error: HTTP <*>"
+  },
+  {
+    "line": "worker\t7  stopped after 12 retries \n",
+    "template": "worker <*> stopped after <*> retries"
+  },
+  {
+    "line": "could not open /var/lib/app/data.db",
+    "template": "could not open <*>"
+  },
+  {
+    "line": "batch 17 refused: the store is busy, the store is busy, the store is busy, the store is busy, the store is busy, the store is busy, the store is busy, the store is busy, the store is busy, the store is busy, the store is busy, the store is busy, the store is busy, the store is busy, the store is busy, the store is busy, the store is busy, the store is busy, the store is busy, the store is busy, the store is busy, the store is busy, the store is busy, the store is busy, the store is busy, the store is busy, the store is busy, the store is busy, the store is busy, the store is busy, the store is busy, the store is busy, the store is busy, the store is busy, the store is busy, the store is busy, the store is busy, the store is busy, the store is busy, the store is busy, giving up after 3 tries",
+    "template": "batch <*> refused: the store is busy, the store is busy, the store is busy, the store is busy, the store is busy, the store is busy, the store is busy, the store is busy, the store is busy, the store is busy, the store is busy, the store is busy, the store is busy, the store is busy, the store is busy, the store is busy, the store is busy, the store is busy, the store is busy, the store is busy, the store is busy, the store is busy, the store is busy, the store is busy, the store is busy, the store is busy,"
+  },
+  {
+    "line": "peer 10.0.0.1:80:42 lost",
+    "template": "peer <*>:<*> lost"
+  },
+  {
+    "line": "open \"a: b\": 42",
+    "template": "open <*>: <*>"
+  },
+  {
+    "line": "scan 12 done, no ERROR found",
+    "template": "scan <*> done, no ERROR found"
+  },
+  {
+    "line": "token abcdefghi_abcdefghi_abcdefghi_abcdefghi_abcdefghi_abcdefghi_abcdefghi_abcdefghi_abcdefghi_abcdefghi_abcdefghi_abcdefghi_abcdefghi_abcdefghi_abcdefghi_abcdefghi_abcdefghi_abcdefghi_abcdefghi_abcdefghi_abcdefghi_abcdefghi_abcdefghi_abcdefghi_abcdefghi_abcdefghi_abcdefghi_abcdefghi_abcdefghi_abcdefghi_ rejected 2 times",
+    "template": "token abcdefghi_abcdefghi_abcdefghi_abcdefghi_abcdefghi_abcdefghi_abcdefghi_abcdefghi_abcdefghi_abcdefghi_abcdefghi_abcdefghi_abcdefghi_abcdefghi_abcdefghi_abcdefghi_abcdefghi_abcdefghi_abcdefghi_abcdefghi_abcdefghi_abcdefghi_abcdefghi_abcdefghi_abcdefghi_abcdefghi_abcdefghi_abcdefghi_abcdefghi_abcdefghi_ rejected <*> times"
+  },
+  {
+    "line": "time=\"2026-12-29T08:00:00Z\" level=error msg=\"disk is full\" took 5 ms",
+    "template": "time=<*> level=error msg=<*> took <*>"
+  },
+  {
+    "line": "2026/12/29 08:00:00 [error] 31#31: *7 upstream timed out",
+    "template": "<*> [error] <*>#<*>: *<*> upstream timed out"
+  }
+]

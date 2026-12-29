@@ -80,7 +80,13 @@ async function open(list: ProblemList, asked = "") {
 
 const button = (name: string) => screen.getByRole("button", { name });
 const title = () => screen.getByRole("heading", { level: 1 }).textContent;
-const rowOf = (text: string) => screen.getByText(text).closest("li")!;
+// msg finds a log line, whose parts are elements of their own.
+const msg = (text: string) => (_: string, el: Element | null) =>
+  !!el?.matches(".pb-msg") && el.textContent === text;
+const rowOf = (text: string) => screen.getByText(msg(text)).closest("li")!;
+const blocks = () => [...document.querySelectorAll<HTMLElement>(".blk")];
+const linesIn = (el: ParentNode) =>
+  [...el.querySelectorAll(".pb-msg")].map((m) => m.textContent);
 const actions = (row: HTMLElement) =>
   within(row)
     .getAllByRole("button")
@@ -138,7 +144,11 @@ test("a problem says what, where, how long and what to do", async () => {
   );
   expect(title()).toBe("2 new problems");
   const row = rowOf("dial 42");
-  expect(row).toHaveTextContent("netraon ark, zenerror");
+  // Its app and hosts stand in the block's head.
+  expect(row).toHaveTextContent(/^errordial 42For 3 h/);
+  expect(row.closest(".blk")!.querySelector(".blk-head")).toHaveTextContent(
+    "netraon ark, zen1 error, 1 warning",
+  );
   expect(row).toHaveTextContent(
     "For 3 h, 1,412 times in the last 24 h, increasing. Last 2 min ago.",
   );
@@ -172,35 +182,161 @@ test.each([
   expect(trendOf(p, Date.now())).toBe(want);
 });
 
-test("five first, then all; another app starts short again", async () => {
+// Six problems p0 to p5, each of an app of its own.
+const sixApps = () =>
+  Array.from({ length: 6 }, (_, i) => problem(`p${i}`, { app: `app${i}` }));
+
+test("five apps first with all they have, then all", async () => {
   await open(
-    problemList({
-      new: [
-        ...Array.from({ length: 6 }, (_, i) => problem(`p${i}`)),
-        problem("other", { app: "flow" }),
-      ],
-    }),
+    problemList({ new: [...sixApps(), problem("more", { app: "app0" })] }),
   );
   expect(title()).toBe("7 new problems");
-  expect(screen.queryByText("p5 42")).toBeNull();
+  expect(blocks()).toHaveLength(5);
+  expect(linesIn(blocks()[0])).toEqual(["p0 42", "more 42"]);
+  expect(screen.queryByText(msg("p5 42"))).toBeNull();
   fireEvent.click(button("Show all 7"));
-  expect(screen.getByText("p5 42")).toBeInTheDocument();
-  expect(screen.getByText("other 42")).toBeInTheDocument();
+  expect(blocks()).toHaveLength(6);
+  expect(screen.getByText(msg("p5 42"))).toBeInTheDocument();
+  fireEvent.click(button("Show fewer"));
+  expect(blocks()).toHaveLength(5);
+  expect(screen.queryByText(msg("p5 42"))).toBeNull();
 
   const app = screen.getByRole("combobox", { name: "App" });
   expect([...app.children].map((o) => o.textContent)).toEqual([
     "All apps",
-    "flow",
-    "netra",
+    ...sixApps().map((p) => p.app),
   ]);
-  fireEvent.change(app, { target: { value: "flow" } });
-  expect(title()).toBe("1 new problem in flow");
-  expect(screen.queryByText("p0 42")).toBeNull();
-  fireEvent.change(app, { target: { value: "netra" } });
-  expect(screen.queryByText("p5 42")).toBeNull();
-  fireEvent.click(button("Show all 6"));
-  fireEvent.click(button("Show fewer"));
-  expect(screen.queryByText("p5 42")).toBeNull();
+  // One of the hidden apps, by itself.
+  fireEvent.change(app, { target: { value: "app5" } });
+  expect(title()).toBe("1 new problem in app5");
+  expect(linesIn(document)).toEqual(["p5 42"]);
+  expect(screen.queryByRole("button", { name: /^Show / })).toBeNull();
+});
+
+test("an app with many problems shows them all", async () => {
+  await open(
+    problemList({
+      new: Array.from({ length: 9 }, (_, i) => problem(`p${i}`)),
+    }),
+  );
+  expect(blocks()).toHaveLength(1);
+  expect(linesIn(blocks()[0])).toHaveLength(9);
+  expect(screen.queryByRole("button", { name: /^Show / })).toBeNull();
+});
+
+test("new problems are bundled by app, apps and problems in the hub's order", async () => {
+  await open(
+    problemList({
+      new: [
+        problem("t1", { app: "trakk", hosts: ["zen"] }),
+        problem("n1", { app: "netra", hosts: ["ark"] }),
+        problem("t2", { app: "trakk", hosts: ["ark", "zen"] }),
+        problem("c1", { app: "caddy", level: "warn", hosts: [] }),
+        problem("t3", { app: "trakk", level: "warn", hosts: ["ark"] }),
+        problem("n2", { app: "netra", level: "warn", hosts: ["ark"] }),
+        problem("t4", {
+          app: "trakk",
+          level: "info",
+          hosts: ["zen", "ark"],
+          doneAt: minutesAgo(5000),
+        }),
+      ],
+    }),
+  );
+  expect(blocks().map(linesIn)).toEqual([
+    ["t1 42", "t2 42", "t3 42", "t4 42"],
+    ["n1 42", "n2 42"],
+    ["c1 42"],
+  ]);
+  const heads = [...document.querySelectorAll(".blk-head")];
+  expect(heads.map((h) => h.textContent)).toEqual([
+    "trakkon ark, zen2 errors, 1 warning, 1 other",
+    "netraon ark1 error, 1 warning",
+    "caddy1 warning",
+  ]);
+  expect(
+    screen.getAllByRole("heading", { level: 2 }).map((h) => h.textContent),
+  ).toEqual(["trakk", "netra", "caddy"]);
+  // An entry says its level, not its app, and its hosts where the head's are
+  // others.
+  expect(rowOf("t1 42")).toHaveTextContent(/^errort1 42on zenFor/);
+  expect(rowOf("t2 42")).toHaveTextContent(/^errort2 42For/);
+  expect(rowOf("t4 42")).toHaveTextContent(/^infot4 42Back after 3 daysFor/);
+  expect(rowOf("n2 42")).toHaveTextContent(/^warnn2 42For/);
+  expect(rowOf("t1 42")).toHaveClass("tone-bad");
+  expect(rowOf("t3 42")).toHaveClass("tone-warn");
+  expect(rowOf("t4 42")).toHaveClass("tone-quiet");
+
+  // A block goes with its last problem.
+  decide("c1 42", "Done");
+  await waitFor(() => expect(blocks()).toHaveLength(2));
+});
+
+test("the line is tinted by its parts", async () => {
+  const line = "2026-12-29T14:36:11Z ERROR dial 10.0.0.9: refused";
+  const template = "<*> ERROR dial <*>: refused";
+  await open(
+    problemList({
+      new: [
+        problem("a", { line, template }),
+        problem("b", { line: "ERROR b", template: "other <*>" }),
+      ],
+    }),
+  );
+  const parts = [...rowOf(line).querySelector(".pb-msg")!.children];
+  expect(parts.map((s) => [s.className, s.textContent])).toEqual([
+    ["ln-time", "2026-12-29T14:36:11Z"],
+    ["ln-level", "ERROR"],
+    ["ln-var", "10.0.0.9"],
+  ]);
+  // One that does not fit its template is not.
+  expect(rowOf("ERROR b").querySelector(".pb-msg")!.children).toHaveLength(0);
+});
+
+test("a last line within the hour stands out, until the clock passes it", () => {
+  vi.useFakeTimers();
+  try {
+    vi.setSystemTime(Date.parse("2026-12-04T12:00:00Z"));
+    const last = (id: string, minutes: number) =>
+      problem(id, {
+        lastSeen: new Date(Date.now() - minutes * 60_000).toISOString(),
+      });
+    const data = problemList({ new: [last("a", 59), last("b", 61)] });
+    const problems: ReturnType<typeof useDecisions> = {
+      data,
+      answer: data,
+      stale: false,
+      loading: false,
+      error: undefined,
+      retry: () => {},
+      decide: () => false,
+      undo: () => {},
+      regrouped: () => {},
+    };
+    const { unmount } = render(
+      <Problems
+        problems={problems}
+        app=""
+        asked=""
+        onApp={() => {}}
+        onRefresh={() => {}}
+      />,
+    );
+    const fresh = (id: string) =>
+      rowOf(`${id} 42`).querySelector(".fresh")?.textContent;
+    expect(fresh("a")).toBe("Last 59 min ago.");
+    expect(rowOf("b 42")).toHaveTextContent("Last 1 h ago.");
+    expect(fresh("b")).toBeUndefined();
+    act(() => {
+      vi.advanceTimersByTime(60_000);
+    });
+    expect(rowOf("a 42")).toHaveTextContent("Last 1 h ago.");
+    expect(fresh("a")).toBeUndefined();
+    // Its interval is of the fake clock.
+    unmount();
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 test("without a new problem the title says so, no empty panel follows", async () => {
@@ -226,12 +362,19 @@ test("the lists below are closed, each with its own actions", async () => {
     ["Level unknown", "n 42", ["Done", "Ignore", "⋯"]],
     ["Ignored", "i 42", ["Stop ignoring", "⋯"]],
   ] as const) {
-    expect(screen.queryByText(line)).toBeNull();
+    expect(screen.queryByText(msg(line))).toBeNull();
     const details = group(name).closest("details")!;
     details.open = true;
     fireEvent(details, new Event("toggle"));
     expect(actions(rowOf(line))).toEqual(want);
+    // Flat rows, each with its app.
+    expect(rowOf(line)).toHaveTextContent(/^netraon web1/);
+    expect(rowOf(line)).toHaveClass(
+      line === "n 42" ? "tone-quiet" : "tone-bad",
+    );
+    expect(rowOf(line).querySelector(".ln-var")).toHaveTextContent("42");
   }
+  expect(blocks()).toHaveLength(0);
   expect(rowOf("n 42")).toHaveTextContent("no level");
 });
 
@@ -241,7 +384,7 @@ test("a decision is saved and moves its row, nothing is read again, Undo takes i
   await open(problemList({ new: [problem("a"), problem("b")] }));
   decide("a 42", "Done");
   expect(save).toHaveBeenCalledExactlyOnceWith("a", "done");
-  await waitFor(() => expect(screen.queryByText("a 42")).toBeNull());
+  await waitFor(() => expect(screen.queryByText(msg("a 42"))).toBeNull());
   expect(title()).toBe("1 new problem");
   expect(screen.getByRole("status")).toHaveTextContent(
     "Done. You are told if it comes back.",
@@ -250,7 +393,7 @@ test("a decision is saved and moves its row, nothing is read again, Undo takes i
 
   fireEvent.click(button("Undo"));
   expect(save).toHaveBeenLastCalledWith("a", "new");
-  expect(await screen.findByText("a 42")).toBeInTheDocument();
+  expect(await screen.findByText(msg("a 42"))).toBeInTheDocument();
   expect(screen.queryByRole("status")).toBeNull();
   expect(title()).toBe("2 new problems");
   expect(changed).toHaveBeenCalledTimes(2);
@@ -272,11 +415,7 @@ test("Known and Ignore move the row to their list, Stop ignoring on from there",
   await screen.findByText("Known, still going on (3)");
   unfold("Known, still going on");
   const known = () =>
-    [
-      ...group("Known, still going on")
-        .closest("details")!
-        .querySelectorAll(".pb-msg"),
-    ].map((m) => m.textContent);
+    linesIn(group("Known, still going on").closest("details")!);
   expect(known()).toEqual(["k9 42", "a 42", "k5 42"]);
   expect(actions(rowOf("a 42"))).toEqual(["Done", "Ignore", "⋯"]);
   expect(
@@ -328,7 +467,7 @@ test.each(["truncated", "uncounted"] as const)(
 
     load.mockResolvedValue(problemList({ new: [problem("a")], [flag]: true }));
     fireEvent.click(button("Undo"));
-    expect(await screen.findByText("a 42")).toBeInTheDocument();
+    expect(await screen.findByText(msg("a 42"))).toBeInTheDocument();
     expect(load).toHaveBeenCalledTimes(3);
   },
 );
@@ -428,7 +567,7 @@ test("a decision that failed stays at its row and can be tried again", async () 
   expect(alert).toHaveTextContent(
     "Could not save “Ignore”: at most 300 problems can be ignored",
   );
-  expect(screen.getByText("a 42")).toBeInTheDocument();
+  expect(screen.getByText(msg("a 42"))).toBeInTheDocument();
   fireEvent.click(within(alert).getByRole("button", { name: "Retry" }));
   expect(await screen.findByText("No new problems")).toBeInTheDocument();
   expect(save.mock.calls).toEqual([
@@ -497,13 +636,13 @@ test("the toast leaves after ten seconds", async () => {
 });
 
 test("a link's problem is in view wherever it is", async () => {
-  const six = Array.from({ length: 6 }, (_, i) => problem(`p${i}`));
+  const six = sixApps();
   await open(problemList({ new: six, asked: six[5] }), "p5");
   expect(load).toHaveBeenCalledWith("p5");
   expect(rowOf("p5 42")).toHaveClass("marked");
   expect(rowOf("p0 42")).not.toHaveClass("marked");
   fireEvent.click(button("Show fewer"));
-  expect(screen.queryByText("p5 42")).toBeNull();
+  expect(screen.queryByText(msg("p5 42"))).toBeNull();
 });
 
 test("a link opens the closed list its problem is in", async () => {
@@ -518,6 +657,8 @@ test("a link's problem that is in no list stands by itself", async () => {
   await open(problemList({ asked: done }), "d");
   expect(actions(rowOf("d 42"))).toEqual(["Not done"]);
   expect(within(rowOf("d 42")).getByText("done")).toHaveClass("tag");
+  // Flat, with its app.
+  expect(rowOf("d 42")).toHaveTextContent(/^netraon web1error/);
   fireEvent.click(button("Not done"));
   expect(save).toHaveBeenCalledWith("d", "new");
   await screen.findByRole("status");
@@ -609,7 +750,7 @@ test("grouping reloads the list and says how many, Undo ends the group", async (
   load.mockResolvedValue(problemList({ new: [one, problem("b")] }));
   fireEvent.click(button("Undo"));
   expect(ungroup).toHaveBeenCalledExactlyOnceWith("g");
-  expect(await screen.findByText("a 42")).toBeInTheDocument();
+  expect(await screen.findByText(msg("a 42"))).toBeInTheDocument();
   expect(screen.queryByRole("status")).toBeNull();
   expect(changed).toHaveBeenCalledTimes(2);
   window.removeEventListener("app:problems", changed);
@@ -634,8 +775,10 @@ test("a group that was widened has no Undo", async () => {
 });
 
 test("a link to a merged problem leads to its group", async () => {
-  const six = Array.from({ length: 6 }, (_, i) => problem(`p${i}`));
-  await open(problemList({ new: [...six, merged()], asked: merged() }), "a");
+  await open(
+    problemList({ new: [...sixApps(), merged()], asked: merged() }),
+    "a",
+  );
   expect(rowOf("login of amy failed")).toHaveClass("marked");
   expect(document.querySelectorAll(".marked")).toHaveLength(1);
   expect(screen.queryByText(/is gone/)).toBeNull();
@@ -650,7 +793,7 @@ test("a link to a merged problem opens the list its group is in", async () => {
   let answer!: (list: ProblemList) => void;
   load.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
   rerender(<Page asked="a" />);
-  expect(screen.queryByText("login of amy failed")).toBeNull();
+  expect(screen.queryByText(msg("login of amy failed"))).toBeNull();
   expect(screen.queryByText(/is gone/)).toBeNull();
   await act(async () =>
     answer(problemList({ known: [g], askedId: "a", asked: g })),
@@ -1003,11 +1146,11 @@ test("a failed load can be tried again, later ones keep the list", async () => {
   expect(title()).toBe("Problems");
   load.mockResolvedValue(problemList({ new: [problem("a")] }));
   fireEvent.click(button("Retry"));
-  expect(await screen.findByText("a 42")).toBeInTheDocument();
+  expect(await screen.findByText(msg("a 42"))).toBeInTheDocument();
   load.mockRejectedValueOnce(new Error("down"));
   fireEvent.click(button("Refresh"));
   expect(await screen.findByRole("alert")).toHaveTextContent(
     "down Showing the last data.",
   );
-  expect(screen.getByText("a 42")).toBeInTheDocument();
+  expect(screen.getByText(msg("a 42"))).toBeInTheDocument();
 });

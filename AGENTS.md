@@ -85,6 +85,8 @@ Collects the app logs of self-hosted services (netra, ipverse-core, trakk, flow,
 - Pattern = masked variables + hash, owner's choice over Drain: stateless, stable ids. Price: a variable that is a word splits patterns, raw JSON lines of non-ECS apps collapse into few.
 - No page of patterns: there was one, and nobody knew what to do with it (owner). It showed how Smaug groups lines, not what is broken.
 - Overview's tiles stay one row (owner): narrow screens show fewer, 4 up to 1280 px, 2 up to 720 px. A new tile says from which width it shows (`from`), the columns in `index.css` must match. Price: a dropped figure is nowhere on a tablet or phone.
+- New problems stand bundled by app in the hub's order, 5 apps first (owner). The other lists stay flat: Known is sorted by how often, bundling would break that.
+- A line's tint is display only, from its template and itself, never a level verdict of its own: `Problem.level` sets the colour. A line that does not fit its template, or fits in two ways, stays untinted.
 - Known only by button, never by age (owner's choice). A done problem is back when a line is dated over an hour after "Done" (owner's choice): the line's own time, not its arrival, or an agent catching up brings back what is fixed. The hub's clock must be past that hour too: an app's may run ahead.
 - Done and known outlive their lines by up to 90 days: with a short retention a recurring problem would be news each time. Not for ever, they count for the 2000 below.
 - The problems' list waits 10 s for the log store, count and lines together: the decisions stand in SQLite. No counts → `uncounted`, Known by `pattern.last_line_at`.
