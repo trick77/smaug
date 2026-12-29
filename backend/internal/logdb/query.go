@@ -268,10 +268,15 @@ func logsQL(f Filter) string {
 		conds = append(conds, "*:i("+quote(term)+")") // *: any field, _msg among them; i(): any case
 	}
 	exact := func(name, value string) { conds = append(conds, quote(name)+":="+quote(value)) }
-	for _, own := range []FieldFilter{{"host", f.Host}, {"container", f.Container}, {"stream", f.Stream}} {
-		if own.Value != "" {
-			exact(own.Name, own.Value)
-		}
+	if f.Host != "" {
+		exact("host", f.Host)
+	}
+	if f.Container != "" {
+		// A one-off run's full name stands in container_run, on older lines in container.
+		conds = append(conds, `("container":=`+quote(f.Container)+` or "container_run":=`+quote(f.Container)+")")
+	}
+	if f.Stream != "" {
+		exact("stream", f.Stream)
 	}
 	if f.App != "" {
 		conds = append(conds, "("+quote(AppField)+":="+quote(f.App)+` or "container":=`+quote(f.App)+")")
