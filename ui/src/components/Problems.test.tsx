@@ -305,6 +305,7 @@ test("a last line within the hour stands out, until the clock passes it", () => 
     const problems: ReturnType<typeof useDecisions> = {
       data,
       answer: data,
+      at: Date.now(),
       stale: false,
       loading: false,
       error: undefined,

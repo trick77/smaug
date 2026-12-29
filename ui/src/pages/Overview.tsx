@@ -1,7 +1,7 @@
 // Overview, the start page: the key figures, the problems that wait for a
 // decision, and which app logs how much. It loads on open, on a change and on
 // Refresh; a decision moves its row here. Nothing refetches by itself. Its three parts load and fail apart.
-import { useCallback, useState } from "react";
+import { useCallback, useEffect, useState } from "react";
 
 import {
   getAppStats,
@@ -14,7 +14,7 @@ import { Empty } from "../components/Empty";
 import { ErrorNote } from "../components/ErrorNote";
 import { Histogram, rangeText } from "../components/Histogram";
 import { KeyFigures } from "../components/KeyFigures";
-import { Problems, useDecisions } from "../components/Problems";
+import { Problems, problemsKind, useDecisions } from "../components/Problems";
 import { RelTime } from "../components/RelTime";
 import { Sparkline } from "../components/Sparkline";
 import { useLoad } from "../load";
@@ -27,12 +27,15 @@ import {
   usePageTitle,
   useQuery,
 } from "../router";
+import { rememberSize, sizeOf } from "../sizes";
 
 // The values are ranges of the Logs page too, the links there rely on it.
+// stepSeconds is the hub's in the range: the head is the same before the
+// answer.
 const ranges = [
-  { value: "1h", label: "1 h", since: "1h" },
-  { value: "24h", label: "24 h", since: "24h" },
-  { value: "7d", label: "7 d", since: "168h" },
+  { value: "1h", label: "1 h", since: "1h", stepSeconds: 120 },
+  { value: "24h", label: "24 h", since: "24h", stepSeconds: 3600 },
+  { value: "7d", label: "7 d", since: "168h", stepSeconds: 21_600 },
 ];
 type Range = (typeof ranges)[number];
 const defaultRange = ranges[1];
@@ -62,15 +65,62 @@ function changeOf(app: AppStat, previous: boolean) {
 // screen keep the links and headings of their own range.
 type Apps = { range: Range; stats: AppStats };
 
-function Skeleton() {
+function AppHead({
+  range,
+  stepSeconds,
+}: {
+  range: Range;
+  stepSeconds: number;
+}) {
   return (
-    <div aria-hidden="true">
-      {Array.from({ length: 4 }, (_, i) => (
-        <div key={i} className="row oskeleton">
-          <span className="skeleton" />
-        </div>
-      ))}
+    <div className="ohead" aria-hidden="true">
+      <span />
+      <span>App</span>
+      <span>Hosts</span>
+      <span className="num">Lines</span>
+      <span className="num">Errors ↓</span>
+      <span className="num">Warnings</span>
+      <span>Per {perStep(stepSeconds)}</span>
+      <span>vs. previous {range.label}</span>
+      <span>Last error</span>
+      <span>Problems</span>
     </div>
+  );
+}
+
+// How many rows the table had last time.
+const rowsName = "apps";
+
+// AppsLoading stands in for the table, as high as it was last time.
+function AppsLoading({ range, open }: { range: Range; open: boolean }) {
+  const [rows] = useState(() => Math.min(200, sizeOf(rowsName, 8)));
+  return (
+    <>
+      <AppHead range={range} stepSeconds={range.stepSeconds} />
+      <div aria-hidden="true">
+        {Array.from({ length: Math.max(1, rows) }, (_, i) => (
+          <div key={i} className="row orow">
+            <div className="oline sk">
+              <span />
+              <span
+                className="skeleton"
+                style={{ width: `${50 + ((i * 37) % 40)}%` }}
+              />
+              <span className="skeleton" style={{ width: "60%" }} />
+              <span />
+              <span />
+              <span />
+              <span className="skeleton" />
+            </div>
+          </div>
+        ))}
+        {open && (
+          <div className="odetail">
+            <div className="odetail-hist" />
+          </div>
+        )}
+      </div>
+    </>
   );
 }
 
@@ -81,8 +131,9 @@ function AppDetail({ app, apps }: { app: string; apps: Apps }) {
   const { start, end } = apps.stats;
   const volume = useLoad(
     useCallback(
-      () =>
-        getLogHistogram({
+      async () => ({
+        range,
+        ...(await getLogHistogram({
           start,
           end,
           q: "",
@@ -94,11 +145,13 @@ function AppDetail({ app, apps }: { app: string; apps: Apps }) {
           level: "",
           fields: [],
           muted: false,
-        }),
-      [app, start, end],
+        })),
+      }),
+      [app, range, start, end],
     ),
     apps,
   );
+  const otherRange = !!volume.data && volume.data.range !== range;
   return (
     <section className="odetail" aria-label={`Details of ${app}`}>
       <div className="odetail-hist">
@@ -111,8 +164,8 @@ function AppDetail({ app, apps }: { app: string; apps: Apps }) {
         )}
         {volume.data && (
           <div
-            className={volume.stale ? "stale" : undefined}
-            aria-busy={volume.stale}
+            className={otherRange ? "stale" : undefined}
+            aria-busy={otherRange}
           >
             <Histogram
               buckets={volume.data.buckets}
@@ -257,6 +310,7 @@ function AppTable({
   onProblems: (app: string) => void;
 }) {
   const { range, stats } = apps;
+  useEffect(() => rememberSize(rowsName, stats.apps.length));
   if (stats.apps.length === 0)
     return (
       <Empty>
@@ -266,18 +320,7 @@ function AppTable({
     );
   return (
     <div className={stale ? "stale" : undefined} aria-busy={stale}>
-      <div className="ohead" aria-hidden="true">
-        <span />
-        <span>App</span>
-        <span>Hosts</span>
-        <span className="num">Lines</span>
-        <span className="num">Errors ↓</span>
-        <span className="num">Warnings</span>
-        <span>Per {perStep(stats.stepSeconds)}</span>
-        <span>vs. previous {range.label}</span>
-        <span>Last error</span>
-        <span>Problems</span>
-      </div>
+      <AppHead range={range} stepSeconds={stats.stepSeconds} />
       <ul>
         {stats.apps.map((a) => (
           <AppRow
@@ -318,6 +361,8 @@ export function OverviewPage() {
     useLoad(
       useCallback(() => getProblems(asked), [asked]),
       tick,
+      problemsKind,
+      asked,
     ),
   );
   const apps = useLoad(
@@ -329,7 +374,11 @@ export function OverviewPage() {
       [range],
     ),
     tick,
+    "apps",
+    range.value,
   );
+  // Another range is loading.
+  const otherRange = !!apps.data && apps.data.range !== range;
   const set = (name: string, value: string) => {
     const next = new URLSearchParams(params);
     next.set(name, value);
@@ -353,12 +402,13 @@ export function OverviewPage() {
         <div className="sec-head">
           <div>
             <h2 className="sec-title">Apps</h2>
-            <p className="sec-sub" role="status">
-              {apps.loading || !apps.data ? (
-                apps.loading && "Loading…"
-              ) : (
-                <AppsSub stats={apps.data.stats} />
-              )}
+            <p className="sec-sub">
+              {/* What it says is announced with another range, not with every
+                  refresh. */}
+              <span role="status" className="sr-only">
+                {apps.loading && (!apps.data || otherRange) && "Loading…"}
+              </span>
+              {apps.data ? <AppsSub stats={apps.data.stats} /> : <>&nbsp;</>}
             </p>
           </div>
           <div className="field">
@@ -394,7 +444,7 @@ export function OverviewPage() {
             {apps.data ? (
               <AppTable
                 apps={apps.data}
-                stale={apps.stale}
+                stale={otherRange}
                 problemsOf={(app) =>
                   problems.data?.new.filter((p) => p.app === app).length
                 }
@@ -408,7 +458,7 @@ export function OverviewPage() {
                 }}
               />
             ) : (
-              <Skeleton />
+              <AppsLoading range={range} open={params.has("open")} />
             )}
           </div>
         )}

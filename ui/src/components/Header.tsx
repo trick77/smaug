@@ -1,5 +1,6 @@
 // The top bar: wordmark, nav, and who is signed in.
 import type { Me } from "../api/client";
+import { forgetAll } from "../load";
 import { Link, type Route } from "../router";
 import { IconButton } from "./IconButton";
 
@@ -75,7 +76,7 @@ export function Header({
           )}
           {/* A form, not a link: POST /logout clears the session, a GET could
               be fired by a prefetch. */}
-          <form method="post" action="/logout">
+          <form method="post" action="/logout" onSubmit={forgetAll}>
             <IconButton type="submit" icon="logout" label="Log out" />
           </form>
         </div>

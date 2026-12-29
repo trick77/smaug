@@ -112,6 +112,25 @@ test("opens on the overview; the nav leads to the hosts", async () => {
   );
 });
 
+test("logging out leaves nothing of the overview behind", async () => {
+  render(<App />);
+  const nav = within(screen.getByRole("navigation"));
+  await screen.findByText("No new problems");
+  vi.mocked(getProblems).mockReturnValue(new Promise(() => {}));
+  const comeBack = async () => {
+    fireEvent.click(nav.getByRole("link", { name: "Logs" }));
+    await screen.findByText("No lines match");
+    fireEvent.click(nav.getByRole("link", { name: "Overview" }));
+  };
+  await comeBack();
+  expect(screen.getByText("No new problems")).toBeInTheDocument();
+  fireEvent.submit(
+    screen.getByRole("button", { name: "Log out" }).closest("form")!,
+  );
+  await comeBack();
+  expect(screen.queryByText("No new problems")).toBeNull();
+});
+
 test("the nav leads to the logs, the wordmark back to the overview", async () => {
   render(<App />);
   const nav = within(screen.getByRole("navigation"));

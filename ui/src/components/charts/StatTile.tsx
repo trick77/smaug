@@ -32,18 +32,21 @@ export function StatTile({
       aria-label={label}
     >
       <div className="tile-l">{label}</div>
-      {value === undefined ? (
-        <span className="skeleton" />
-      ) : (
-        <div className="tile-row">
-          <div className="tile-v">
-            {value ?? "—"}
-            {value !== null && unit && <small>{unit}</small>}
-          </div>
-          {spark}
+      <div className="tile-row">
+        <div className="tile-v">
+          {value === undefined ? (
+            <span className="skeleton" />
+          ) : (
+            <>
+              {value ?? "—"}
+              {value !== null && unit && <small>{unit}</small>}
+            </>
+          )}
         </div>
-      )}
-      {children && <div className="tile-d">{children}</div>}
+        {spark}
+      </div>
+      {/* As high without a note: nothing jumps when the figure comes. */}
+      <div className="tile-d">{children || <>&nbsp;</>}</div>
       {note && <div className="tile-d">{note}</div>}
     </div>
   );

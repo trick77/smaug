@@ -1421,6 +1421,18 @@ body {
   .pb-fresh {
     overflow: visible;
   }
+  .pb-loading {
+    overflow: hidden;
+  }
+  /* A placeholder in the height of a line of text. */
+  .sk-line {
+    display: block;
+    height: 20px;
+    padding: 4px 0;
+  }
+  .sk-line + .sk-line {
+    margin-top: 3px;
+  }
   .blk {
     display: grid;
     grid-template-columns: 220px minmax(0, 1fr);
@@ -2189,9 +2201,6 @@ body {
   .odetail .stale {
     opacity: 0.5;
   }
-  .oskeleton {
-    padding: 14px 18px;
-  }
   .num {
     text-align: right;
     font-variant-numeric: tabular-nums;
@@ -2208,6 +2217,10 @@ body {
     align-items: center;
     padding: 9px 18px;
     font-size: 14px;
+  }
+  /* The same for every row, a placeholder's too. */
+  .oline {
+    height: 42px;
   }
   .ohead {
     padding-top: 10px;
@@ -2866,8 +2879,11 @@ body {
     border-color: rgb(224 180 106 / 0.55);
     color: var(--color-warn);
   }
-  .tile > .skeleton {
-    margin: 12px 0;
+  .tile-v .skeleton {
+    display: inline-block;
+    width: 84px;
+    height: 18px;
+    vertical-align: middle;
   }
   .sw-ecs {
     background: var(--color-sand);
