@@ -747,6 +747,10 @@ body {
     .cnum {
       min-width: 0;
     }
+    /* On one line they would cover the checkbox beside them. */
+    .cnotes {
+      white-space: normal;
+    }
     .sortgrp {
       margin-left: 0;
     }
