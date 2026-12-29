@@ -27,9 +27,11 @@ import { problemsChanged } from "../problemCount";
 import { applyDecision } from "../problems";
 import { Link, logsUrl } from "../router";
 import { sum } from "../stats";
+import { Combobox } from "./Combobox";
 import { ErrorNote } from "./ErrorNote";
 import { GroupDialog, problemsText } from "./GroupDialog";
 import { IconButton } from "./IconButton";
+import { place } from "./place";
 import { RelTime, spanSince, useNow } from "./RelTime";
 import { Sparkline } from "./Sparkline";
 import { Template } from "./Template";
@@ -374,21 +376,6 @@ function useSave({
 
 type MenuItem = { label: string; title: string; run: () => void };
 
-// place puts the menu below its button, or above it where the window ends.
-function place(menu: HTMLElement, button: DOMRect) {
-  const margin = 8;
-  const gap = 6;
-  const { width, height } = menu.getBoundingClientRect();
-  const { clientWidth, clientHeight } = document.documentElement;
-  const within = (at: number, size: number, room: number) =>
-    Math.max(margin, Math.min(at, room - margin - size));
-  const below = button.bottom + gap;
-  const top =
-    below + height > clientHeight - margin ? button.top - gap - height : below;
-  menu.style.top = `${within(top, height, clientHeight)}px`;
-  menu.style.left = `${within(button.right - width, width, clientWidth)}px`;
-}
-
 // More holds a row's rare actions. Its menu lies outside the panel, which would
 // clip it.
 function More({ items, disabled }: { items: MenuItem[]; disabled: boolean }) {
@@ -404,7 +391,10 @@ function More({ items, disabled }: { items: MenuItem[]; disabled: boolean }) {
   }, []);
   useLayoutEffect(() => {
     if (!open) return;
-    place(menu.current!, button.current!.getBoundingClientRect());
+    place(menu.current!, button.current!.getBoundingClientRect(), {
+      align: "right",
+      gap: 6,
+    });
     menu.current!.querySelector("button")?.focus({ preventScroll: true });
     const onPointerDown = ({ target }: PointerEvent) => {
       const inside = [menu, button].some((el) =>
@@ -891,17 +881,15 @@ export function Problems({
           </p>
         </div>
         <div className="ov-ctl">
-          <select
-            className={app ? "ctl on" : "ctl"}
-            aria-label="App"
+          <Combobox
+            label="App"
             value={app}
-            onChange={(e) => onApp(e.target.value)}
-          >
-            <option value="">All apps</option>
-            {[...names].sort().map((name) => (
-              <option key={name}>{name}</option>
-            ))}
-          </select>
+            all="All apps"
+            options={[...names]
+              .sort()
+              .map((name) => ({ value: name, label: name }))}
+            onChange={onApp}
+          />
           <IconButton
             icon="refresh"
             label="Refresh"
