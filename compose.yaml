@@ -39,6 +39,9 @@ services:
       timeout: 5s
       retries: 3
       start_period: 15s
+      # Traefik leaves out a container that is still `starting`, and without this the first probe comes only after
+      # `interval`: no router for 30 s on every deploy. Needs Docker Engine 25+.
+      start_interval: 1s
     expose:
       - "8080"
     networks:

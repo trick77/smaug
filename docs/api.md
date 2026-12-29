@@ -21,24 +21,25 @@ Newest line first. Filters combine.
 
 | Parameter | Meaning |
 | --- | --- |
-| `app` | the name an app gives itself (`service.name`), or a container's exact name |
-| `ownapp` | an app as `/stats/apps` names it: finds the lines counted there. `app` also finds the lines another app logged in the container of that name, and none of a one-off run's container |
+| `app` | the name an app gives itself (`service.name`), or a container's exact name, as in `container` |
+| `ownapp` | an app as `/stats/apps` names it: finds the lines counted there. `app` also finds the lines another app logged in the container of that name, but not a one-off run's older lines, stored under its full name |
 | `level` | this level and above: `debug`, `info`, `warn`, `error`; `all` for every line. **Default `warn`** |
 | `limit` | lines per page, 1 to 500. **Default 100** |
 | `since` | how far back, `15m` or `24h` (no days); not together with `start` or `end` |
 | `start`, `end` | RFC 3339 times. Default: the last hour, up to a day ahead for apps whose clock is fast |
-| `host`, `container`, `stream` | exact; `stream` is `stdout`, `stderr` or `journal` (lines of the host's systemd journal; `container` is then the unit, e.g. `docker.service`) |
+| `host`, `container`, `stream` | exact; `stream` is `stdout`, `stderr` or `journal` (lines of the host's systemd journal; `container` is then the unit, e.g. `docker.service`). `container` is the name without a one-off run's suffix (`-run-<12 hex>`, Compose v1 `_run_<12 hex>`); one run: `field=container_run=<full name>`. Older lines have the full name in `container` and no `container_run` |
 | `q` | whole words in the message or any field, in any case; all of them must occur |
 | `field` | `name=value`, exact, repeatable: `field=labels.id=7`. Escape it: `curl -G --data-urlencode` |
 | `muted` | `hide` leaves out the lines of muted patterns |
 | `before` | the next page: the previous answer's `next` |
 
-The hub reads the level of a plain text line where the line names one at its beginning (`level=warn`, `[Info]`, `ERROR:`).
-A line without a level (an access log, a stack trace) shows only with `level=all`.
+The hub reads the level of a plain text line where the line names one at its beginning, before its first quote
+(`level=warn`, `[Info]`, `ERROR:`). A line without a level (an access log, a stack trace) shows only with `level=all`.
 
 The answer:
 
-- `lines`: `time`, `msg`, `level` (`""` without one), `fields` (`service.name`, `host`, `container`, `labels.*`, …).
+- `lines`: `time`, `msg`, `level` (`""` without one), `fields` (`service.name`, `host`, `container`, `labels.*`, …;
+  `container_run` only on a one-off run's lines).
 - `patterns`: the template of each pattern id in the lines' field `pattern`, `{"<id>": "<template>"}`. All lines of one
   pattern: `field=pattern=<id>`.
 - `next`: null on the last page. Else ask again with it as `before` and the answer's `start` and `end`: with `since` or
@@ -60,7 +61,7 @@ New ones first, then the most frequent.
 
 | Parameter | Meaning |
 | --- | --- |
-| `app` | exact, the app a pattern belongs to: an app's own name, or for lines without one the container's name without a one-off run's suffix (`-run-<12 hex>`) |
+| `app` | exact, the app a pattern belongs to: an app's own name, or for lines without one the container's name without a one-off run's suffix, as `container` in `/logs` |
 | `level` | as above. A pattern without a level shows at every `level`, unlike a line in `/logs` |
 | `since`, `start`, `end` | as above, but the range ends now, not a day ahead |
 | `show` | `all`; `new`: first seen in the range and not muted; `muted`: every muted one, whatever its level, also without lines in the range. **Default `all`** |
@@ -86,7 +87,8 @@ without an `end` goes on to now, not a day ahead, and one over 100 years is refu
 - `stepSeconds`: a step's length, a round one. The first step begins at `start`, the last may reach beyond `end`.
 - `buckets`: one entry per step, ascending, 0 where nothing was logged.
 
-Only ECS lines have a level. Those of a plain text log count as lines, never as warnings or errors.
+A plain text line counts under the level it names before its first quote, as in `/logs`. One without a level counts as a
+line, never as a warning or an error.
 
 ### `GET /api/v1/logs/histogram`
 
