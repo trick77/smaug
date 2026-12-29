@@ -171,7 +171,9 @@ test("the nav counts the new problems, anew after a decision", async () => {
 
   fireEvent.click(nav.getByRole("link", { name: /^Overview/ }));
   await waitFor(() =>
-    expect(screen.getByRole("button", { name: "Refresh" })).toBeEnabled(),
+    expect(screen.getByRole("button", { name: "Refresh" })).not.toHaveClass(
+      "busy",
+    ),
   );
   vi.mocked(getProblemCount).mockResolvedValue(7);
   fireEvent.click(screen.getByRole("button", { name: "Refresh" }));

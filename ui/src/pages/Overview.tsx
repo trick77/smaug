@@ -1,6 +1,8 @@
 // Overview, the start page: the key figures, the problems that wait for a
-// decision, and which app logs how much. It loads on open, on a change and on
-// Refresh; a decision moves its row here. Nothing refetches by itself. Its three parts load and fail apart.
+// decision, and which app logs how much. It loads on open, on a change, on
+// Refresh, and by itself every half minute while its tab is in view: then the
+// figures change where they stand, but no row moves, and new problems wait to
+// be shown. A decision moves its row here. Its three parts load and fail apart.
 import { useCallback, useEffect, useState } from "react";
 
 import {
@@ -12,13 +14,15 @@ import {
 } from "../api/client";
 import { Empty } from "../components/Empty";
 import { ErrorNote } from "../components/ErrorNote";
+import { Flash } from "../components/Flash";
 import { Histogram, rangeText } from "../components/Histogram";
-import { KeyFigures } from "../components/KeyFigures";
-import { Problems, problemsKind, useDecisions } from "../components/Problems";
+import { KeyFigures, useKeyFigures } from "../components/KeyFigures";
+import { Problems, useDecisions } from "../components/Problems";
 import { RelTime } from "../components/RelTime";
 import { Sparkline } from "../components/Sparkline";
-import { useLoad } from "../load";
-import { problemsChanged } from "../problemCount";
+import { usePoll } from "../data";
+import { useLoad, useSettled } from "../load";
+import { problemsChanged, problemsKind } from "../problemCount";
 import {
   Link,
   logsUrl,
@@ -64,6 +68,44 @@ function changeOf(app: AppStat, previous: boolean) {
 // The answer with what it was asked for: while the next one loads, the rows on
 // screen keep the links and headings of their own range.
 type Apps = { range: Range; stats: AppStats };
+
+// silent is an app that logged nothing in the range.
+const silent = (a: AppStat): AppStat => ({
+  ...a,
+  lines: 0,
+  errors: 0,
+  warns: 0,
+  prevErrors: 0,
+  lastError: null,
+  buckets: a.buckets.map((b) => ({ ...b, errors: 0, warns: 0, lines: 0 })),
+});
+
+// ShownApps is what the table shows. asked is whether the user asked for it,
+// more whether there are apps that are not in it yet.
+type ShownApps = Apps & { asked: boolean; more: boolean };
+
+const showApps = (apps: Apps): ShownApps => ({
+  ...apps,
+  asked: true,
+  more: false,
+});
+
+// settleApps brings an answer nobody asked for into the table: the rows keep
+// their places, and no app is added.
+function settleApps(shown: ShownApps, next: Apps): ShownApps {
+  const left = new Map(next.stats.apps.map((a) => [a.app, a]));
+  const kept = shown.stats.apps.map((old) => {
+    const a = left.get(old.app);
+    left.delete(old.app);
+    return a ?? silent(old);
+  });
+  return {
+    ...next,
+    stats: { ...next.stats, apps: kept },
+    asked: false,
+    more: left.size > 0,
+  };
+}
 
 function AppHead({
   range,
@@ -126,7 +168,7 @@ function AppsLoading({ range, open }: { range: Range; open: boolean }) {
 
 // AppDetail is an open app: its volume over the table's range, loaded again
 // with the table.
-function AppDetail({ app, apps }: { app: string; apps: Apps }) {
+function AppDetail({ app, apps }: { app: string; apps: ShownApps }) {
   const { range } = apps;
   const { start, end } = apps.stats;
   const volume = useLoad(
@@ -150,6 +192,9 @@ function AppDetail({ app, apps }: { app: string; apps: Apps }) {
       [app, range, start, end],
     ),
     apps,
+    "",
+    "",
+    apps.asked,
   );
   const otherRange = !!volume.data && volume.data.range !== range;
   return (
@@ -159,7 +204,9 @@ function AppDetail({ app, apps }: { app: string; apps: Apps }) {
           <ErrorNote
             error={volume.error}
             onRetry={volume.retry}
+            onHide={volume.hide}
             stale={!!volume.data}
+            recovered={volume.recovered}
           />
         )}
         {volume.data && (
@@ -179,6 +226,11 @@ function AppDetail({ app, apps }: { app: string; apps: Apps }) {
         )}
       </div>
       <p className="odetail-foot">
+        {volume.late && (
+          <span className="odetail-late" title={volume.late.message}>
+            The chart could not be refreshed.
+          </span>
+        )}
         <Link className="act" to={logsUrl({ ownapp: app, range: range.value })}>
           Open in Logs
         </Link>
@@ -196,7 +248,7 @@ function AppRow({
   onProblems,
 }: {
   app: AppStat;
-  apps: Apps;
+  apps: ShownApps;
   // How many new ones it has, undefined while nobody knows.
   problems: number | undefined;
   open: boolean;
@@ -240,7 +292,9 @@ function AppRow({
         <span className="o-hosts" title={hosts}>
           {hosts}
         </span>
-        <span className="num o-lines">{fmt(app.lines)}</span>
+        <span className="num o-lines">
+          <Flash of={range.value}>{fmt(app.lines)}</Flash>
+        </span>
         {app.raw ? (
           <>
             <span className="o-raw">no levels (raw)</span>
@@ -253,10 +307,10 @@ function AppRow({
         ) : (
           <>
             <span className={`num o-errors${quiet(app.errors === 0)}`}>
-              {fmt(app.errors)}
+              <Flash of={range.value}>{fmt(app.errors)}</Flash>
             </span>
             <span className={`num${quiet(app.warns === 0)}`}>
-              {fmt(app.warns)}
+              <Flash of={range.value}>{fmt(app.warns)}</Flash>
             </span>
             <Sparkline
               values={app.buckets.map((b) => b.errors)}
@@ -301,7 +355,7 @@ function AppTable({
   onOpen,
   onProblems,
 }: {
-  apps: Apps;
+  apps: ShownApps;
   stale: boolean;
   problemsOf: (app: string) => number | undefined;
   // The app whose details show.
@@ -340,7 +394,7 @@ function AppTable({
 
 // AppsSub is the line below the section's title.
 function AppsSub({ stats }: { stats: AppStats }) {
-  const count = stats.apps.length;
+  const count = stats.apps.filter((a) => a.lines > 0).length;
   return (
     <>
       {count} {count === 1 ? "app" : "apps"}, most errors first&ensp;·&ensp;
@@ -377,8 +431,17 @@ export function OverviewPage() {
     "apps",
     range.value,
   );
+  const { shown, show } = useSettled(apps, showApps, settleApps);
   // Another range is loading.
-  const otherRange = !!apps.data && apps.data.range !== range;
+  const otherRange = !!shown && shown.range !== range;
+  const figures = useKeyFigures(tick);
+  const parts = [problems, apps, figures.today, figures.system];
+  usePoll(() => {
+    if (!problems.loading) problemsChanged();
+    parts.forEach((part) => part.refresh());
+  }, tick);
+  // The page is as old as its oldest part.
+  const at = Math.min(...parts.flatMap((part) => part.at ?? []));
   const set = (name: string, value: string) => {
     const next = new URLSearchParams(params);
     next.set(name, value);
@@ -387,11 +450,16 @@ export function OverviewPage() {
 
   return (
     <div className="ov">
-      <KeyFigures trigger={tick} />
+      <KeyFigures figures={figures} />
       <Problems
         problems={problems}
         app={params.get("app") ?? ""}
         asked={asked}
+        busy={parts.some((part) => part.busy)}
+        at={problems.data && at}
+        late={parts.find((part) => part.late)?.late}
+        more={shown?.more}
+        onMore={show}
         onApp={(app) => set("app", app)}
         onRefresh={() => {
           setTick((t) => t + 1);
@@ -406,9 +474,9 @@ export function OverviewPage() {
               {/* What it says is announced with another range, not with every
                   refresh. */}
               <span role="status" className="sr-only">
-                {apps.loading && (!apps.data || otherRange) && "Loading…"}
+                {apps.busy && (!shown || otherRange) && "Loading…"}
               </span>
-              {apps.data ? <AppsSub stats={apps.data.stats} /> : <>&nbsp;</>}
+              {shown ? <AppsSub stats={shown.stats} /> : <>&nbsp;</>}
             </p>
           </div>
           <div className="field">
@@ -435,18 +503,22 @@ export function OverviewPage() {
           <ErrorNote
             error={apps.error}
             onRetry={apps.retry}
-            stale={!!apps.data}
+            onHide={apps.hide}
+            stale={!!shown}
+            recovered={apps.recovered}
             label="Could not load the apps"
           />
         )}
-        {(apps.data || apps.loading) && (
+        {(shown || !apps.error) && (
           <div className="panel">
-            {apps.data ? (
+            {shown ? (
               <AppTable
-                apps={apps.data}
+                apps={shown}
                 stale={otherRange}
                 problemsOf={(app) =>
-                  problems.data?.new.filter((p) => p.app === app).length
+                  problems.data?.new.filter(
+                    (p) => p.app === app && !problems.gone.has(p),
+                  ).length
                 }
                 open={params.get("open") ?? ""}
                 onOpen={(app) => set("open", app)}

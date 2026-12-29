@@ -17,6 +17,7 @@ import {
   type AppStats,
   type LogHistogram,
 } from "../api/client";
+import { refreshMs } from "../data";
 import { forgetAll } from "../load";
 import { pick } from "../test/combobox";
 import { minutesAgo, problem, problemList } from "../test/problems";
@@ -306,7 +307,7 @@ test("the range switch loads the apps for that range, not the problems", async (
 test("Refresh loads everything again and keeps the rows meanwhile", async () => {
   open();
   await rowOf("netra");
-  await waitFor(() => expect(button("Refresh")).toBeEnabled());
+  await waitFor(() => expect(button("Refresh")).not.toHaveClass("busy"));
   let answer!: (stats: AppStats) => void;
   apps.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
   fireEvent.click(button("Refresh"));
@@ -318,6 +319,111 @@ test("Refresh loads everything again and keeps the rows meanwhile", async () => 
   expect(screen.queryByRole("link", { name: "netra" })).toBeNull();
   expect(problems).toHaveBeenCalledTimes(2);
   expect(system).toHaveBeenCalledTimes(2);
+});
+
+test("every half minute the figures change where they stand", async () => {
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+  try {
+    apps.mockResolvedValue(
+      appStats([app("netra", { errors: 5 }), app("flow", { errors: 1 })]),
+    );
+    open("/?open=netra");
+    await rowOf("flow");
+    await waitFor(() => expect(button("Refresh")).not.toHaveClass("busy"));
+    await waitFor(() => expect(histogram).toHaveBeenCalledTimes(2));
+    expect(screen.getByText(/^Updated \d\d:\d\d:\d\d$/)).toBeInTheDocument();
+
+    apps.mockResolvedValue(
+      appStats([app("caddy", { errors: 40 }), app("flow", { errors: 9 })], {
+        end: "2026-12-26T13:00:30Z",
+      }),
+    );
+    await act(async () => {
+      vi.advanceTimersByTime(refreshMs);
+    });
+    expect(
+      [...section().querySelectorAll(".o-app")].map((a) => a.textContent),
+    ).toEqual(["netra", "flow"]);
+    expect(
+      screen.getByRole("button", { name: /^List changed/ }),
+    ).toBeInTheDocument();
+    // netra logged nothing in the range any more.
+    expect(section()).toHaveTextContent("1 app, most errors first");
+    const errors = (await rowOf("flow")).querySelector(".o-errors")!;
+    expect(errors).toHaveTextContent("9");
+    expect(errors.firstChild).toHaveClass("flash");
+    expect(button("Refresh")).not.toHaveClass("busy");
+    expect(problems).toHaveBeenCalledTimes(2);
+    expect(system).toHaveBeenCalledTimes(2);
+    // The tile's and the open app's.
+    await waitFor(() => expect(histogram).toHaveBeenCalledTimes(4));
+
+    // By hand they are sorted again.
+    fireEvent.click(button("Refresh"));
+    await waitFor(() =>
+      expect(
+        [...section().querySelectorAll(".o-app")].map((a) => a.textContent),
+      ).toEqual(["caddy", "flow"]),
+    );
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test("a refresh that fails by itself adds no note, the next one goes on", async () => {
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+  try {
+    open("/?open=netra");
+    await rowOf("netra");
+    await waitFor(() => expect(button("Refresh")).not.toHaveClass("busy"));
+    await within(details("netra")).findByText("12 lines");
+    const halfMinute = () =>
+      act(async () => {
+        vi.advanceTimersByTime(refreshMs);
+      });
+
+    // The apps come, the open one's chart does not.
+    histogram.mockRejectedValue(new Error("down"));
+    apps.mockImplementation(async () => appStats([app("netra")]));
+    await halfMinute();
+    expect(
+      await screen.findByText("The chart could not be refreshed."),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole("alert")).toBeNull();
+
+    for (const load of [apps, problems, system])
+      load.mockRejectedValue(new Error("down"));
+    await halfMinute();
+    await waitFor(() =>
+      expect(screen.getByText(/^Updated/)).toHaveClass("late"),
+    );
+    expect(problems).toHaveBeenCalledTimes(3);
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(details("netra")).toHaveTextContent("12 lines");
+    await halfMinute();
+    expect(problems).toHaveBeenCalledTimes(4);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+test("without data a retry by itself shows no table under the error", async () => {
+  vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+  try {
+    apps.mockRejectedValue(new Error("down"));
+    open();
+    expect(await screen.findByRole("alert")).toHaveTextContent("down");
+    apps.mockReturnValue(never());
+    await waitFor(() => expect(button("Refresh")).not.toHaveClass("busy"));
+    await act(async () => {
+      vi.advanceTimersByTime(refreshMs);
+    });
+    expect(apps).toHaveBeenCalledTimes(2);
+    expect(within(section()).queryByText("Loading…")).toBeNull();
+    expect(section().querySelector(".panel")).toBeNull();
+  } finally {
+    vi.useRealTimers();
+  }
 });
 
 // A request that is not answered.
@@ -472,7 +578,7 @@ test("the parts fail apart", async () => {
   expect(problems).toHaveBeenCalledTimes(1);
 
   problems.mockRejectedValueOnce(new Error("too slow"));
-  await waitFor(() => expect(button("Refresh")).toBeEnabled());
+  await waitFor(() => expect(button("Refresh")).not.toHaveClass("busy"));
   fireEvent.click(button("Refresh"));
   expect(await screen.findByRole("alert")).toHaveTextContent("too slow");
   expect(await rowOf("netra")).toBeInTheDocument();

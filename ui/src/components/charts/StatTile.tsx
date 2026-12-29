@@ -2,13 +2,13 @@
 import type { ReactNode } from "react";
 
 import { lastOf } from "../../stats";
+import { Flash } from "../Flash";
 import { px } from "./scale";
 
 export function StatTile({
   label,
   value,
   unit,
-  note,
   spark,
   from,
   children,
@@ -17,8 +17,6 @@ export function StatTile({
   // undefined while it loads, null when nobody knows it.
   value: string | null | undefined;
   unit?: string;
-  // A second, quiet line, as how old the figure is.
-  note?: string;
   // A small chart to the right of the figure.
   spark?: ReactNode;
   // The narrowest screen it shows on, a phone without it.
@@ -38,7 +36,7 @@ export function StatTile({
             <span className="skeleton" />
           ) : (
             <>
-              {value ?? "—"}
+              <Flash>{value ?? "—"}</Flash>
               {value !== null && unit && <small>{unit}</small>}
             </>
           )}
@@ -47,7 +45,6 @@ export function StatTile({
       </div>
       {/* As high without a note: nothing jumps when the figure comes. */}
       <div className="tile-d">{children || <>&nbsp;</>}</div>
-      {note && <div className="tile-d">{note}</div>}
     </div>
   );
 }

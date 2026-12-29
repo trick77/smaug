@@ -1,6 +1,6 @@
-// Statistics: how much is logged, and how Smaug itself is doing. Like the
-// Overview it loads on open, on a change and on reload; nothing refetches by
-// itself. The log store's counts and the hub's own figures fail apart.
+// Statistics: how much is logged, and how Smaug itself is doing. It
+// loads on open, on a change and on reload; unlike the Overview nothing
+// refetches by itself. The log store's counts and the hub's own figures fail apart.
 import { useCallback, useId, useState, type ReactNode } from "react";
 
 import {

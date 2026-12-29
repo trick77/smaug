@@ -345,7 +345,8 @@ test("a refused request says why", async () => {
 test("a 401 reloads the page and still throws", async () => {
   const reload = vi.fn();
   vi.stubGlobal("location", { ...window.location, reload });
-  const opened = () => renderHook(() => useLoad(async () => "x", 0, "kind"));
+  const load = async () => "x";
+  const opened = () => renderHook(() => useLoad(load, 0, "kind"));
   const page = opened();
   await waitFor(() => expect(page.result.current.data).toBe("x"));
   page.unmount();

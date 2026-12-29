@@ -2,6 +2,7 @@
 import { useEffect, useState } from "react";
 
 import { ungroupProblem, type GroupResult } from "../api/client";
+import { hold } from "../data";
 import { toError } from "../load";
 import { problemsText } from "./GroupDialog";
 
@@ -46,12 +47,15 @@ export function Toast({
   const takeBack = async (undo: () => Promise<void>) => {
     setBusy(true);
     setError(undefined);
+    const release = hold();
     try {
       await undo();
       onUndone();
     } catch (err) {
       setError(toError(err));
       setBusy(false);
+    } finally {
+      release();
     }
   };
   return (

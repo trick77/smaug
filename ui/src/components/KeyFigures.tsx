@@ -83,9 +83,16 @@ function TodayTile({ today, failed }: { today?: Today; failed: boolean }) {
 }
 
 // trigger loads all of them again when it changes.
-export function KeyFigures({ trigger }: { trigger: unknown }) {
-  const today = useLoad(loadToday, trigger, "today");
-  const system = useLoad(loadSystem, trigger, "system");
+export const useKeyFigures = (trigger: unknown) => ({
+  today: useLoad(loadToday, trigger, "today"),
+  system: useLoad(loadSystem, trigger, "system"),
+});
+
+export function KeyFigures({
+  figures: { today, system },
+}: {
+  figures: ReturnType<typeof useKeyFigures>;
+}) {
   return (
     <>
       <StaleNote load={today} />
@@ -105,7 +112,9 @@ function StaleNote({ load }: { load: Load<unknown> }) {
     <ErrorNote
       error={load.error}
       onRetry={load.retry}
+      onHide={load.hide}
       stale
+      recovered={load.recovered}
       label="Could not load the key figures"
     />
   );
@@ -136,6 +145,7 @@ function Tiles({
   }
   const { stats, at } = system.data;
   const { logStore, rate, requests, hosts, samplesSince, storage } = stats;
+  // In the place of what stands there else: a line more would move the page.
   const old =
     logStore && at - Date.parse(logStore.at) > oldAfter
       ? `as of ${formatDateTime(logStore.at)}`
@@ -187,18 +197,17 @@ function Tiles({
         label="Lines stored"
         from="desktop"
         value={logStore && compact(logStore.lines)}
-        note={old}
       >
-        {logStore &&
-          logStore.retentionSeconds > 0 &&
-          `${durationText(logStore.retentionSeconds * 1000)} retention`}
+        {old ??
+          (logStore &&
+            logStore.retentionSeconds > 0 &&
+            `${durationText(logStore.retentionSeconds * 1000)} retention`)}
       </StatTile>
       <StatTile
         label="Store size on disk"
         from="tablet"
         value={logStore && size}
         unit={unit}
-        note={old}
         spark={
           <TileSpark
             values={storage.map((s) => s.bytes)}
@@ -206,9 +215,10 @@ function Tiles({
           />
         }
       >
-        {logStore &&
-          logStore.lines > 0 &&
-          `${full(logStore.bytes / logStore.lines)} bytes per line`}
+        {old ??
+          (logStore &&
+            logStore.lines > 0 &&
+            `${full(logStore.bytes / logStore.lines)} bytes per line`)}
       </StatTile>
     </section>
   );

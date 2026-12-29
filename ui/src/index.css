@@ -1341,6 +1341,79 @@ body {
   .ov-title {
     font: 500 30px/1.2 var(--font-serif);
   }
+  .ov-headline {
+    position: relative;
+    width: fit-content;
+  }
+  /* Takes no place: what comes in it by itself must move nothing. */
+  .ov-offer {
+    position: absolute;
+    top: 5px;
+    left: calc(100% + 12px);
+  }
+  @media (max-width: 720px) {
+    .ov-offer {
+      position: fixed;
+      z-index: 2;
+      top: auto;
+      bottom: 24px;
+      left: 50%;
+      border-radius: 13px;
+      background: var(--color-panel);
+      transform: translateX(-50%);
+    }
+  }
+  /* What came since the lists were drawn waits behind this. */
+  .more-new {
+    padding: 3px 10px;
+    border: 1px solid var(--color-accent);
+    border-radius: 13px;
+    color: var(--color-accent);
+    font: 500 13px/1.5 var(--font-sans);
+    white-space: nowrap;
+    cursor: pointer;
+  }
+  .more-new:hover {
+    background: rgb(232 130 58 / 0.14);
+  }
+  /* Its width is there before the time is. */
+  .asof {
+    flex: none;
+    min-width: 112px;
+    color: var(--color-faint);
+    font-size: 12.5px;
+    font-variant-numeric: tabular-nums;
+    text-align: right;
+    white-space: nowrap;
+  }
+  /* A figure that a refresh changed. */
+  .flash {
+    animation: flash 1.6s ease-out;
+  }
+  .asof.late {
+    color: var(--color-warn);
+    text-decoration: underline dotted;
+    text-underline-offset: 3px;
+  }
+  .gone {
+    opacity: 0.55;
+  }
+  .gone .pb-do {
+    position: relative;
+  }
+  .gone .pb-do button {
+    visibility: hidden;
+  }
+  .gone .pb-do .gone-note {
+    position: absolute;
+    inset: 0 8px 0 auto;
+    min-width: 0;
+    padding: 0;
+  }
+  .error-note.over {
+    border-color: var(--color-border);
+    background: none;
+  }
   .ov-sub {
     max-width: 68ch;
     margin-top: 6px;
@@ -1633,6 +1706,17 @@ body {
   .pb-facts {
     color: var(--color-muted);
     font-size: 13px;
+  }
+  /* Where they fill a line, a figure that grew must not begin a second one. */
+  @media (min-width: 1100px) and (max-width: 1280px) {
+    .en .pb-facts {
+      min-height: 2lh;
+    }
+  }
+  @media (max-width: 560px) {
+    .pb-facts {
+      min-height: 2lh;
+    }
   }
   .pb-facts b {
     color: var(--color-text);
@@ -2348,6 +2432,14 @@ body {
     border-top: 1px solid var(--color-raised);
     font-size: 13px;
   }
+  .odetail-late {
+    flex: 1;
+    min-width: 0;
+    overflow: hidden;
+    color: var(--color-warn);
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
   .odetail-foot .act {
     margin-right: 0;
   }
@@ -2542,9 +2634,13 @@ body {
     color: var(--color-faint);
     font: 400 13px var(--font-sans);
   }
+  /* One line whatever it says: it changes by itself. */
   .tile-d {
+    overflow: hidden;
     color: var(--color-muted);
     font-size: 12.5px;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
   .tile-d b {
     color: var(--color-sand);
@@ -2965,6 +3061,12 @@ body {
   }
 }
 
+@keyframes flash {
+  from {
+    color: var(--color-accent);
+  }
+}
+
 @keyframes spin {
   to {
     transform: rotate(360deg);
@@ -2973,6 +3075,9 @@ body {
 
 @media (prefers-reduced-motion: reduce) {
   .skeleton {
+    animation: none;
+  }
+  .flash {
     animation: none;
   }
   .ibtn.busy svg {

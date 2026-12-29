@@ -1,6 +1,88 @@
 import type { ProblemList } from "./api/client";
-import { applyDecision } from "./problems";
+import { applyDecision, settleProblems, showAll } from "./problems";
 import { minutesAgo, problem, problemList } from "./test/problems";
+
+test("an answer nobody asked for moves no row", () => {
+  const a = problem("a");
+  const k = problem("k", { state: "known" });
+  const before = showAll(
+    problemList({ new: [a, problem("b"), problem("c")], known: [k] }),
+  );
+  const next = problemList({
+    new: [problem("x"), problem("c", { count: 9 }), problem("b")],
+    known: [problem("a", { state: "known" }), problem("l")],
+  });
+  const after = settleProblems(before, next);
+  expect(after.list.new.map((p) => [p.id, p.count])).toEqual([
+    ["a", 3],
+    ["b", 3],
+    ["c", 9],
+  ]);
+  expect(after.list.known.map((p) => p.id)).toEqual(["k"]);
+  expect([...after.gone]).toEqual([a, k]);
+  expect(after.waiting.map((p) => p.id)).toEqual(["x"]);
+  expect(after.others.map((p) => p.id)).toEqual(["a", "l"]);
+
+  // One that is back is no longer gone, one that waited in vain is no more.
+  const last = settleProblems(after, problemList({ new: [problem("a")] }));
+  expect([...last.gone].map((p) => p.id)).toEqual(["b", "c", "k"]);
+  expect(last.waiting).toEqual([]);
+  expect(last.others).toEqual([]);
+});
+
+test("a row keeps its line, its figures change", () => {
+  const before = showAll(
+    problemList({ new: [problem("a", { line: "short", hosts: ["ark"] })] }),
+  );
+  const { list } = settleProblems(
+    before,
+    problemList({
+      new: [
+        problem("a", {
+          line: "one that is much longer",
+          hosts: ["ark", "zen"],
+          count: 9,
+        }),
+      ],
+    }),
+  );
+  expect(list.new[0]).toMatchObject({
+    line: "short",
+    hosts: ["ark"],
+    count: 9,
+  });
+});
+
+test("a slow log store takes nothing from the rows, and adds no note", () => {
+  const before = showAll(problemList({ new: [problem("a", { count: 7 })] }));
+  const slow = problem("a", { line: "", lastSeen: null, count: 0, hits: [] });
+  const after = settleProblems(
+    before,
+    problemList({ new: [slow], incomplete: true, uncounted: true }),
+  );
+  expect(after.list.new).toEqual(before.list.new);
+  expect(after.list).toMatchObject({ incomplete: false, uncounted: false });
+  expect(after.lines).toBe(false);
+
+  // Nor does one that is fast again take the note away: that waits.
+  const poor = showAll(problemList({ new: [slow], incomplete: true }));
+  const fast = settleProblems(poor, problemList({ new: [problem("a")] }));
+  expect(fast.list.incomplete).toBe(true);
+  expect(fast.lines).toBe(true);
+});
+
+test("the one a link leads to neither goes nor comes by itself", () => {
+  const asked = problem("d", { state: "done" });
+  const there = showAll(problemList({ askedId: "d", asked }));
+  const after = settleProblems(there, problemList({ askedId: "d" }));
+  expect(after.list.asked).toBe(asked);
+  expect(after.gone.has(asked)).toBe(true);
+
+  const missing = showAll(problemList({ askedId: "d" }));
+  expect(
+    settleProblems(missing, problemList({ askedId: "d", asked })).list.asked,
+  ).toBeNull();
+});
 
 const lists = ["new", "known", "noLevel", "ignored"] as const;
 const ids = (list: ProblemList) =>

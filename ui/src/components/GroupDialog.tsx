@@ -8,6 +8,7 @@ import {
   type Problem,
   type ProblemState,
 } from "../api/client";
+import { hold, useHold } from "../data";
 import { toError } from "../load";
 import { Template } from "./Template";
 
@@ -44,6 +45,7 @@ export function GroupDialog({
   const [answer, setAnswer] = useState<Answer>();
   const [sending, setSending] = useState(false);
   const [failure, setFailure] = useState<Error>();
+  useHold(true);
 
   // A layout effect closes it while it is still in the page: only then the
   // focus goes back to the button that opened it.
@@ -83,11 +85,15 @@ export function GroupDialog({
   const confirm = async () => {
     setSending(true);
     setFailure(undefined);
+    // Its own: the dialog may be closed before the answer.
+    const release = hold();
     try {
       onGrouped(await groupProblem(p.id, words, false));
     } catch (err) {
       setFailure(toError(err));
       setSending(false);
+    } finally {
+      release();
     }
   };
 
