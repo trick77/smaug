@@ -12,7 +12,7 @@ import {
   type SystemStats,
 } from "../api/client";
 import systemJson from "../test/fixtures/stats-system.json";
-import { KeyFigures } from "./KeyFigures";
+import { KeyFigures, useKeyFigures } from "./KeyFigures";
 
 vi.mock("../api/client", () => ({
   getLogHistogram: vi.fn(),
@@ -67,8 +67,11 @@ afterEach(() => {
 });
 
 const tile = (name: string) => screen.getByRole("group", { name });
+const Figures = ({ trigger }: { trigger: number }) => (
+  <KeyFigures figures={useKeyFigures(trigger)} />
+);
 const loaded = async () => {
-  const page = render(<KeyFigures trigger={0} />);
+  const page = render(<Figures trigger={0} />);
   await waitFor(() =>
     expect(page.container.querySelector(".skeleton")).toBeNull(),
   );
@@ -129,7 +132,7 @@ test("narrow screens drop the same tiles while loading, loaded and failed", asyn
       .getAllByRole("group")
       .map((g) => /from-(\w+)/.exec(g.className)?.[1] ?? "");
   const want = ["", "", "tablet", "desktop", "desktop", "tablet"];
-  const { container, unmount } = render(<KeyFigures trigger={0} />);
+  const { container, unmount } = render(<Figures trigger={0} />);
   expect(container.querySelector(".skeleton")).not.toBeNull();
   expect(dropped()).toEqual(want);
   await waitFor(() => expect(container.querySelector(".skeleton")).toBeNull());
@@ -148,7 +151,7 @@ test("the two sources fail apart, a new trigger asks both again", async () => {
   expect(tile("Lines stored")).toHaveTextContent("4.8M");
 
   loadSystem.mockRejectedValueOnce(new Error("database is locked"));
-  rerender(<KeyFigures trigger={1} />);
+  rerender(<Figures trigger={1} />);
   await waitFor(() => expect(tile("Lines today")).toHaveTextContent("895"));
   // The last answer stays.
   expect(tile("Lines stored")).toHaveTextContent("4.8M");
@@ -164,7 +167,7 @@ test.each([
     const { rerender } = await loaded();
     expect(screen.queryByRole("alert")).toBeNull();
     load.mockRejectedValueOnce(new Error("log store down"));
-    rerender(<KeyFigures trigger={1} />);
+    rerender(<Figures trigger={1} />);
     const note = await screen.findByRole("alert");
     expect(note).toHaveTextContent(
       "Could not load the key figures: log store down Showing the last data.",
@@ -204,4 +207,6 @@ test("a log store never read shows no figures, an old reading its time", async (
   );
   await loaded();
   expect(tile("Lines stored")).toHaveTextContent("as of 01.11.2026 12:00");
+  // On the one line there is: the tile stays as high.
+  expect(tile("Lines stored").querySelectorAll(".tile-d")).toHaveLength(1);
 });

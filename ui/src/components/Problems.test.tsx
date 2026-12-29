@@ -16,6 +16,7 @@ import {
   type Problem,
   type ProblemList,
 } from "../api/client";
+import { refreshMs, usePoll } from "../data";
 import { useLoad } from "../load";
 import { optionsOf, pick } from "../test/combobox";
 import { minutesAgo, problem, problemList } from "../test/problems";
@@ -62,11 +63,15 @@ function Page({ asked = "" }: { asked?: string }) {
       tick,
     ),
   );
+  usePoll(problems.refresh, tick);
   return (
     <Problems
       problems={problems}
       app={app}
       asked={asked}
+      busy={problems.busy}
+      at={problems.at}
+      late={problems.late}
       onApp={setApp}
       onRefresh={() => setTick((t) => t + 1)}
     />
@@ -305,11 +310,23 @@ test("a last line within the hour stands out, until the clock passes it", () => 
     const problems: ReturnType<typeof useDecisions> = {
       data,
       answer: data,
+      gone: new Set(),
+      waiting: [],
+      others: [],
+      lines: false,
+      show: () => {},
       at: Date.now(),
+      asked: true,
       stale: false,
       loading: false,
+      busy: false,
       error: undefined,
+      recovered: false,
+      late: undefined,
+      hide: () => {},
       retry: () => {},
+      reload: () => {},
+      refresh: () => {},
       decide: () => false,
       undo: () => {},
       regrouped: () => {},
@@ -319,6 +336,7 @@ test("a last line within the hour stands out, until the clock passes it", () => 
         problems={problems}
         app=""
         asked=""
+        busy={false}
         onApp={() => {}}
         onRefresh={() => {}}
       />,
@@ -515,6 +533,221 @@ test("new data replaces what was moved, Undo then reads again", async () => {
   fireEvent.click(button("Undo"));
   await waitFor(() => expect(title()).toBe("4 new problems"));
   expect(load).toHaveBeenCalledTimes(3);
+});
+
+// The refresh that comes by itself.
+describe("a background refresh", () => {
+  beforeEach(() => {
+    vi.useFakeTimers({ toFake: ["setInterval", "clearInterval"] });
+  });
+  afterEach(() => {
+    vi.useRealTimers();
+  });
+  const halfMinute = () =>
+    act(async () => {
+      vi.advanceTimersByTime(refreshMs);
+    });
+  const pill = () => screen.queryByRole("button", { name: /^\+/ });
+  const shownLines = () => linesIn(document.querySelector(".pb-fresh")!);
+
+  test("new problems wait to be shown, the rows stay where they are", async () => {
+    await open(problemList({ new: [problem("a"), problem("b")] }));
+    load.mockResolvedValue(
+      problemList({
+        new: [
+          problem("c", { app: "flow" }),
+          problem("b", { count: 7 }),
+          problem("a"),
+        ],
+      }),
+    );
+    await halfMinute();
+    expect(pill()).toHaveTextContent(/^\+1 new.·.Show$/);
+    expect(title()).toBe("2 new problems");
+    expect(shownLines()).toEqual(["a 42", "b 42"]);
+    expect(screen.getByText("7 times")).toHaveClass("flash");
+
+    fireEvent.click(pill()!);
+    expect(title()).toBe("3 new problems");
+    expect(shownLines()).toEqual(["c 42", "b 42", "a 42"]);
+    expect(pill()).toBeNull();
+    expect(screen.getByRole("heading", { level: 1 })).toHaveFocus();
+    expect(load).toHaveBeenCalledTimes(2);
+  });
+
+  test("the waiting ones are counted for the app shown, Refresh shows them", async () => {
+    await open(
+      problemList({ new: [problem("a"), problem("f", { app: "flow" })] }),
+    );
+    await pick("App", "netra");
+    // As from the hub: every answer is another object.
+    load.mockImplementation(async () =>
+      problemList({
+        new: [
+          problem("a"),
+          problem("f", { app: "flow" }),
+          problem("g", { app: "flow" }),
+        ],
+      }),
+    );
+    await halfMinute();
+    expect(load).toHaveBeenCalledTimes(2);
+    expect(pill()).toBeNull();
+    await pick("App", "flow");
+    expect(pill()).toHaveTextContent("+1 new");
+    fireEvent.click(button("Refresh"));
+    await waitFor(() => expect(title()).toBe("2 new problems in flow"));
+    expect(pill()).toBeNull();
+  });
+
+  test("one decided elsewhere keeps its place, but not its buttons", async () => {
+    await open(problemList({ new: [problem("a"), problem("b")] }));
+    load.mockImplementation(async () => problemList({ new: [problem("b")] }));
+    await halfMinute();
+    expect(shownLines()).toEqual(["a 42", "b 42"]);
+    expect(title()).toBe("1 new problem");
+    const row = within(rowOf("a 42"));
+    expect(row.getByText("no longer listed")).toBeInTheDocument();
+    for (const b of row.getAllByRole("button")) expect(b).toBeDisabled();
+    fireEvent.click(button("Refresh"));
+    await waitFor(() => expect(shownLines()).toEqual(["b 42"]));
+  });
+
+  test("one decided here is dropped, not marked", async () => {
+    await open(problemList({ new: [problem("a"), problem("b")] }));
+    decide("a 42", "Done");
+    await waitFor(() => expect(shownLines()).toEqual(["b 42"]));
+    load.mockResolvedValue(problemList({ new: [problem("b")] }));
+    await halfMinute();
+    expect(load).toHaveBeenCalledTimes(2);
+    expect(shownLines()).toEqual(["b 42"]);
+    expect(screen.queryByText("no longer listed")).toBeNull();
+  });
+
+  // What the page is made of, but for the time it is from.
+  const boxes = () =>
+    [...document.querySelectorAll("p, li, .panel, .error-note")].length;
+
+  test("the note that a link's problem is gone stands through a refresh", async () => {
+    await open(problemList(), "gone");
+    const note = screen.getByText("The problem you followed a link to is gone");
+    let answer!: (list: ProblemList) => void;
+    load.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
+    await halfMinute();
+    expect(load).toHaveBeenCalledTimes(2);
+    expect(note).toBeInTheDocument();
+    await act(async () => answer(problemList({ askedId: "gone" })));
+    expect(note).toBeInTheDocument();
+  });
+
+  test("without data a retry by itself puts no placeholders under the error", async () => {
+    load.mockRejectedValue(new Error("down"));
+    render(<Page />);
+    expect(screen.getByText("Loading…")).toBeInTheDocument();
+    expect(await screen.findByRole("alert")).toHaveTextContent("down");
+    expect(screen.queryByText("Loading…")).toBeNull();
+    load.mockReturnValue(new Promise(() => {}));
+    await halfMinute();
+    expect(load).toHaveBeenCalledTimes(2);
+    expect(screen.queryByText("Loading…")).toBeNull();
+    // One the user asks for says that it loads.
+    fireEvent.click(button("Refresh"));
+    expect(screen.getByText("Loading…")).toBeInTheDocument();
+  });
+
+  test("additions to the other lists wait too", async () => {
+    const known = (id: string) => problem(id, { state: "known" });
+    await open(problemList({ new: [problem("a")], known: [known("k")] }));
+    unfold("Known, still going on");
+    load.mockImplementation(async () =>
+      problemList({
+        new: [problem("a")],
+        known: [known("k"), known("l")],
+        ignored: [problem("i", { state: "ignored" })],
+      }),
+    );
+    const before = boxes();
+    await halfMinute();
+    expect(load).toHaveBeenCalledTimes(2);
+    expect(boxes()).toBe(before);
+    expect(screen.queryByText(msg("l 42"))).toBeNull();
+    fireEvent.click(screen.getByRole("button", { name: /^List changed/ }));
+    expect(rowOf("l 42")).toBeInTheDocument();
+    expect(group("Ignored")).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /^List changed/ })).toBeNull();
+  });
+
+  test("a slow log store changes no line and adds no note", async () => {
+    await open(problemList({ new: [problem("a")] }));
+    load.mockImplementation(async () =>
+      problemList({
+        new: [problem("a", { line: "", lastSeen: null })],
+        incomplete: true,
+      }),
+    );
+    const before = boxes();
+    await halfMinute();
+    expect(load).toHaveBeenCalledTimes(2);
+    expect(shownLines()).toEqual(["a 42"]);
+    expect(boxes()).toBe(before);
+    expect(screen.queryByText(/log store is slow/)).toBeNull();
+    fireEvent.click(button("Refresh"));
+    expect(await screen.findByText(/log store is slow/)).toBeInTheDocument();
+  });
+
+  test("a failure is said beside the time, and the refresh goes on", async () => {
+    await open(problemList({ new: [problem("a")] }));
+    load.mockRejectedValue(new Error("down"));
+    const before = boxes();
+    await halfMinute();
+    const time = screen.getByText(/^Updated/);
+    expect(time).toHaveClass("late");
+    expect(time).toHaveAttribute("title", "The last refresh failed: down");
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(boxes()).toBe(before);
+
+    // Asked for, it is told in full, and that keeps its place.
+    fireEvent.click(button("Refresh"));
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("Could not load the problems: down");
+    load.mockImplementation(async () => problemList({ new: [problem("a")] }));
+    const told = boxes();
+    await halfMinute();
+    expect(load).toHaveBeenCalledTimes(4);
+    expect(time).not.toHaveClass("late");
+    expect(boxes()).toBe(told);
+    expect(screen.getByText(/has loaded since/)).toBeInTheDocument();
+    fireEvent.click(button("Hide"));
+    expect(screen.queryByText(/has loaded since/)).toBeNull();
+  });
+
+  test("it waits for an open menu and for the dialog it opens", async () => {
+    await open(problemList({ new: [problem("a")] }));
+    openMenu(rowOf("a 42"));
+    await halfMinute();
+    expect(load).toHaveBeenCalledTimes(1);
+    fireEvent.click(screen.getByRole("menuitem", { name: "Group similar…" }));
+    const dialog = await screen.findByRole("dialog");
+    load.mockResolvedValue(problemList({ new: [problem("a"), problem("b")] }));
+    await halfMinute();
+    expect(pill()).toBeNull();
+    fireEvent.click(within(dialog).getByRole("button", { name: "Cancel" }));
+    await waitFor(() => expect(pill()).not.toBeNull());
+  });
+
+  test("it waits for a decision being saved", async () => {
+    await open(problemList({ new: [problem("a"), problem("b")] }));
+    let saved!: () => void;
+    save.mockReturnValueOnce(new Promise<void>((resolve) => (saved = resolve)));
+    decide("a 42", "Done");
+    await halfMinute();
+    expect(load).toHaveBeenCalledTimes(1);
+    load.mockResolvedValue(problemList({ new: [problem("b")] }));
+    await act(async () => saved());
+    await readTimes(2);
+    expect(shownLines()).toEqual(["b 42"]);
+    expect(screen.queryByText("no longer listed")).toBeNull();
+  });
 });
 
 test("a decision during a load asks once more: that answer may not know it", async () => {
@@ -1031,7 +1264,7 @@ test("groups that end wait in both their rows until the list knows", async () =>
   load.mockResolvedValue(list());
   fireEvent.click(button("Refresh"));
   await readTimes(2);
-  await waitFor(() => expect(button("Refresh")).toBeEnabled());
+  await waitFor(() => expect(button("Refresh")).not.toHaveClass("busy"));
   expectWaiting("a");
 
   let answer!: (list: ProblemList) => void;

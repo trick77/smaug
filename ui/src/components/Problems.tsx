@@ -21,17 +21,20 @@ import {
   type ProblemList,
   type ProblemState,
 } from "../api/client";
+import { hold, useHold } from "../data";
 import { lineParts } from "../lineParts";
-import { forget, toError, type useLoad } from "../load";
+import { toError, useSettled, type useLoad } from "../load";
 import { printable } from "../printable";
-import { problemsChanged } from "../problemCount";
-import { applyDecision } from "../problems";
+import { problemsChanged, problemsOutdated } from "../problemCount";
+import { applyDecision, settleProblems, showAll } from "../problems";
 import { Link, logsUrl } from "../router";
 import { rememberSize, sizeOf } from "../sizes";
 import { sum } from "../stats";
 import { Combobox } from "./Combobox";
 import { ErrorNote } from "./ErrorNote";
+import { Flash } from "./Flash";
 import { GroupDialog, problemsText } from "./GroupDialog";
+import { clockOf } from "./Histogram";
 import { IconButton } from "./IconButton";
 import { place } from "./place";
 import { RelTime, spanSince, useNow } from "./RelTime";
@@ -103,6 +106,9 @@ function Message({ of: p }: { of: Problem }) {
   );
 }
 
+// Gone stands over a row's buttons, which only keep their place then.
+const Gone = () => <span className="gone-note">no longer listed</span>;
+
 function Tags({ of: p }: { of: Problem }) {
   return (
     <>
@@ -146,8 +152,9 @@ function Facts({
           <>
             ,{" "}
             <b>
-              {p.count.toLocaleString("en-US")}{" "}
-              {p.count === 1 ? "time" : "times"}
+              <Flash>
+                {`${p.count.toLocaleString("en-US")} ${p.count === 1 ? "time" : "times"}`}
+              </Flash>
             </b>{" "}
             in the last 24 h
           </>
@@ -253,9 +260,6 @@ const ungroupedNotice = ({ id }: Problem): Notice => ({
   text: "Ungrouped.",
 });
 
-// The kind useLoad keeps the last answer of.
-export const problemsKind = "problems";
-
 // The decisions since an answer, oldest first, by the answer they lie over:
 // they outlive the page's leaving, like the answer. Each is kept by itself, not
 // the list it led to: one taken back leaves the others.
@@ -279,29 +283,37 @@ function subscribeTaken(onChange: () => void) {
   };
 }
 
+const withDecisions = (list: ProblemList, decided: Decided[]) =>
+  decided.reduce((l, d) => applyDecision(l, d.problem, d.to), list);
+const noneGone: ReadonlySet<Problem> = new Set();
+
 // useDecisions lays the decisions over the loaded problems, until other data
 // comes. Where the browser cannot know where a row goes, it loads again.
 export function useDecisions(loaded: ReturnType<typeof useLoad<ProblemList>>) {
   useSyncExternalStore(subscribeTaken, () => takenVersion);
   const { data: answer } = loaded;
   const list = takenOver(answer);
+  const { shown, show } = useSettled(loaded, showAll, (before, next, of) =>
+    // What was decided here is known to be gone from its list.
+    settleProblems(
+      { ...before, list: withDecisions(before.list, takenOver(of)) },
+      next,
+    ),
+  );
   // What a decision is laid over is known only once the hub has saved it.
   const latest = useRef(loaded);
   useLayoutEffect(() => {
     latest.current = loaded;
   });
-  // Loads again. Whoever leaves before the answer must not come back to the
-  // last one: it does not say what was changed.
   const again = () => {
-    problemsChanged();
-    forget(problemsKind);
+    problemsOutdated();
     latest.current.retry();
   };
 
   // decide answers whether its row waits for another answer. from is the answer
   // the row is from.
   const decide = (decided: Decided, from: ProblemList): boolean => {
-    const { data, loading, retry } = latest.current;
+    const { data, loading, reload } = latest.current;
     // One that came back gets another since, which only the hub knows. An
     // answer that came meanwhile may be from before the decision or after it.
     if (
@@ -317,11 +329,11 @@ export function useDecisions(loaded: ReturnType<typeof useLoad<ProblemList>>) {
     problemsChanged();
     setTaken(from, [...takenOver(from), decided]);
     // So may the answer under way.
-    if (loading) retry();
+    if (loading) reload();
     return false;
   };
   const undo = (decided: Decided) => {
-    const { data, loading, retry } = latest.current;
+    const { data, loading, reload } = latest.current;
     const over = takenOver(data);
     if (!data || !over.includes(decided)) {
       again();
@@ -332,16 +344,23 @@ export function useDecisions(loaded: ReturnType<typeof useLoad<ProblemList>>) {
       data,
       over.filter((d) => d !== decided),
     );
-    if (loading) retry();
+    if (loading) reload();
   };
   // regrouped loads again: only the hub knows a group's rows.
   const regrouped = again;
+  const undecided = (rows: Problem[] = []) =>
+    rows.filter((p) => !list.some((d) => d.problem.id === p.id));
   return {
     ...loaded,
-    data:
-      answer &&
-      list.reduce((l, d) => applyDecision(l, d.problem, d.to), answer),
-    // data without the decisions.
+    data: shown && withDecisions(shown.list, list),
+    gone: shown?.gone ?? noneGone,
+    waiting: undecided(shown?.waiting),
+    others: undecided(shown?.others),
+    lines: !!shown?.lines,
+    // show lists the waiting ones and the others, and drops those that are
+    // gone.
+    show,
+    // What the hub said last.
     answer,
     decide,
     undo,
@@ -351,12 +370,16 @@ export function useDecisions(loaded: ReturnType<typeof useLoad<ProblemList>>) {
 
 type RowProps = {
   problem: Problem;
-  // The answer it is from.
+  // The hub's last answer, which a decision is laid over.
   data: ProblemList;
+  // What is shown of it.
+  list: ProblemList;
   stale: boolean;
   // It went into a group since data, or is one that ends or has ended, from
   // whichever of its rows: the buttons wait.
   regrouped: boolean;
+  // The hub no longer has it in this list: it only keeps its place.
+  gone: boolean;
   onUngroup: () => Promise<void>;
 };
 
@@ -366,6 +389,7 @@ function useSave({
   data,
   stale,
   regrouped,
+  gone,
   onUngroup,
   onDecided,
 }: RowProps & {
@@ -381,6 +405,7 @@ function useSave({
   const save = async (action?: Action) => {
     setSending(true);
     setFailure(undefined);
+    const release = hold();
     try {
       if (action) {
         await setProblemState(p.id, action.to);
@@ -392,12 +417,14 @@ function useSave({
       setFailure({ action, error: toError(err) });
     } finally {
       setSending(false);
+      release();
     }
   };
   return {
     save,
-    busy: sending || regrouped || (stale && changedIn === data),
-    // Its Retry waits like the buttons.
+    busy: sending || regrouped || gone || (stale && changedIn === data),
+    // Its Retry waits like the buttons. In a row that is gone it stays: the row
+    // would shrink.
     failed: failure && !regrouped && (
       <div className="pb-error">
         <ErrorNote
@@ -418,6 +445,7 @@ function More({ items, disabled }: { items: MenuItem[]; disabled: boolean }) {
   const [open, setOpen] = useState(false);
   const button = useRef<HTMLButtonElement>(null);
   const menu = useRef<HTMLDivElement>(null);
+  useHold(open);
 
   // The focus goes back first: a dialog that an item opens returns it to where
   // it was, and Tab goes on from there.
@@ -539,7 +567,7 @@ type ItemProps = Parameters<typeof useSave>[0] & {
 
 // useItem is what a problem's row does, however it looks.
 function useItem({ marked, onGroup, ...props }: ItemProps) {
-  const { problem: p } = props;
+  const { problem: p, gone } = props;
   const { save, busy, failed } = useSave(props);
   const item = useRef<HTMLLIElement>(null);
   useEffect(() => {
@@ -562,7 +590,7 @@ function useItem({ marked, onGroup, ...props }: ItemProps) {
   return {
     item,
     failed,
-    className: `${toneClass(p)}${marked ? " marked" : ""}`,
+    className: `${toneClass(p)}${marked ? " marked" : ""}${gone ? " gone" : ""}`,
     hits: (
       <Sparkline
         values={p.hits}
@@ -585,6 +613,7 @@ function useItem({ marked, onGroup, ...props }: ItemProps) {
           </button>
         ))}
         <More items={rare} disabled={busy} />
+        {gone && <Gone />}
       </div>
     ),
   };
@@ -592,7 +621,7 @@ function useItem({ marked, onGroup, ...props }: ItemProps) {
 
 // Item is a problem in a list of all apps' problems.
 function Item(props: ItemProps) {
-  const { problem: p, data } = props;
+  const { problem: p, list } = props;
   const { item, className, hits, actions, failed } = useItem(props);
   return (
     <li ref={item} className={`pb ${className}`}>
@@ -605,7 +634,7 @@ function Item(props: ItemProps) {
             <Tags of={p} />
           </div>
           <Message of={p} />
-          <Facts problem={p} uncounted={data.uncounted} />
+          <Facts problem={p} uncounted={list.uncounted} />
         </div>
         {hits}
         {actions}
@@ -618,14 +647,14 @@ function Item(props: ItemProps) {
 // Entry is a problem in its app's block, whose head names the app. Its level is
 // a colour, and words for a screen reader.
 function Entry({ hosts, ...props }: ItemProps & { hosts: string[] }) {
-  const { problem: p, data } = props;
+  const { problem: p, list } = props;
   const { item, className, hits, actions, failed } = useItem(props);
   return (
     <li ref={item} className={`en ${className}`}>
       <span className="sr-only">{levelText(p)}</span>
       <div className="en-main">
         <Message of={p} />
-        <Facts problem={p} uncounted={data.uncounted}>
+        <Facts problem={p} uncounted={list.uncounted}>
           <Tags of={p} />
           {hostsOf([p]).join() !== hosts.join() && <Hosts names={p.hosts} />}
         </Facts>
@@ -676,6 +705,8 @@ function Tally({ of: list }: { of: Problem[] }) {
           </span>
         </Fragment>
       ))}
+      {/* As high once all of them are gone. */}
+      {counts.length === 0 && <>&nbsp;</>}
     </p>
   );
 }
@@ -683,9 +714,11 @@ function Tally({ of: list }: { of: Problem[] }) {
 // Block is an app's new problems.
 function Block({
   of: list,
+  gone,
   entry,
 }: {
   of: Problem[];
+  gone: ReadonlySet<Problem>;
   entry: (p: Problem, hosts: string[]) => ReactNode;
 }) {
   const hosts = hostsOf(list);
@@ -694,7 +727,7 @@ function Block({
       <div className="blk-head">
         <h2>{list[0].app}</h2>
         <Hosts names={hosts} />
-        <Tally of={list} />
+        <Tally of={list.filter((p) => !gone.has(p))} />
       </div>
       <ul>{list.map((p) => entry(p, hosts))}</ul>
     </li>
@@ -704,10 +737,10 @@ function Block({
 // GroupEntry is a group in the list of all groups: its rule, and the way to end
 // it.
 function GroupEntry(props: RowProps) {
-  const { problem: p, data } = props;
+  const { problem: p, list } = props;
   const { save, busy, failed } = useSave(props);
   return (
-    <li className={`gr ${toneClass(p)}`}>
+    <li className={`gr ${toneClass(p)}${props.gone ? " gone" : ""}`}>
       <div>
         <div className="pb-who">
           <b>{p.app}</b>
@@ -727,12 +760,12 @@ function GroupEntry(props: RowProps) {
               Last line <RelTime at={p.lastSeen} />.
             </>
           ) : (
-            !data.incomplete && " No line in the last 7 days."
+            !list.incomplete && " No line in the last 7 days."
           )}
         </p>
       </div>
       <div className="pb-do">
-        {(p.lastSeen || data.incomplete) && <ViewLines of={p} />}
+        {(p.lastSeen || list.incomplete) && <ViewLines of={p} />}
         <button
           type="button"
           title={ungroupTitle}
@@ -741,6 +774,7 @@ function GroupEntry(props: RowProps) {
         >
           Ungroup
         </button>
+        {props.gone && <Gone />}
       </div>
       {failed}
     </li>
@@ -751,27 +785,40 @@ function GroupEntry(props: RowProps) {
 function Group({
   title,
   sub,
-  count,
+  rows,
+  gone,
   startOpen,
-  children,
+  row,
 }: {
   title: string;
   sub: string;
-  count: number;
+  rows: Problem[];
+  gone: ReadonlySet<Problem>;
   startOpen: boolean;
-  children: ReactNode;
+  row: (p: Problem) => ReactNode;
 }) {
   const [open, setOpen] = useState(startOpen);
-  if (count === 0) return null;
+  // Those gone before it was opened held no place anyone saw.
+  const [skipped, setSkipped] = useState(gone);
+  if (rows.length === 0) return null;
   return (
-    <details open={open} onToggle={(e) => setOpen(e.currentTarget.open)}>
+    <details
+      open={open}
+      onToggle={(e) => {
+        const now = e.currentTarget.open;
+        if (now && !open) setSkipped(gone);
+        setOpen(now);
+      }}
+    >
       <summary>
         <b>
-          {title} ({count})
+          {title} ({rows.filter((p) => !gone.has(p)).length})
         </b>
         <span>{sub}</span>
       </summary>
-      {open && <ul>{children}</ul>}
+      {open && (
+        <ul>{rows.filter((p) => !(skipped.has(p) && gone.has(p))).map(row)}</ul>
+      )}
     </details>
   );
 }
@@ -848,10 +895,16 @@ const headline = (n: number, app: string) =>
 export function Problems({
   problems: {
     data,
+    gone: goneRows,
+    waiting,
+    others,
+    lines,
+    show,
     answer,
     stale,
-    loading,
     error,
+    recovered,
+    hide,
     retry,
     decide,
     undo,
@@ -859,6 +912,11 @@ export function Problems({
   },
   app,
   asked,
+  busy,
+  at,
+  late,
+  more = false,
+  onMore,
   onApp,
   onRefresh,
 }: {
@@ -867,6 +925,15 @@ export function Problems({
   app: string;
   // The id a link names, "" without one.
   asked: string;
+  // Whether the user waits for any part of the page.
+  busy: boolean;
+  // When what the page shows is from, by this browser's clock.
+  at?: number;
+  // Why the last refresh that came by itself failed.
+  late?: Error;
+  // Whether the rest of the page has something waiting too, which onMore shows.
+  more?: boolean;
+  onMore?: () => void;
   onApp: (app: string) => void;
   // Loads the whole page again.
   onRefresh: () => void;
@@ -916,7 +983,9 @@ export function Problems({
   const rowProps = (p: Problem): RowProps => ({
     problem: p,
     data: answer!,
+    list: data!,
     stale,
+    gone: goneRows.has(p),
     regrouped:
       ending.has(p.id) ||
       (stale && !!changed && changed.in === answer && changed.ids.has(p.id)),
@@ -960,8 +1029,19 @@ export function Problems({
 
   // One a link asks for is in view wherever it is listed, else by itself.
   const listed = lists && Object.values(lists).some(has);
-  const gone = answered && !single && !stale;
+  const gone = answered && !single;
   const blocks = lists ? byApp(lists.fresh) : [];
+  const freshCount = lists
+    ? lists.fresh.filter((p) => !goneRows.has(p)).length
+    : 0;
+  const waitingCount = of(waiting).length;
+  // What the button beside the title offers, "" without one.
+  const offer =
+    waitingCount > 0
+      ? `+${waitingCount} new`
+      : lines || more || of(others).length > 0
+        ? "List changed"
+        : "";
   const full = choice ?? blocks.slice(shownFirst).some(has);
   // Not one of lists: a link to a group leads to its row, not to its rule.
   const groups = data ? of(data.groups) : [];
@@ -985,9 +1065,27 @@ export function Problems({
     <section className="ov-problems" aria-label="Problems">
       <div className="ov-head">
         <div>
-          <h1 className="ov-title" ref={heading} tabIndex={-1}>
-            {lists ? headline(lists.fresh.length, app) : "Problems"}
-          </h1>
+          <div className="ov-headline">
+            <h1 className="ov-title" ref={heading} tabIndex={-1}>
+              {lists ? headline(freshCount, app) : "Problems"}
+            </h1>
+            <span className="ov-offer" aria-live="polite">
+              {offer && (
+                <button
+                  type="button"
+                  className="more-new"
+                  onClick={() => {
+                    show();
+                    onMore?.();
+                    // The button goes with what it stood for.
+                    heading.current?.focus({ preventScroll: true });
+                  }}
+                >
+                  {offer}&ensp;·&ensp;Show
+                </button>
+              )}
+            </span>
+          </div>
           <p className="ov-sub">
             Errors and warnings your apps have not logged before, or that came
             back. Mark them done once fixed, or ignore them for good.
@@ -1003,11 +1101,21 @@ export function Problems({
               .map((name) => ({ value: name, label: name }))}
             onChange={onApp}
           />
+          <span
+            className={late ? "asof late" : "asof"}
+            title={
+              late
+                ? `The last refresh failed: ${late.message}`
+                : "Refreshes every 30 s while this tab is in view"
+            }
+          >
+            {at !== undefined && `Updated ${clockOf(new Date(at))}`}
+            {late && <span className="sr-only">, the last refresh failed</span>}
+          </span>
           <IconButton
             icon="refresh"
             label="Refresh"
-            busy={loading}
-            disabled={loading}
+            busy={busy}
             onClick={onRefresh}
           />
         </div>
@@ -1016,11 +1124,13 @@ export function Problems({
         <ErrorNote
           error={error}
           onRetry={retry}
+          onHide={hide}
           stale={!!data}
+          recovered={recovered}
           label="Could not load the problems"
         />
       )}
-      {!lists && loading && (
+      {!lists && !error && (
         <ProblemsLoading
           fresh={sizeOf(sizeNames.fresh, defaults.fresh)}
           below={sizeOf(sizeNames.below, defaults.below)}
@@ -1047,7 +1157,12 @@ export function Problems({
         <div className="panel pb-fresh" ref={freshPanel}>
           <ul>
             {(full ? blocks : blocks.slice(0, shownFirst)).map((list) => (
-              <Block key={list[0].app} of={list} entry={entry} />
+              <Block
+                key={list[0].app}
+                of={list}
+                gone={goneRows}
+                entry={entry}
+              />
             ))}
           </ul>
           {blocks.length > shownFirst && (
@@ -1056,7 +1171,7 @@ export function Problems({
               className="pb-all"
               onClick={() => setChoice(!full)}
             >
-              {full ? "Show fewer" : `Show all ${lists.fresh.length}`}
+              {full ? "Show fewer" : `Show all ${freshCount}`}
             </button>
           )}
         </div>
@@ -1067,37 +1182,35 @@ export function Problems({
           <Group
             title="Known, still going on"
             sub="You have seen these, and they are still logged."
-            count={lists.known.length}
+            rows={lists.known}
+            gone={goneRows}
             startOpen={has(lists.known)}
-          >
-            {lists.known.map(row)}
-          </Group>
+            row={row}
+          />
           <Group
             title="Level unknown"
             sub="Smaug cannot tell whether these are errors."
-            count={lists.noLevel.length}
+            rows={lists.noLevel}
+            gone={goneRows}
             startOpen={has(lists.noLevel)}
-          >
-            {lists.noLevel.map(row)}
-          </Group>
+            row={row}
+          />
           <Group
             title="Ignored"
             sub="No messages about these. Their lines stay in the logs."
-            count={lists.ignored.length}
+            rows={lists.ignored}
+            gone={goneRows}
             startOpen={has(lists.ignored)}
-          >
-            {lists.ignored.map(row)}
-          </Group>
+            row={row}
+          />
           <Group
             title="Groups"
             sub="Rules that merge similar problems. Ungroup one to split it again."
-            count={groups.length}
+            rows={groups}
+            gone={goneRows}
             startOpen={false}
-          >
-            {groups.map((p) => (
-              <GroupEntry key={p.id} {...rowProps(p)} />
-            ))}
-          </Group>
+            row={(p) => <GroupEntry key={p.id} {...rowProps(p)} />}
+          />
         </div>
       )}
       {data?.truncated && (
