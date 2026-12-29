@@ -14,9 +14,11 @@ import {
   getProblems,
   getSystemStats,
   getVolumeStats,
+  groupProblem,
   sendTestNotification,
   setHostIntermittent,
   setProblemState,
+  ungroupProblem,
   type Host,
   type LogPage,
   type LogQuery,
@@ -205,6 +207,37 @@ test("the problems, one a link asks for, their number and a decision", async () 
   expect(saved).toHaveBeenCalledExactlyOnceWith(
     "/api/v1/problems/a%2Fb/state",
     expect.objectContaining({ method: "PUT", body: '{"state":"ignored"}' }),
+  );
+});
+
+test("problems are grouped, tried first, and a group is ended", async () => {
+  const group = { id: "g", template: "a <*>", members: 2, state: "new" };
+  for (const dryRun of [true, false]) {
+    const fetched = stubFetch(200, JSON.stringify(group));
+    expect(await groupProblem("a/b", [1, 4], dryRun)).toEqual(group);
+    expect(fetched).toHaveBeenCalledExactlyOnceWith(
+      "/api/v1/problems/a%2Fb/group",
+      {
+        method: "POST",
+        headers: {
+          Accept: "application/json",
+          "Content-Type": "application/json",
+        },
+        body: `{"words":[1,4],"dryRun":${dryRun}}`,
+      },
+    );
+  }
+  stubFetch(409, '{"error":"overlaps another group: a <*>"}');
+  await expect(groupProblem("a", [1], true)).rejects.toMatchObject({
+    status: 409,
+    message: "overlaps another group: a <*>",
+  });
+  const ended = vi.fn(async () => new Response(null, { status: 204 }));
+  vi.stubGlobal("fetch", ended);
+  await ungroupProblem("a/b");
+  expect(ended).toHaveBeenCalledExactlyOnceWith(
+    "/api/v1/problems/a%2Fb/group",
+    { headers: { Accept: "application/json" }, method: "DELETE" },
   );
 });
 

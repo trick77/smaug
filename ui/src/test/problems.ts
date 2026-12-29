@@ -18,6 +18,9 @@ export function problem(id: string, over: Partial<Problem> = {}): Problem {
     doneAt: null,
     count: 3,
     hits: [...Array<number>(47).fill(0), 3],
+    group: false,
+    members: 0,
+    cut: false,
     ...over,
   };
 }
@@ -27,6 +30,7 @@ export const problemList = (over: Partial<ProblemList> = {}): ProblemList => ({
   known: [],
   noLevel: [],
   ignored: [],
+  askedId: "",
   asked: null,
   truncated: false,
   incomplete: false,

@@ -10,7 +10,9 @@ import { useCallback, useState } from "react";
 
 import {
   getProblems,
+  groupProblem,
   setProblemState,
+  ungroupProblem,
   type Problem,
   type ProblemList,
 } from "../api/client";
@@ -20,15 +22,34 @@ import { Problems, trendOf, useDecisions } from "./Problems";
 
 vi.mock("../api/client", () => ({
   getProblems: vi.fn(),
+  groupProblem: vi.fn(),
   setProblemState: vi.fn(),
+  ungroupProblem: vi.fn(),
 }));
 
 const load = vi.mocked(getProblems);
 const save = vi.mocked(setProblemState);
+const merge = vi.mocked(groupProblem);
+const ungroup = vi.mocked(ungroupProblem);
 
 beforeEach(() => {
   load.mockReset().mockResolvedValue(problemList());
   save.mockReset().mockResolvedValue(undefined);
+  merge.mockReset();
+  ungroup.mockReset().mockResolvedValue(undefined);
+  // jsdom has the element, but neither of these.
+  HTMLDialogElement.prototype.showModal = function () {
+    this.open = true;
+  };
+  HTMLDialogElement.prototype.close = function () {
+    this.open = false;
+  };
+});
+
+afterEach(() => {
+  const proto = HTMLDialogElement.prototype as Partial<HTMLDialogElement>;
+  delete proto.showModal;
+  delete proto.close;
 });
 
 function Page({ asked = "" }: { asked?: string }) {
@@ -52,7 +73,7 @@ function Page({ asked = "" }: { asked?: string }) {
 }
 
 async function open(list: ProblemList, asked = "") {
-  load.mockResolvedValue(list);
+  load.mockResolvedValue({ ...list, askedId: asked });
   render(<Page asked={asked} />);
   await waitFor(() => expect(screen.queryByText("Loading…")).toBeNull());
 }
@@ -110,7 +131,7 @@ test("a problem says what, where, how long and what to do", async () => {
   expect(row).toHaveTextContent(
     "For 3 h, 1,412 times in the last 24 h, increasing. Last 2 min ago.",
   );
-  expect(actions(row)).toEqual(["Known", "Done", "Ignore"]);
+  expect(actions(row)).toEqual(["Known", "Done", "Ignore", "Group similar"]);
   expect(within(row).getByRole("link", { name: "View lines" })).toHaveAttribute(
     "href",
     "/logs?field=pattern%3Ddial&range=7d",
@@ -189,10 +210,10 @@ test("the lists below are closed, each with its own actions", async () => {
   expect(title()).toBe("No new problems");
   expect(screen.getByText(/There are more/)).toBeInTheDocument();
   for (const [name, line, want] of [
-    ["Known, still going on", "k 42", ["Done", "Ignore"]],
+    ["Known, still going on", "k 42", ["Done", "Ignore", "Group similar"]],
     // Known would change nothing there.
-    ["Level unknown", "n 42", ["Done", "Ignore"]],
-    ["Ignored", "i 42", ["Stop ignoring"]],
+    ["Level unknown", "n 42", ["Done", "Ignore", "Group similar"]],
+    ["Ignored", "i 42", ["Stop ignoring", "Group similar"]],
   ] as const) {
     expect(screen.queryByText(line)).toBeNull();
     const details = group(name).closest("details")!;
@@ -246,7 +267,7 @@ test("Known and Ignore move the row to their list, Stop ignoring on from there",
         .querySelectorAll(".pb-msg"),
     ].map((m) => m.textContent);
   expect(known()).toEqual(["k9 42", "a 42", "k5 42"]);
-  expect(actions(rowOf("a 42"))).toEqual(["Done", "Ignore"]);
+  expect(actions(rowOf("a 42"))).toEqual(["Done", "Ignore", "Group similar"]);
   expect(
     within(rowOf("a 42")).getByRole("button", { name: "Done" }),
   ).toBeEnabled();
@@ -529,6 +550,154 @@ test("Undo brings a returned one back as returned", async () => {
     returnedAt: p.since,
   });
   await waitFor(() => expect(screen.queryByRole("status")).toBeNull());
+});
+
+const merged = (over: Partial<Problem> = {}) =>
+  problem("g", {
+    group: true,
+    members: 2,
+    template: "login of <*> failed",
+    line: "login of amy failed",
+    ...over,
+  });
+
+test("grouping reloads the list and says how many, Undo ends the group", async () => {
+  const changed = vi.fn();
+  window.addEventListener("app:problems", changed);
+  const one = problem("a", { template: "login of amy failed" });
+  await open(problemList({ new: [one, problem("b"), problem("c")] }));
+  // One decided on before is still only moved here.
+  decide("c 42", "Done");
+  await waitFor(() => expect(title()).toBe("2 new problems"));
+  expect(load).toHaveBeenCalledTimes(1);
+  changed.mockClear();
+  fireEvent.click(
+    within(rowOf("a 42")).getByRole("button", { name: "Group similar" }),
+  );
+  merge.mockResolvedValue({
+    id: "g",
+    template: "login of <*> failed",
+    members: 2,
+    state: "new",
+  });
+  const dialog = within(screen.getByRole("dialog"));
+  fireEvent.click(dialog.getByRole("button", { name: "amy" }));
+  await dialog.findByText("Matches 2 problems of netra");
+
+  let answer!: (list: ProblemList) => void;
+  load.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
+  fireEvent.click(dialog.getByRole("button", { name: "Group" }));
+  expect(await screen.findByText("Grouped 2 problems.")).toBeInTheDocument();
+  expect(merge).toHaveBeenLastCalledWith("a", [2], false);
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(changed).toHaveBeenCalledTimes(1);
+  // It is part of the group, the list does not know yet.
+  expect(
+    within(rowOf("a 42")).getByRole("button", { name: "Group similar" }),
+  ).toBeDisabled();
+  expect(
+    within(rowOf("b 42")).getByRole("button", { name: "Group similar" }),
+  ).toBeEnabled();
+  await act(async () => answer(problemList({ new: [merged()] })));
+  expect(screen.getByText("Group of 2")).toHaveClass("tag");
+
+  load.mockResolvedValue(problemList({ new: [one, problem("b")] }));
+  fireEvent.click(button("Undo"));
+  expect(ungroup).toHaveBeenCalledExactlyOnceWith("g");
+  expect(await screen.findByText("a 42")).toBeInTheDocument();
+  expect(screen.queryByRole("status")).toBeNull();
+  expect(changed).toHaveBeenCalledTimes(2);
+  window.removeEventListener("app:problems", changed);
+});
+
+test("a link to a merged problem leads to its group", async () => {
+  const six = Array.from({ length: 6 }, (_, i) => problem(`p${i}`));
+  await open(problemList({ new: [...six, merged()], asked: merged() }), "a");
+  expect(rowOf("login of amy failed")).toHaveClass("marked");
+  expect(document.querySelectorAll(".marked")).toHaveLength(1);
+  expect(screen.queryByText(/is gone/)).toBeNull();
+});
+
+test("a link to a merged problem opens the list its group is in", async () => {
+  const g = merged({ state: "known" });
+  load.mockResolvedValue(problemList({ known: [g] }));
+  const { rerender } = render(<Page />);
+  await screen.findByText("No new problems");
+  // The list from before says nothing about the link yet.
+  let answer!: (list: ProblemList) => void;
+  load.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
+  rerender(<Page asked="a" />);
+  expect(screen.queryByText("login of amy failed")).toBeNull();
+  expect(screen.queryByText(/is gone/)).toBeNull();
+  await act(async () =>
+    answer(problemList({ known: [g], askedId: "a", asked: g })),
+  );
+  expect(rowOf("login of amy failed")).toHaveClass("marked");
+  expect(rowOf("login of amy failed").closest("details")).toHaveAttribute(
+    "open",
+  );
+});
+
+test("a merged problem's done group stands by itself", async () => {
+  const g = merged({ state: "done", doneAt: minutesAgo(5) });
+  await open(problemList({ asked: g }), "a");
+  expect(rowOf("login of amy failed")).toHaveClass("marked");
+  expect(screen.queryByText(/is gone/)).toBeNull();
+});
+
+test("a cancelled grouping changes nothing", async () => {
+  await open(problemList({ new: [problem("a")] }));
+  fireEvent.click(button("Group similar"));
+  fireEvent.click(button("Cancel"));
+  expect(screen.queryByRole("dialog")).toBeNull();
+  expect(load).toHaveBeenCalledTimes(1);
+  expect(button("Group similar")).toBeEnabled();
+});
+
+test("a group shows what its lines share and can be ended", async () => {
+  await open(problemList({ new: [merged(), problem("b")] }));
+  const row = rowOf("login of amy failed");
+  expect(within(row).getByText("Group of 2")).toBeInTheDocument();
+  expect(row.querySelector(".pb-tpl")).toHaveTextContent("login of <*> failed");
+  expect(actions(row)).toEqual([
+    "Known",
+    "Done",
+    "Ignore",
+    "Group similar",
+    "Ungroup",
+  ]);
+  expect(actions(rowOf("b 42"))).not.toContain("Ungroup");
+  expect(rowOf("b 42")).not.toHaveTextContent("Group of");
+
+  ungroup.mockRejectedValueOnce(new Error("no such group"));
+  fireEvent.click(button("Ungroup"));
+  const alert = await within(row).findByRole("alert");
+  expect(alert).toHaveTextContent("Could not save “Ungroup”: no such group");
+  load.mockResolvedValue(problemList({ new: [problem("b")] }));
+  fireEvent.click(within(alert).getByRole("button", { name: "Retry" }));
+  expect(await screen.findByRole("status")).toHaveTextContent(/^Ungrouped\.$/);
+  expect(ungroup.mock.calls).toEqual([["g"], ["g"]]);
+  await waitFor(() => expect(screen.queryByText("Group of 2")).toBeNull());
+  expect(screen.queryByRole("button", { name: "Undo" })).toBeNull();
+});
+
+test("a decision on a group moves it as a whole, nothing is read again", async () => {
+  await open(problemList({ new: [merged(), problem("b")] }));
+  decide("login of amy failed", "Ignore");
+  await screen.findByText("Ignored (1)");
+  unfold("Ignored");
+  const row = rowOf("login of amy failed");
+  expect(within(row).getByText("Group of 2")).toBeInTheDocument();
+  expect(actions(row)).toEqual(["Stop ignoring", "Group similar", "Ungroup"]);
+  notReadAgain();
+});
+
+test("a group without its line shows its template once", async () => {
+  await open(problemList({ new: [merged({ line: null })] }));
+  expect(document.querySelector(".pb-msg")).toHaveTextContent(
+    "login of <*> failed",
+  );
+  expect(document.querySelector(".pb-tpl")).toBeNull();
 });
 
 test("problems without their lines can be decided on", async () => {

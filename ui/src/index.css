@@ -1318,6 +1318,17 @@ body {
     -webkit-box-orient: vertical;
     -webkit-line-clamp: 3;
   }
+  /* What a group's lines have in common, below its newest one. */
+  .pb-tpl {
+    display: -webkit-box;
+    overflow: hidden;
+    margin: 0 0 6px;
+    color: var(--color-faint);
+    font: 12px/1.5 var(--font-mono);
+    overflow-wrap: anywhere;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+  }
   .pb-facts {
     color: var(--color-muted);
     font-size: 13px;
@@ -1325,11 +1336,14 @@ body {
   .pb-facts .up {
     color: var(--color-bad-text);
   }
+  /* A second line of buttons rather than a narrow message. */
   .pb-do {
     display: flex;
+    flex-wrap: wrap;
     gap: 10px;
     align-items: center;
     justify-content: flex-end;
+    max-width: 370px;
   }
   .pb-do .act {
     margin-right: 6px;
@@ -1418,10 +1432,108 @@ body {
       display: none;
     }
     .pb-do {
-      flex-wrap: wrap;
       justify-content: flex-start;
+      max-width: none;
       margin-top: 6px;
     }
+  }
+
+  /* Picking the words that vary: the buttons stay in view, a long message
+     scrolls above them. */
+  .gd {
+    width: min(720px, 100vw - 32px);
+    max-height: calc(100dvh - 32px);
+    margin: auto;
+    border: 1px solid var(--color-line);
+    border-radius: 12px;
+    background: linear-gradient(#20201e, var(--color-panel));
+    box-shadow: 0 12px 30px rgb(0 0 0 / 0.5);
+    color: var(--color-text);
+  }
+  .gd[open] {
+    display: flex;
+    flex-direction: column;
+  }
+  .gd::backdrop {
+    background: rgb(0 0 0 / 0.6);
+  }
+  .gd-body {
+    overflow-y: auto;
+    padding: 20px 22px;
+  }
+  .gd-help {
+    margin-top: 6px;
+    color: var(--color-muted);
+    font-size: 13px;
+  }
+  .gd-words {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    align-items: center;
+    margin: 16px 0;
+    font: 13.5px/1.5 var(--font-mono);
+  }
+  .gd-words .ph {
+    padding: 0 4px;
+  }
+  .gd-word {
+    max-width: 100%;
+    min-height: 32px;
+    padding: 4px 9px;
+    border: 1px solid var(--color-border);
+    border-radius: 6px;
+    background: var(--color-raised);
+    color: var(--color-text);
+    text-align: left;
+    overflow-wrap: anywhere;
+    cursor: pointer;
+  }
+  .gd-word:hover {
+    border-color: var(--color-ink);
+  }
+  .gd-word[aria-pressed="true"] {
+    border-color: var(--color-accent);
+    background: rgb(232 130 58 / 0.2);
+    color: var(--color-ink);
+  }
+  .gd-word:disabled {
+    cursor: default;
+  }
+  /* As high as an answer, so that the dialog does not jump with each word. */
+  .gd-result {
+    min-height: 72px;
+    padding-top: 14px;
+    border-top: 1px solid var(--color-border);
+    color: var(--color-muted);
+    font-size: 13px;
+  }
+  .gd-result b {
+    color: var(--color-ink);
+    font-weight: 500;
+  }
+  .gd-tpl {
+    margin-bottom: 6px;
+    color: var(--color-text);
+    font: 12.5px/1.5 var(--font-mono);
+    overflow-wrap: anywhere;
+  }
+  .gd-error {
+    margin-top: 6px;
+    color: var(--color-bad-text);
+    font-size: 13px;
+    overflow-wrap: anywhere;
+  }
+  .gd-do {
+    display: flex;
+    flex: none;
+    gap: 10px;
+    justify-content: flex-end;
+    padding: 12px 22px;
+    border-top: 1px solid var(--color-border);
+  }
+  .gd-go:enabled {
+    border-color: var(--color-accent);
   }
 
   /* Charts: the histogram (its panel, head, plot, selection, tooltip, axis)
