@@ -5,6 +5,7 @@ import {
   useCallback,
   useEffect,
   useLayoutEffect,
+  useMemo,
   useRef,
   useState,
   type KeyboardEvent,
@@ -67,11 +68,15 @@ const levelText = (p: Problem) => p.level || "no level";
 // template without one. A group's rule follows its line.
 function Message({ of: p }: { of: Problem }) {
   const line = p.line && printable(p.line);
+  const parts = useMemo(
+    () => (line ? lineParts(line, p.template, p.cut) : undefined),
+    [line, p.template, p.cut],
+  );
   return (
     <>
       <p className="pb-msg">
-        {line ? (
-          lineParts(line, p.template, p.cut).map(({ text, kind }, i) =>
+        {parts ? (
+          parts.map(({ text, kind }, i) =>
             kind === "text" ? (
               text
             ) : (
