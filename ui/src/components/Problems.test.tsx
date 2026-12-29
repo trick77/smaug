@@ -301,6 +301,31 @@ test.each(["truncated", "uncounted"] as const)(
   },
 );
 
+test.each([
+  { name: "Known", state: "known", list: "known" },
+  { name: "Ignore", state: "ignored", list: "ignored" },
+] as const)(
+  "one that came back is read again after $name: its age changes",
+  async ({ name, state, list }) => {
+    const back = problem("a", { doneAt: minutesAgo(5000) });
+    await open(problemList({ new: [back] }));
+    let answer!: (list: ProblemList) => void;
+    load.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
+    decide("a 42", name);
+    await screen.findByRole("status");
+    await readTimes(2);
+    // Nothing moves before the answer.
+    expect(title()).toBe("1 new problem");
+    expect(document.querySelector("details")).toBeNull();
+
+    const row = problem("a", { state, since: minutesAgo(60 * 24 * 9 + 50) });
+    await act(async () => answer(problemList({ [list]: [row] })));
+    expect(title()).toBe("No new problems");
+    unfold(name === "Known" ? "Known, still going on" : "Ignored");
+    expect(rowOf("a 42")).toHaveTextContent("For 9 days");
+  },
+);
+
 test("new data replaces what was moved, Undo then reads again", async () => {
   await open(problemList({ new: [problem("a"), problem("b")] }));
   decide("a 42", "Done");
