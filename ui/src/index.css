@@ -1336,18 +1336,82 @@ body {
   .pb-facts .up {
     color: var(--color-bad-text);
   }
-  /* A second line of buttons rather than a narrow message. */
   .pb-do {
     display: flex;
-    flex-wrap: wrap;
     gap: 10px;
     align-items: center;
     justify-content: flex-end;
-    max-width: 370px;
   }
   .pb-do .act {
     margin-right: 6px;
     font-size: 14px;
+  }
+  .btn-more {
+    justify-content: center;
+    width: 36px;
+    padding: 0;
+    font-size: 18px;
+    line-height: 1;
+  }
+  .btn-more[aria-expanded="true"] {
+    border-color: var(--color-ink);
+    background: var(--color-raised);
+  }
+  /* A row's rare actions, placed beside its button. */
+  .menu {
+    position: fixed;
+    z-index: 2;
+    top: 0;
+    left: 0;
+    width: max-content;
+    min-width: 172px;
+    max-width: calc(100vw - 16px);
+    padding: 4px;
+    border: 1px solid var(--color-line);
+    border-radius: 8px;
+    background: var(--color-raised);
+    box-shadow: 0 8px 20px rgb(0 0 0 / 0.4);
+  }
+  .menu button {
+    display: flex;
+    align-items: center;
+    width: 100%;
+    min-height: 34px;
+    padding: 0 10px;
+    border-radius: 5px;
+    color: var(--color-text);
+    font-size: 14px;
+    text-align: left;
+    white-space: nowrap;
+    cursor: pointer;
+  }
+  .menu button:hover {
+    background: rgb(255 255 255 / 0.07);
+    color: var(--color-ink);
+  }
+  .menu button:focus-visible {
+    outline-offset: -2px;
+  }
+  /* A group in the list of all groups, more compact than a problem. */
+  .gr {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+    gap: 6px 28px;
+    align-items: center;
+    padding: 12px 18px;
+    border-bottom: 1px solid var(--color-raised);
+  }
+  .gr:last-child {
+    border-bottom: 0;
+  }
+  .gr .pb-error {
+    grid-column: 1 / -1;
+  }
+  .gr-rule {
+    margin: 4px 0 2px;
+    color: var(--color-ink);
+    font: 13px/1.5 var(--font-mono);
+    overflow-wrap: anywhere;
   }
   .pb-error {
     margin-top: 12px;
@@ -1425,15 +1489,16 @@ body {
     margin-right: 0;
   }
   @media (max-width: 1000px) {
-    .pb-line {
+    .pb-line,
+    .gr {
       grid-template-columns: minmax(0, 1fr);
     }
     .pb-line .spark {
       display: none;
     }
     .pb-do {
+      flex-wrap: wrap;
       justify-content: flex-start;
-      max-width: none;
       margin-top: 6px;
     }
   }
@@ -2632,6 +2697,12 @@ body {
   .toast .act {
     display: inline-flex;
     align-items: center;
+    min-height: 44px;
+  }
+  .btn-more {
+    width: 44px;
+  }
+  .menu button {
     min-height: 44px;
   }
   .pb-groups summary {

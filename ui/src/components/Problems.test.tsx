@@ -93,6 +93,17 @@ const unfold = (name: string) => {
 };
 const decide = (text: string, name: string) =>
   fireEvent.click(within(rowOf(text)).getByRole("button", { name }));
+const more = (row: HTMLElement) =>
+  within(row).getByRole("button", { name: "More actions" });
+// openMenu answers what the row's menu holds.
+const openMenu = (row: HTMLElement) => {
+  fireEvent.click(more(row));
+  return screen.getAllByRole("menuitem");
+};
+const choose = (row: HTMLElement, name: string) => {
+  openMenu(row);
+  fireEvent.click(screen.getByRole("menuitem", { name }));
+};
 // What a click changes is on screen before the effect that reads again has run.
 const readTimes = async (n: number) => {
   await waitFor(() => expect(load.mock.calls.length).toBeGreaterThanOrEqual(n));
@@ -131,7 +142,7 @@ test("a problem says what, where, how long and what to do", async () => {
   expect(row).toHaveTextContent(
     "For 3 h, 1,412 times in the last 24 h, increasing. Last 2 min ago.",
   );
-  expect(actions(row)).toEqual(["Known", "Done", "Ignore", "Group similar"]);
+  expect(actions(row)).toEqual(["Known", "Done", "Ignore", "⋯"]);
   expect(within(row).getByRole("link", { name: "View lines" })).toHaveAttribute(
     "href",
     "/logs?field=pattern%3Ddial&range=7d",
@@ -210,10 +221,10 @@ test("the lists below are closed, each with its own actions", async () => {
   expect(title()).toBe("No new problems");
   expect(screen.getByText(/There are more/)).toBeInTheDocument();
   for (const [name, line, want] of [
-    ["Known, still going on", "k 42", ["Done", "Ignore", "Group similar"]],
+    ["Known, still going on", "k 42", ["Done", "Ignore", "⋯"]],
     // Known would change nothing there.
-    ["Level unknown", "n 42", ["Done", "Ignore", "Group similar"]],
-    ["Ignored", "i 42", ["Stop ignoring", "Group similar"]],
+    ["Level unknown", "n 42", ["Done", "Ignore", "⋯"]],
+    ["Ignored", "i 42", ["Stop ignoring", "⋯"]],
   ] as const) {
     expect(screen.queryByText(line)).toBeNull();
     const details = group(name).closest("details")!;
@@ -267,7 +278,7 @@ test("Known and Ignore move the row to their list, Stop ignoring on from there",
         .querySelectorAll(".pb-msg"),
     ].map((m) => m.textContent);
   expect(known()).toEqual(["k9 42", "a 42", "k5 42"]);
-  expect(actions(rowOf("a 42"))).toEqual(["Done", "Ignore", "Group similar"]);
+  expect(actions(rowOf("a 42"))).toEqual(["Done", "Ignore", "⋯"]);
   expect(
     within(rowOf("a 42")).getByRole("button", { name: "Done" }),
   ).toBeEnabled();
@@ -571,9 +582,7 @@ test("grouping reloads the list and says how many, Undo ends the group", async (
   await waitFor(() => expect(title()).toBe("2 new problems"));
   expect(load).toHaveBeenCalledTimes(1);
   changed.mockClear();
-  fireEvent.click(
-    within(rowOf("a 42")).getByRole("button", { name: "Group similar" }),
-  );
+  choose(rowOf("a 42"), "Group similar…");
   merge.mockResolvedValue({
     id: "g",
     template: "login of <*> failed",
@@ -592,12 +601,8 @@ test("grouping reloads the list and says how many, Undo ends the group", async (
   expect(screen.queryByRole("dialog")).toBeNull();
   expect(changed).toHaveBeenCalledTimes(1);
   // It is part of the group, the list does not know yet.
-  expect(
-    within(rowOf("a 42")).getByRole("button", { name: "Group similar" }),
-  ).toBeDisabled();
-  expect(
-    within(rowOf("b 42")).getByRole("button", { name: "Group similar" }),
-  ).toBeEnabled();
+  expect(more(rowOf("a 42"))).toBeDisabled();
+  expect(more(rowOf("b 42"))).toBeEnabled();
   await act(async () => answer(problemList({ new: [merged()] })));
   expect(screen.getByText("Group of 2")).toHaveClass("tag");
 
@@ -647,11 +652,208 @@ test("a merged problem's done group stands by itself", async () => {
 
 test("a cancelled grouping changes nothing", async () => {
   await open(problemList({ new: [problem("a")] }));
-  fireEvent.click(button("Group similar"));
+  choose(rowOf("a 42"), "Group similar…");
+  expect(screen.queryByRole("menu")).toBeNull();
+  // The dialog gives the focus back to what had it before.
+  expect(more(rowOf("a 42"))).toHaveFocus();
   fireEvent.click(button("Cancel"));
   expect(screen.queryByRole("dialog")).toBeNull();
   expect(load).toHaveBeenCalledTimes(1);
-  expect(button("Group similar")).toBeEnabled();
+  expect(more(rowOf("a 42"))).toBeEnabled();
+});
+
+test("the menu holds what fits the problem's state", async () => {
+  await open(problemList({ new: [problem("b"), merged()] }));
+  const labels = (items: HTMLElement[]) => items.map((i) => i.textContent);
+  expect(labels(openMenu(rowOf("b 42")))).toEqual(["Group similar…"]);
+  fireEvent.keyDown(screen.getByRole("menuitem"), { key: "Escape" });
+  expect(labels(openMenu(rowOf("login of amy failed")))).toEqual([
+    "Group similar…",
+    "Ungroup",
+  ]);
+});
+
+test("the menu is used by keyboard, Escape and Tab lead back to its button", async () => {
+  await open(problemList({ new: [merged()] }));
+  const trigger = more(rowOf("login of amy failed"));
+  expect(trigger).toHaveAttribute("aria-expanded", "false");
+  const [similar, ungroupIt] = openMenu(rowOf("login of amy failed"));
+  expect(trigger).toHaveAttribute("aria-expanded", "true");
+  expect(similar).toHaveFocus();
+  for (const [key, want] of [
+    ["ArrowDown", ungroupIt],
+    ["ArrowDown", similar],
+    ["ArrowUp", ungroupIt],
+    ["ArrowUp", similar],
+    ["End", ungroupIt],
+    ["Home", similar],
+    ["x", similar],
+  ] as const) {
+    fireEvent.keyDown(document.activeElement!, { key });
+    expect(want).toHaveFocus();
+  }
+  for (const key of ["Escape", "Tab"]) {
+    if (!screen.queryByRole("menu")) fireEvent.click(trigger);
+    fireEvent.keyDown(document.activeElement!, { key });
+    expect(screen.queryByRole("menu")).toBeNull();
+    expect(trigger).toHaveFocus();
+  }
+});
+
+test.each([
+  { what: "a click elsewhere", go: () => fireEvent.pointerDown(document.body) },
+  {
+    what: "a scrolled panel",
+    go: () => fireEvent.scroll(document.querySelector(".panel")!),
+  },
+  {
+    what: "a resized window",
+    go: () => fireEvent(window, new Event("resize")),
+  },
+  { what: "its button", go: () => fireEvent.click(more(rowOf("a 42"))) },
+])("$what closes the menu", async ({ go }) => {
+  await open(problemList({ new: [problem("a")] }));
+  openMenu(rowOf("a 42"));
+  // On the menu itself it stays.
+  fireEvent.pointerDown(screen.getByRole("menuitem"));
+  expect(screen.getByRole("menu")).toBeInTheDocument();
+  go();
+  expect(screen.queryByRole("menu")).toBeNull();
+});
+
+test.each([
+  { what: "below its button", top: 100, want: { top: "142px", left: "820px" } },
+  {
+    what: "above it at the end",
+    top: 720,
+    want: { top: "634px", left: "820px" },
+  },
+  {
+    what: "inside the window at its edge",
+    top: 100,
+    right: 90,
+    want: { top: "142px", left: "8px" },
+  },
+])("the menu stands $what", async ({ top, right = 1000, want }) => {
+  await open(problemList({ new: [problem("a")] }));
+  const root = document.documentElement;
+  const sizes = [
+    vi.spyOn(root, "clientWidth", "get").mockReturnValue(1280),
+    vi.spyOn(root, "clientHeight", "get").mockReturnValue(768),
+    vi
+      .spyOn(Element.prototype, "getBoundingClientRect")
+      .mockImplementation(function (this: Element) {
+        return this.getAttribute("role") === "menu"
+          ? new DOMRect(0, 0, 180, 80)
+          : new DOMRect(right - 36, top, 36, 36);
+      }),
+  ];
+  try {
+    openMenu(rowOf("a 42"));
+    const { style } = screen.getByRole("menu");
+    expect({ top: style.top, left: style.left }).toEqual(want);
+  } finally {
+    sizes.forEach((s) => s.mockRestore());
+  }
+});
+
+test("a line with colour codes shows clean", async () => {
+  const line = "\u001b[2m12:00\u001b[0m \u001b[31mERROR\u001b[0m dial failed";
+  await open(problemList({ new: [problem("a", { line })] }));
+  expect(document.querySelector(".pb-msg")!.textContent).toBe(
+    "12:00 ERROR dial failed",
+  );
+});
+
+test("the list of all groups holds a done one too, Ungroup ends it", async () => {
+  const done = merged({
+    state: "done",
+    level: "warn",
+    members: 7,
+    doneAt: minutesAgo(5),
+    lastSeen: minutesAgo(3),
+  });
+  const quiet = merged({
+    id: "q",
+    app: "flow",
+    template: "job <*> failed",
+    members: 1,
+    lastSeen: null,
+    line: null,
+  });
+  await open(problemList({ groups: [quiet, done] }));
+  const details = group("Groups").closest("details")!;
+  expect(details).not.toHaveAttribute("open");
+  expect(details).toHaveTextContent("Groups (2)");
+  unfold("Groups");
+  const [first, entry] = details.querySelectorAll<HTMLElement>("li");
+  expect(first).toHaveTextContent(
+    "flowerrornewjob <*> failed1 problem. No line in the last 7 days.",
+  );
+  expect(within(first).queryByRole("link")).toBeNull();
+  expect(entry).toHaveTextContent(
+    "netrawarndonelogin of <*> failed7 problems. Last line 3 min ago.",
+  );
+  expect(within(entry).getByText("done")).toHaveClass("tag");
+  expect(
+    within(entry).getByRole("link", { name: "View lines" }),
+  ).toHaveAttribute("href", "/logs?field=pattern%3Dg&range=7d");
+
+  const app = screen.getByRole("combobox", { name: "App" });
+  expect([...app.children].map((o) => o.textContent)).toEqual([
+    "All apps",
+    "flow",
+    "netra",
+  ]);
+  fireEvent.change(app, { target: { value: "netra" } });
+  expect(group("Groups")).toHaveTextContent("Groups (1)");
+  expect(first).not.toBeInTheDocument();
+
+  let answer!: (list: ProblemList) => void;
+  load.mockReturnValueOnce(new Promise((resolve) => (answer = resolve)));
+  const end = within(entry).getByRole("button", { name: "Ungroup" });
+  end.focus();
+  fireEvent.click(end);
+  expect(await screen.findByRole("status")).toHaveTextContent(/^Ungrouped\.$/);
+  expect(ungroup).toHaveBeenCalledExactlyOnceWith("g");
+  await readTimes(2);
+  expect(end).toBeDisabled();
+  await act(async () => answer(problemList({ groups: [quiet] })));
+  expect(end).not.toBeInTheDocument();
+  expect(screen.getByRole("heading", { level: 1 })).toHaveFocus();
+});
+
+test("ungrouping from the list of all groups that failed can be tried again", async () => {
+  await open(
+    problemList({ groups: [merged({ lastSeen: null })], incomplete: true }),
+  );
+  unfold("Groups");
+  // The log store was too slow to say.
+  expect(screen.getByText("2 problems.")).toBeInTheDocument();
+  ungroup.mockRejectedValueOnce(new Error("down"));
+  fireEvent.click(button("Ungroup"));
+  const alert = await screen.findByRole("alert");
+  expect(alert).toHaveTextContent("Could not save “Ungroup”: down");
+  fireEvent.click(within(alert).getByRole("button", { name: "Retry" }));
+  await screen.findByRole("status");
+  expect(ungroup).toHaveBeenCalledTimes(2);
+});
+
+test("a link to a done group leaves the list of all groups closed", async () => {
+  const g = merged({ state: "done", doneAt: minutesAgo(5) });
+  await open(problemList({ groups: [g], asked: g }), "g");
+  expect(rowOf("login of amy failed")).toHaveClass("marked");
+  expect(group("Groups").closest("details")).not.toHaveAttribute("open");
+});
+
+test("a decision on a group shows in the list of all groups", async () => {
+  await open(problemList({ new: [merged()], groups: [merged()] }));
+  unfold("Groups");
+  decide("login of amy failed", "Done");
+  await waitFor(() => expect(title()).toBe("No new problems"));
+  const entry = document.querySelector<HTMLElement>(".gr")!;
+  expect(within(entry).getByText("done")).toHaveClass("tag");
+  notReadAgain();
 });
 
 test("a group shows what its lines share and can be ended", async () => {
@@ -659,18 +861,11 @@ test("a group shows what its lines share and can be ended", async () => {
   const row = rowOf("login of amy failed");
   expect(within(row).getByText("Group of 2")).toBeInTheDocument();
   expect(row.querySelector(".pb-tpl")).toHaveTextContent("login of <*> failed");
-  expect(actions(row)).toEqual([
-    "Known",
-    "Done",
-    "Ignore",
-    "Group similar",
-    "Ungroup",
-  ]);
-  expect(actions(rowOf("b 42"))).not.toContain("Ungroup");
+  expect(actions(row)).toEqual(["Known", "Done", "Ignore", "⋯"]);
   expect(rowOf("b 42")).not.toHaveTextContent("Group of");
 
   ungroup.mockRejectedValueOnce(new Error("no such group"));
-  fireEvent.click(button("Ungroup"));
+  choose(row, "Ungroup");
   const alert = await within(row).findByRole("alert");
   expect(alert).toHaveTextContent("Could not save “Ungroup”: no such group");
   load.mockResolvedValue(problemList({ new: [problem("b")] }));
@@ -679,6 +874,7 @@ test("a group shows what its lines share and can be ended", async () => {
   expect(ungroup.mock.calls).toEqual([["g"], ["g"]]);
   await waitFor(() => expect(screen.queryByText("Group of 2")).toBeNull());
   expect(screen.queryByRole("button", { name: "Undo" })).toBeNull();
+  expect(screen.getByRole("heading", { level: 1 })).toHaveFocus();
 });
 
 test("a decision on a group moves it as a whole, nothing is read again", async () => {
@@ -688,7 +884,7 @@ test("a decision on a group moves it as a whole, nothing is read again", async (
   unfold("Ignored");
   const row = rowOf("login of amy failed");
   expect(within(row).getByText("Group of 2")).toBeInTheDocument();
-  expect(actions(row)).toEqual(["Stop ignoring", "Group similar", "Ungroup"]);
+  expect(actions(row)).toEqual(["Stop ignoring", "⋯"]);
   notReadAgain();
 });
 

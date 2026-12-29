@@ -133,6 +133,9 @@ export type ProblemList = {
   // Nobody can tell whether these are errors.
   noLevel: Problem[];
   ignored: Problem[];
+  // Every group whatever its state, by app and rule. One in another list is
+  // there too.
+  groups: Problem[];
   // The id asked for, "" without one, and its problem, whatever its state: the
   // group's when it is merged into one, null when there is none.
   askedId: string;
