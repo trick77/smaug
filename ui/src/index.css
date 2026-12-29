@@ -1264,24 +1264,210 @@ body {
     gap: 12px;
     align-items: flex-end;
   }
-  .ov-ctl .field {
+  .ov-ctl .ctl {
     flex: 1 1 200px;
+    min-width: 0;
+    background-color: var(--color-panel);
+  }
+  .ov-ctl .btn {
+    border-color: var(--color-border);
+    background: var(--color-panel);
+    color: var(--color-muted);
+  }
+  .ov-ctl .btn:enabled:hover {
+    border-color: var(--color-line);
+    color: var(--color-ink);
+  }
+  .ov-ctl .btn:disabled {
+    color: var(--color-faint);
   }
   /* As wide as its switch, which ends at the table's edge. */
   .ov-apps .sec-head .field {
     flex: none;
   }
+  /* A level's two colours, for areas and for words. */
+  .tone-bad {
+    --tone: var(--color-bad);
+    --tone-text: var(--color-bad-text);
+  }
+  .tone-warn {
+    --tone: var(--color-warn);
+    --tone-text: var(--color-warn);
+  }
+  .tone-quiet {
+    --tone: var(--color-off);
+    --tone-text: var(--color-muted);
+  }
+  .pb,
+  .en {
+    position: relative;
+  }
   .pb {
-    padding: 16px 18px;
+    padding: 16px 18px 16px 32px;
     border-bottom: 1px solid var(--color-raised);
   }
   .pb:last-child {
     border-bottom: 0;
   }
+  /* The rail: the problem's level. */
+  .pb::before,
+  .en::before {
+    content: "";
+    position: absolute;
+    top: 2px;
+    bottom: 2px;
+    left: 0;
+    width: 3px;
+    border-radius: 2px;
+    background: var(--tone);
+  }
+  .pb::before {
+    top: 18px;
+    bottom: 18px;
+    left: 18px;
+  }
   /* The one a link led to. */
-  .pb.marked {
+  .pb.marked,
+  .en.marked {
     background: rgb(255 255 255 / 0.045);
-    box-shadow: inset 2px 0 0 var(--color-rust);
+    outline: 1px solid var(--color-rust);
+  }
+  .pb.marked {
+    outline-offset: -1px;
+  }
+  /* Its background goes on up to the outline. */
+  .en.marked {
+    border-radius: 2px;
+    outline-offset: 6px;
+    box-shadow: 0 0 0 6px rgb(255 255 255 / 0.045);
+  }
+  /* The new problems, bundled by app. No scroll area, else the heads would not
+     stay in view: whatever is long breaks. */
+  .pb-fresh {
+    overflow: visible;
+  }
+  .blk {
+    display: grid;
+    grid-template-columns: 220px minmax(0, 1fr);
+    gap: 0 24px;
+    align-items: start;
+    padding: 18px;
+  }
+  .blk + .blk {
+    border-top: 1px solid var(--color-raised);
+  }
+  .blk-head {
+    position: sticky;
+    top: 12px;
+    min-width: 0;
+    color: var(--color-muted);
+    font-size: 13px;
+    overflow-wrap: anywhere;
+  }
+  .blk-head h2 {
+    margin-bottom: 2px;
+    color: var(--color-ink);
+    font: 500 19px/1.25 var(--font-serif);
+  }
+  .blk-n span {
+    color: var(--tone-text);
+  }
+  .en {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) 110px auto;
+    column-gap: 16px;
+    align-items: start;
+    padding-left: 14px;
+  }
+  .en + .en {
+    margin-top: 14px;
+  }
+  .en-main {
+    min-width: 0;
+  }
+  .en-side {
+    display: contents;
+  }
+  /* Level with the first line of the message. */
+  .en .spark {
+    height: 28px;
+    margin-top: -4px;
+  }
+  .en .pb-do {
+    margin: -10px -8px 0 0;
+  }
+  .en .pb-msg {
+    margin: 0;
+    font: 13px/20px var(--font-mono);
+    -webkit-line-clamp: 2;
+  }
+  .en .pb-tpl {
+    margin: 1px 0 0;
+  }
+  .en .pb-facts {
+    margin-top: 3px;
+    font-size: 12.5px;
+  }
+  .en .pb-hosts {
+    margin-right: 8px;
+  }
+  .en > .pb-error {
+    grid-column: 1 / -1;
+  }
+  /* The panel's last line. */
+  .pb-all {
+    display: block;
+    width: 100%;
+    min-height: 44px;
+    border-top: 1px solid var(--color-raised);
+    border-radius: 0 0 11px 11px;
+    color: var(--color-muted);
+    font-size: 14px;
+    cursor: pointer;
+  }
+  .pb-all:hover,
+  .pb-all:focus-visible {
+    background: var(--color-raised);
+    color: var(--color-ink);
+  }
+  .pb-all:focus-visible {
+    outline-offset: -2px;
+  }
+  @media (max-width: 1099px) {
+    .en {
+      grid-template-columns: minmax(0, 1fr);
+    }
+    .en-side {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 2px 14px;
+      align-items: center;
+      margin-top: 4px;
+    }
+    .en .spark {
+      width: 110px;
+      margin-top: 0;
+    }
+    .en .pb-do {
+      margin: 0 0 0 -8px;
+    }
+  }
+  /* The app above its problems, on one wrapping line. */
+  @media (max-width: 899px) {
+    .blk {
+      grid-template-columns: minmax(0, 1fr);
+      gap: 10px;
+    }
+    .blk-head {
+      position: static;
+      display: flex;
+      flex-wrap: wrap;
+      gap: 0 10px;
+      align-items: baseline;
+    }
+    .blk-head h2 {
+      margin-bottom: 0;
+    }
   }
   .pb-line {
     display: grid;
@@ -1303,12 +1489,17 @@ body {
     color: var(--color-ink);
     font-weight: 600;
   }
-  .pb-level {
-    color: var(--color-muted);
-    font-size: 13px;
+  .pb-who b,
+  .pb-hosts {
+    min-width: 0;
+    overflow-wrap: anywhere;
   }
-  .pb-level .dot {
-    margin-right: 6px;
+  .pb-hosts {
+    color: var(--color-muted);
+  }
+  .pb-level {
+    color: var(--tone-text);
+    font-size: 13px;
   }
   .tag-back {
     border-color: var(--color-rust);
@@ -1320,11 +1511,26 @@ body {
     display: -webkit-box;
     overflow: hidden;
     margin: 6px 0;
-    color: var(--color-ink);
+    color: var(--color-text);
     font: 13.5px/1.5 var(--font-mono);
     overflow-wrap: anywhere;
     -webkit-box-orient: vertical;
     -webkit-line-clamp: 3;
+  }
+  /* Its parts. */
+  .ln-time {
+    color: var(--color-faint);
+  }
+  .ln-level {
+    color: var(--tone-text);
+  }
+  .tone-quiet .ln-level {
+    color: inherit;
+  }
+  .ln-var,
+  .pb-msg .ph {
+    color: var(--color-sand);
+    opacity: 1;
   }
   /* What a group's lines have in common, below its newest one. */
   .pb-tpl {
@@ -1341,29 +1547,51 @@ body {
     color: var(--color-muted);
     font-size: 13px;
   }
+  .pb-facts b {
+    color: var(--color-text);
+    font-weight: 500;
+  }
   .pb-facts .up {
     color: var(--color-bad-text);
   }
+  .pb-facts .fresh {
+    color: var(--color-accent);
+  }
+  /* What can be done about it: words, a button only under the pointer. */
   .pb-do {
     display: flex;
-    gap: 10px;
     align-items: center;
     justify-content: flex-end;
+    margin-right: -8px;
   }
-  .pb-do .act {
-    margin-right: 6px;
-    font-size: 14px;
-  }
-  .btn-more {
+  .pb-do > * {
+    display: inline-flex;
+    align-items: center;
     justify-content: center;
-    width: 36px;
-    padding: 0;
+    min-width: 40px;
+    min-height: 40px;
+    padding: 0 8px;
+    border-radius: 6px;
+    color: var(--color-muted);
+    font-size: 14px;
+    white-space: nowrap;
+    cursor: pointer;
+  }
+  .pb-do > a {
+    text-decoration: underline 1px var(--color-line);
+  }
+  .pb-do > :not(:disabled):is(:hover, :focus-visible, [aria-expanded="true"]) {
+    background: var(--color-raised);
+    color: var(--color-ink);
+  }
+  .pb-do > :disabled {
+    color: var(--color-faint);
+    opacity: 0.6;
+    cursor: default;
+  }
+  .do-more {
     font-size: 18px;
     line-height: 1;
-  }
-  .btn-more[aria-expanded="true"] {
-    border-color: var(--color-ink);
-    background: var(--color-raised);
   }
   /* A row's rare actions, placed beside its button. */
   .menu {
@@ -1417,7 +1645,7 @@ body {
   }
   .gr-rule {
     margin: 4px 0 2px;
-    color: var(--color-ink);
+    color: var(--color-text);
     font: 13px/1.5 var(--font-mono);
     overflow-wrap: anywhere;
   }
@@ -1505,9 +1733,13 @@ body {
       display: none;
     }
     .pb-do {
-      flex-wrap: wrap;
       justify-content: flex-start;
-      margin-top: 6px;
+      margin: 2px 0 0 -8px;
+    }
+  }
+  @media (max-width: 1099px) {
+    .pb-do {
+      flex-wrap: wrap;
     }
   }
 
@@ -2197,20 +2429,18 @@ body {
     border-top: 1px solid var(--color-raised);
   }
 
-  /* The tiles: one panel, lines between its cells. */
+  /* The tiles: flat, a line between them and one below the row. */
   .tiles {
     display: grid;
     grid-template-columns: repeat(6, minmax(0, 1fr));
-    overflow: hidden;
+    border-bottom: 1px solid var(--color-border);
   }
   .tile {
-    position: relative;
     min-width: 0;
-    padding: 14px 18px 14px;
-    /* A line to the left and above, cut off at the panel's edge. */
-    box-shadow:
-      -1px 0 0 var(--color-raised),
-      0 -1px 0 var(--color-raised);
+    padding: 10px 18px 14px;
+  }
+  .tile + .tile {
+    border-left: 1px solid var(--color-border);
   }
   .tile-l {
     color: var(--color-muted);
@@ -2225,7 +2455,7 @@ body {
   }
   .tile-v small {
     margin-left: 4px;
-    color: var(--color-muted);
+    color: var(--color-faint);
     font: 400 13px var(--font-sans);
     letter-spacing: normal;
   }
@@ -2234,7 +2464,7 @@ body {
     font-size: 12.5px;
   }
   .tile-d b {
-    color: var(--color-text);
+    color: var(--color-sand);
     font-weight: 500;
   }
   /* The figure left, its course right. */
@@ -2252,14 +2482,14 @@ body {
   }
   .tile-spark polyline {
     fill: none;
-    stroke: var(--color-off);
+    stroke: var(--color-sand-dim);
     stroke-width: 2;
     stroke-linecap: round;
     stroke-linejoin: round;
   }
   .tile-spark circle {
-    fill: var(--color-ink);
-    stroke: var(--color-panel);
+    fill: var(--color-accent);
+    stroke: var(--color-bg);
     stroke-width: 2;
   }
 
@@ -2620,11 +2850,15 @@ body {
     }
     /* Four in a row leave a long figure's chart no room otherwise. */
     .tile {
-      padding: 12px 14px;
+      padding: 10px 14px 12px;
     }
     .tile-v {
       font-size: 23px;
     }
+  }
+  /* Level with what stands below the row. */
+  .tile:first-child {
+    padding-left: 2px;
   }
   @media (max-width: 720px) {
     .tiles {
@@ -2701,14 +2935,14 @@ body {
     width: 100%;
   }
   .btn-s,
-  .pb-do .act,
   .toast .act {
     display: inline-flex;
     align-items: center;
     min-height: 44px;
   }
-  .btn-more {
-    width: 44px;
+  .pb-do > * {
+    min-width: 44px;
+    min-height: 44px;
   }
   .menu button {
     min-height: 44px;

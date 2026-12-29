@@ -1,6 +1,7 @@
 // Problems: what the apps log at warn and error, each waiting for a decision,
 // and below it what was decided before.
 import {
+  Fragment,
   useCallback,
   useEffect,
   useLayoutEffect,
@@ -18,13 +19,13 @@ import {
   type ProblemList,
   type ProblemState,
 } from "../api/client";
+import { lineParts } from "../lineParts";
 import { toError, type useLoad } from "../load";
 import { printable } from "../printable";
 import { problemsChanged } from "../problemCount";
 import { applyDecision } from "../problems";
 import { Link, logsUrl } from "../router";
 import { sum } from "../stats";
-import { Dot } from "./Dot";
 import { ErrorNote } from "./ErrorNote";
 import { GroupDialog, problemsText } from "./GroupDialog";
 import { RelTime, spanSince, useNow } from "./RelTime";
@@ -32,8 +33,11 @@ import { Sparkline } from "./Sparkline";
 import { Template } from "./Template";
 import { groupedNotice, Toast, type Notice } from "./Toast";
 
+// How many apps' new problems show at first.
 const shownFirst = 5;
 const slotMs = 30 * 60_000;
+// A last line younger than this stands out.
+const freshMs = 60 * 60_000;
 
 // trendOf compares the two halves of the time since the problem began, of the
 // last 24 hours at most; "" when that is too short or too little to tell.
@@ -55,24 +59,89 @@ export function trendOf(p: Problem, now: number): string {
 const tones = { error: "bad", warn: "warn" } as const;
 const toneOf = (level: Problem["level"]) =>
   level === "error" || level === "warn" ? tones[level] : undefined;
+// Sets the colours of a row's level for what is in it.
+const toneClass = (p: Problem) => `tone-${toneOf(p.level) ?? "quiet"}`;
+const levelText = (p: Problem) => p.level || "no level";
+
+// Message is the problem's newest line, tinted by what varies in it, or its
+// template without one. A group's rule follows its line.
+function Message({ of: p }: { of: Problem }) {
+  const line = p.line && printable(p.line);
+  return (
+    <>
+      <p className="pb-msg">
+        {line ? (
+          lineParts(line, p.template, p.cut).map(({ text, kind }, i) =>
+            kind === "text" ? (
+              text
+            ) : (
+              <span key={i} className={`ln-${kind}`}>
+                {text}
+              </span>
+            ),
+          )
+        ) : (
+          <Template text={p.template} />
+        )}
+      </p>
+      {p.group && line && (
+        <p className="pb-tpl">
+          <Template text={p.template} />
+        </p>
+      )}
+    </>
+  );
+}
+
+function Tags({ of: p }: { of: Problem }) {
+  return (
+    <>
+      {p.state === "new" && p.doneAt && (
+        <span className="tag tag-back">
+          Back after {spanSince(p.doneAt, Date.parse(p.since))}
+        </span>
+      )}
+      {p.state === "done" && <span className="tag">done</span>}
+      {p.group && (
+        <span className="tag">
+          Group of {p.members.toLocaleString("en-US")}
+        </span>
+      )}
+    </>
+  );
+}
 
 function Facts({
   problem: p,
   uncounted,
+  children,
 }: {
   problem: Problem;
   // Its count says nothing.
   uncounted: boolean;
+  // Stands before them.
+  children?: ReactNode;
 }) {
   const now = useNow();
   const trend = trendOf(p, now);
+  const fresh = !!p.lastSeen && now - Date.parse(p.lastSeen) < freshMs;
   return (
     <p className="pb-facts">
+      {children}
       For {spanSince(p.since, now)}
       {!uncounted &&
-        (p.count === 0
-          ? ", none in the last 24 h"
-          : `, ${p.count.toLocaleString("en-US")} ${p.count === 1 ? "time" : "times"} in the last 24 h`)}
+        (p.count === 0 ? (
+          ", none in the last 24 h"
+        ) : (
+          <>
+            ,{" "}
+            <b>
+              {p.count.toLocaleString("en-US")}{" "}
+              {p.count === 1 ? "time" : "times"}
+            </b>{" "}
+            in the last 24 h
+          </>
+        ))}
       {trend && (
         <>
           ,{" "}
@@ -85,7 +154,9 @@ function Facts({
       {p.lastSeen && (
         <>
           {" "}
-          Last <RelTime at={p.lastSeen} />.
+          <span className={fresh ? "fresh" : undefined}>
+            Last <RelTime at={p.lastSeen} />.
+          </span>
         </>
       )}
     </p>
@@ -369,7 +440,7 @@ function More({ items, disabled }: { items: MenuItem[]; disabled: boolean }) {
       <button
         ref={button}
         type="button"
-        className="btn btn-s btn-more"
+        className="do-more"
         aria-label="More actions"
         aria-haspopup="menu"
         aria-expanded={open}
@@ -412,34 +483,31 @@ function More({ items, disabled }: { items: MenuItem[]; disabled: boolean }) {
 
 const ungroupTitle = "Its problems stand alone again.";
 
-function Level({ of: { level } }: { of: Problem }) {
-  return (
-    <span className="pb-level">
-      <Dot tone={toneOf(level)} />
-      {level || "no level"}
-    </span>
-  );
-}
+const Level = ({ of }: { of: Problem }) => (
+  <span className="pb-level">{levelText(of)}</span>
+);
+
+const Hosts = ({ names }: { names: string[] }) =>
+  names.length > 0 && <span className="pb-hosts">on {names.join(", ")}</span>;
 
 function ViewLines({ of: { id } }: { of: Problem }) {
   return (
-    <Link className="act" to={logsUrl({ field: `pattern=${id}`, range: "7d" })}>
+    <Link to={logsUrl({ field: `pattern=${id}`, range: "7d" })}>
       View lines
     </Link>
   );
 }
 
-function Item({
-  marked,
-  onGroup,
-  ...props
-}: Parameters<typeof useSave>[0] & {
+type ItemProps = Parameters<typeof useSave>[0] & {
   // The one a link asked for.
   marked: boolean;
   // Asks which words of it vary.
   onGroup: () => void;
-}) {
-  const { problem: p, data } = props;
+};
+
+// useItem is what a problem's row does, however it looks.
+function useItem({ marked, onGroup, ...props }: ItemProps) {
+  const { problem: p } = props;
   const { save, busy, failed } = useSave(props);
   const item = useRef<HTMLLIElement>(null);
   useEffect(() => {
@@ -459,61 +527,144 @@ function Item({
       title: ungroupTitle,
       run: () => void save(),
     });
-  const back = p.state === "new" && p.doneAt;
-  const line = p.line && printable(p.line);
+  return {
+    item,
+    failed,
+    className: `${toneClass(p)}${marked ? " marked" : ""}`,
+    hits: (
+      <Sparkline
+        values={p.hits}
+        tone={toneOf(p.level) ?? "muted"}
+        label="Lines per 30 min, last 24 h"
+      />
+    ),
+    actions: (
+      <div className="pb-do">
+        <ViewLines of={p} />
+        {actionsOf(p).map((action) => (
+          <button
+            key={action.to}
+            type="button"
+            title={action.title}
+            disabled={busy}
+            onClick={() => void save(action)}
+          >
+            {action.label}
+          </button>
+        ))}
+        <More items={rare} disabled={busy} />
+      </div>
+    ),
+  };
+}
+
+// Item is a problem in a list of all apps' problems.
+function Item(props: ItemProps) {
+  const { problem: p, data } = props;
+  const { item, className, hits, actions, failed } = useItem(props);
   return (
-    <li ref={item} className={marked ? "pb marked" : "pb"}>
+    <li ref={item} className={`pb ${className}`}>
       <div className="pb-line">
         <div className="pb-what">
           <div className="pb-who">
             <b>{p.app}</b>
-            {p.hosts.length > 0 && (
-              <span className="text-muted">on {p.hosts.join(", ")}</span>
-            )}
+            <Hosts names={p.hosts} />
             <Level of={p} />
-            {back && (
-              <span className="tag tag-back">
-                Back after {spanSince(back, Date.parse(p.since))}
-              </span>
-            )}
-            {p.state === "done" && <span className="tag">done</span>}
-            {p.group && (
-              <span className="tag">
-                Group of {p.members.toLocaleString("en-US")}
-              </span>
-            )}
+            <Tags of={p} />
           </div>
-          <p className="pb-msg">{line || <Template text={p.template} />}</p>
-          {p.group && line && (
-            <p className="pb-tpl">
-              <Template text={p.template} />
-            </p>
-          )}
+          <Message of={p} />
           <Facts problem={p} uncounted={data.uncounted} />
         </div>
-        <Sparkline
-          values={p.hits}
-          tone={toneOf(p.level) ?? "muted"}
-          label="Lines per 30 min, last 24 h"
-        />
-        <div className="pb-do">
-          <ViewLines of={p} />
-          {actionsOf(p).map((action) => (
-            <button
-              key={action.to}
-              type="button"
-              className="btn btn-s"
-              title={action.title}
-              disabled={busy}
-              onClick={() => void save(action)}
-            >
-              {action.label}
-            </button>
-          ))}
-          <More items={rare} disabled={busy} />
-        </div>
+        {hits}
+        {actions}
       </div>
       {failed}
+    </li>
+  );
+}
+
+// Entry is a problem in its app's block, whose head names the app. Its level is
+// a colour, and words for a screen reader.
+function Entry({ hosts, ...props }: ItemProps & { hosts: string[] }) {
+  const { problem: p, data } = props;
+  const { item, className, hits, actions, failed } = useItem(props);
+  return (
+    <li ref={item} className={`en ${className}`}>
+      <span className="sr-only">{levelText(p)}</span>
+      <div className="en-main">
+        <Message of={p} />
+        <Facts problem={p} uncounted={data.uncounted}>
+          <Tags of={p} />
+          {hostsOf([p]).join() !== hosts.join() && <Hosts names={p.hosts} />}
+        </Facts>
+      </div>
+      <div className="en-side">
+        {hits}
+        {actions}
+      </div>
+      {failed}
+    </li>
+  );
+}
+
+const hostsOf = (list: Problem[]) =>
+  [...new Set(list.flatMap((p) => p.hosts))].sort();
+
+// byApp bundles the problems by app: an app stands where its first one does,
+// and its problems stay in order.
+function byApp(list: Problem[]): Problem[][] {
+  const blocks = new Map<string, Problem[]>();
+  for (const p of list) {
+    const block = blocks.get(p.app);
+    if (block) block.push(p);
+    else blocks.set(p.app, [p]);
+  }
+  return [...blocks.values()];
+}
+
+// Tally counts a block's problems by level.
+function Tally({ of: list }: { of: Problem[] }) {
+  const count = (level: Problem["level"]) =>
+    list.filter((p) => p.level === level).length;
+  const errors = count("error");
+  const warns = count("warn");
+  const other = list.length - errors - warns;
+  const counts = [
+    { n: errors, text: errors === 1 ? "error" : "errors", tone: "bad" },
+    { n: warns, text: warns === 1 ? "warning" : "warnings", tone: "warn" },
+    { n: other, text: "other", tone: "quiet" },
+  ].filter(({ n }) => n > 0);
+  return (
+    <p className="blk-n">
+      {counts.map(({ n, text, tone }, i) => (
+        <Fragment key={tone}>
+          {i > 0 && ", "}
+          <span className={`tone-${tone}`}>
+            {n.toLocaleString("en-US")} {text}
+          </span>
+        </Fragment>
+      ))}
+    </p>
+  );
+}
+
+// Block is an app's new problems.
+function Block({
+  of: list,
+  entry,
+}: {
+  of: Problem[];
+  entry: (p: Problem, hosts: string[]) => ReactNode;
+}) {
+  const hosts = hostsOf(list);
+  return (
+    <li className="blk">
+      <div className="blk-head">
+        <h2>{list[0].app}</h2>
+        <Hosts names={hosts} />
+        <Tally of={list} />
+      </div>
+      <ul>{list.map((p) => entry(p, hosts))}</ul>
     </li>
   );
 }
@@ -524,7 +675,7 @@ function GroupEntry(props: RowProps) {
   const { problem: p, data } = props;
   const { save, busy, failed } = useSave(props);
   return (
-    <li className="gr">
+    <li className={`gr ${toneClass(p)}`}>
       <div>
         <div className="pb-who">
           <b>{p.app}</b>
@@ -552,7 +703,6 @@ function GroupEntry(props: RowProps) {
         {(p.lastSeen || data.incomplete) && <ViewLines of={p} />}
         <button
           type="button"
-          className="btn btn-s"
           title={ungroupTitle}
           disabled={busy}
           onClick={() => void save()}
@@ -623,8 +773,8 @@ export function Problems({
   // Loads the whole page again.
   onRefresh: () => void;
 }) {
-  // What was chosen for an app's list; another app's starts short again.
-  const [choice, setChoice] = useState<{ app: string; full: boolean }>();
+  // Whether all apps' new problems show, once that was chosen.
+  const [choice, setChoice] = useState<boolean>();
   const [notice, setNotice] = useState<ProblemNotice>();
   // The one whose words are being picked.
   const [grouping, setGrouping] = useState<Problem>();
@@ -689,17 +839,18 @@ export function Problems({
         heading.current?.focus({ preventScroll: true });
     },
   });
-  const row = (p: Problem) => (
-    <Item
-      key={p.id}
-      {...rowProps(p)}
-      marked={p.id === target}
-      onDecided={(d) => {
-        setNotice(decidedNotice(d));
-        return decide(d, answer!);
-      }}
-      onGroup={() => setGrouping(p)}
-    />
+  const itemProps = (p: Problem): ItemProps => ({
+    ...rowProps(p),
+    marked: p.id === target,
+    onDecided: (d) => {
+      setNotice(decidedNotice(d));
+      return decide(d, answer!);
+    },
+    onGroup: () => setGrouping(p),
+  });
+  const row = (p: Problem) => <Item key={p.id} {...itemProps(p)} />;
+  const entry = (p: Problem, hosts: string[]) => (
+    <Entry key={p.id} {...itemProps(p)} hosts={hosts} />
   );
   const names = new Set(
     data &&
@@ -712,10 +863,8 @@ export function Problems({
   // One a link asks for is in view wherever it is listed, else by itself.
   const listed = lists && Object.values(lists).some(has);
   const gone = answered && !single && !stale;
-  const full =
-    choice?.app === app
-      ? choice.full
-      : !!lists && lists.fresh.findIndex((p) => p.id === target) >= shownFirst;
+  const blocks = lists ? byApp(lists.fresh) : [];
+  const full = choice ?? blocks.slice(shownFirst).some(has);
   // Not one of lists: a link to a group leads to its row, not to its rule.
   const groups = data ? of(data.groups) : [];
   const below =
@@ -736,19 +885,17 @@ export function Problems({
           </p>
         </div>
         <div className="ov-ctl">
-          <label className="field">
-            <span className="field-l">App</span>
-            <select
-              className={app ? "ctl on" : "ctl"}
-              value={app}
-              onChange={(e) => onApp(e.target.value)}
-            >
-              <option value="">All apps</option>
-              {[...names].sort().map((name) => (
-                <option key={name}>{name}</option>
-              ))}
-            </select>
-          </label>
+          <select
+            className={app ? "ctl on" : "ctl"}
+            aria-label="App"
+            value={app}
+            onChange={(e) => onApp(e.target.value)}
+          >
+            <option value="">All apps</option>
+            {[...names].sort().map((name) => (
+              <option key={name}>{name}</option>
+            ))}
+          </select>
           <button
             type="button"
             className="btn"
@@ -789,21 +936,21 @@ export function Problems({
           )}
         </div>
       )}
-      {lists && lists.fresh.length > 0 && (
-        <div className="panel">
+      {lists && blocks.length > 0 && (
+        <div className="panel pb-fresh">
           <ul>
-            {(full ? lists.fresh : lists.fresh.slice(0, shownFirst)).map(row)}
+            {(full ? blocks : blocks.slice(0, shownFirst)).map((list) => (
+              <Block key={list[0].app} of={list} entry={entry} />
+            ))}
           </ul>
-          {lists.fresh.length > shownFirst && (
-            <div className="older">
-              <button
-                type="button"
-                className="btn btn-s"
-                onClick={() => setChoice({ app, full: !full })}
-              >
-                {full ? "Show fewer" : `Show all ${lists.fresh.length}`}
-              </button>
-            </div>
+          {blocks.length > shownFirst && (
+            <button
+              type="button"
+              className="pb-all"
+              onClick={() => setChoice(!full)}
+            >
+              {full ? "Show fewer" : `Show all ${lists.fresh.length}`}
+            </button>
           )}
         </div>
       )}

@@ -124,7 +124,7 @@ function Tiles({
   if (!system.data) {
     const value = system.error ? null : undefined;
     return (
-      <section className="panel tiles" aria-label="Key figures">
+      <section className="tiles" aria-label="Key figures">
         <StatTile label="Hosts reporting" value={value} />
         {todayTile}
         <StatTile label="Ingest rate now" from="tablet" value={value} />
@@ -142,7 +142,7 @@ function Tiles({
       : undefined;
   const [size, unit] = logStore ? bytesText(logStore.bytes).split(" ") : [];
   return (
-    <section className="panel tiles" aria-label="Key figures">
+    <section className="tiles" aria-label="Key figures">
       <StatTile
         label="Hosts reporting"
         value={`${hosts.reporting} of ${hosts.total}`}
