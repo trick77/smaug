@@ -137,6 +137,8 @@ type hostRow struct {
 	AgentVersion string         `json:"agentVersion"`
 	Containers   []containerRow `json:"containers"`
 	Error        string         `json:"error"`
+	// Intermittent says the host is not always on. State stays stale while it is off.
+	Intermittent bool `json:"intermittent"`
 }
 
 // containerRow is one container of a hostRow.
@@ -167,9 +169,35 @@ func (a *api) hosts(w http.ResponseWriter, r *http.Request) {
 		}
 		rows = append(rows, hostRow{Name: h.Name, ReportedName: h.ReportedName, State: state(h, now),
 			LastSeen: h.LastSeen, AgentVersion: h.AgentVersion, Containers: containerRows(h.Containers, cursors),
-			Error: h.CollectError})
+			Error: h.CollectError, Intermittent: h.Intermittent})
 	}
 	httpx.WriteJSON(w, http.StatusOK, map[string][]hostRow{"hosts": rows})
+}
+
+// maxIntermittentBody is far above any body of putHostIntermittent.
+const maxIntermittentBody = 1 << 10
+
+// putHostIntermittent sets whether the host is one that is not always on.
+func (a *api) putHostIntermittent(w http.ResponseWriter, r *http.Request) {
+	var in struct {
+		Intermittent *bool `json:"intermittent"` // a pointer: {} must not take the mark away
+	}
+	if !httpx.DecodeJSONWith(w, r, &in, maxIntermittentBody, httpx.DecodeOptions{Strict: true}) {
+		return
+	}
+	if in.Intermittent == nil {
+		httpx.WriteError(w, http.StatusBadRequest, "intermittent must be true or false")
+		return
+	}
+	err := a.d.Store.SetHostIntermittent(r.Context(), r.PathValue("name"), *in.Intermittent)
+	switch {
+	case errors.Is(err, store.ErrNoHost):
+		httpx.WriteError(w, http.StatusNotFound, "no such host")
+	case err != nil:
+		failed(w, r, err)
+	default:
+		w.WriteHeader(http.StatusNoContent)
+	}
 }
 
 // containerRows joins a host's containers with its log cursors. A container without an id matches none: no cursor has

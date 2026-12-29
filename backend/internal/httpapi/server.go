@@ -129,6 +129,7 @@ func New(d Deps) http.Handler {
 	apiMux.HandleFunc("GET /api/v1/tokens", a.getAPITokens)
 	apiMux.HandleFunc("POST /api/v1/tokens", a.postAPIToken)
 	apiMux.HandleFunc("DELETE /api/v1/tokens/{id}", a.deleteAPIToken)
+	apiMux.HandleFunc("PUT /api/v1/hosts/{name}/intermittent", a.putHostIntermittent)
 	apiMux.HandleFunc("GET /api/v1/stats/volume", a.getVolumeStats)
 	apiMux.HandleFunc("GET /api/v1/stats/system", a.getSystemStats)
 	apiMux.HandleFunc("GET /api/v1/settings/notifications", a.getNotifications)

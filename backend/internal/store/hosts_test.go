@@ -131,6 +131,49 @@ func TestSetJournalSince(t *testing.T) {
 	}
 }
 
+// Marking a host forgets its announced silence, taking the mark back does not. No other host is touched.
+func TestSetHostIntermittent(t *testing.T) {
+	s, ctx := open(t), t.Context()
+	for _, name := range []string{"nas", "web1"} {
+		if err := s.AddHost(ctx, name, []byte(name), now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	host := func(name string) Host {
+		t.Helper()
+		h, ok, err := s.HostByToken(ctx, []byte(name))
+		if err != nil || !ok {
+			t.Fatalf("HostByToken = %v, %v", ok, err)
+		}
+		return h
+	}
+	announce := func(name string) {
+		t.Helper()
+		if err := s.SetSilentNotified(ctx, host(name).ID, &now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	announce("web1")
+	if host("nas").Intermittent {
+		t.Error("a new host is marked")
+	}
+	for _, on := range []bool{true, false} {
+		announce("nas")
+		if err := s.SetHostIntermittent(ctx, "nas", on); err != nil {
+			t.Fatal(err)
+		}
+		if h := host("nas"); h.Intermittent != on || (h.SilentNotifiedAt == nil) != on {
+			t.Errorf("set to %v: intermittent %v, silence announced %v", on, h.Intermittent, h.SilentNotifiedAt)
+		}
+		if h := host("web1"); h.Intermittent || h.SilentNotifiedAt == nil {
+			t.Errorf("set to %v: the other host is %+v", on, h)
+		}
+	}
+	if err := s.SetHostIntermittent(ctx, "nope", true); !errors.Is(err, ErrNoHost) {
+		t.Errorf("SetHostIntermittent of an unknown host = %v, want ErrNoHost", err)
+	}
+}
+
 // A list stored before containers had id, excluded and error still reads.
 func TestHosts_oldContainerJSON(t *testing.T) {
 	s, ctx := open(t), t.Context()

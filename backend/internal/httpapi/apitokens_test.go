@@ -86,7 +86,8 @@ func TestAPIToken_routes(t *testing.T) {
 	}
 	own := fmt.Sprintf("/api/v1/tokens/%d", c.Token.ID)
 	for _, r := range [][2]string{{http.MethodGet, "/api/v1/me"}, {http.MethodGet, "/api/v1/tokens"},
-		{http.MethodPost, "/api/v1/tokens"}, {http.MethodDelete, own}, {http.MethodGet, "/api/v1/nope"}} {
+		{http.MethodPost, "/api/v1/tokens"}, {http.MethodDelete, own},
+		{http.MethodPut, "/api/v1/hosts/web1/intermittent"}, {http.MethodGet, "/api/v1/nope"}} {
 		if code := fx.code(r[0], r[1], c.Secret, "Cookie", cookie); code != http.StatusForbidden {
 			t.Errorf("%s %s = %d, want 403", r[0], r[1], code)
 		}

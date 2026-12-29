@@ -22,6 +22,8 @@ type Host struct {
 	// JournalSince is the hub's clock when the host's agent first reported reading the journal, or first sent a journal
 	// line; nil when it never did.
 	JournalSince *time.Time
+	// Intermittent is set when the owner marked the host as not always on: its silence is expected, never announced.
+	Intermittent bool
 }
 
 // APIToken is a read-only API token; the token itself is never stored, only its hash.

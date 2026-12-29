@@ -14,7 +14,7 @@ Collects the app logs of self-hosted services (netra, ipverse-core, trakk, flow,
 - Agents follow every container live and ship lines in batches, the hub stores them in VictoriaLogs. The Logs page searches a time range by app, host, container, level, stream, exact fields and whole words; no live tail, refresh by hand.
 - Each line gets a pattern at ingest. The UI says "pattern" only as the field's name on the Logs page: to the user it is a problem, new, known, done or ignored (`muted_at`, "muted" in the API).
 - The "Overview" is the start page: key figures, the new problems to decide on, the apps by errors.
-- Notifications (`internal/alert`, `BACKEND_NOTIFY_URLS`, `smaug notify-test`): new problems of level error, done ones that are back, a daily reminder of those that go on, hosts silent for 10 minutes and back.
+- Notifications (`internal/alert`, `BACKEND_NOTIFY_URLS`, `smaug notify-test`): new problems of level error, done ones that are back, a daily reminder of those that go on, hosts silent for 10 minutes and back, unless marked not always on.
 - The "Statistics" page: how much is logged (by level, app, host, hour) and how Smaug itself is doing. Volume comes from the log store, as far back as that holds lines; delay, rate, pipeline and the storage curve from the hub's own 10-minute samples, kept 90 days, beginning with the install.
 - The "Settings" page: API tokens; notification channels by type, never their URL, with a test message.
 - Read API for scripts and agents: `docs/api.md`, opened by API tokens (`api_…`, made under Settings).
@@ -100,6 +100,7 @@ Collects the app logs of self-hosted services (netra, ipverse-core, trakk, flow,
 - Notifications go out as in the owner's other apps: `toolkit/notify`, `BACKEND_NOTIFY_URLS` read the same way, so one URL line serves them all. No rules or hints per channel type (owner's choice).
 - Announced = marked in SQLite after the send, never before: a failed send is retried (1 min doubling to 1 h: each try scans a day's lines in the log store), a restart repeats nothing. A mark the database refuses is kept in memory and holds all further messages back: a full disk also stops the hellos, every host would be "silent" every minute.
 - No host is called silent within 10 minutes of a hello the database refused: `last_seen` is stale then, healthy hosts look silent.
+- Not always on (`host.intermittent`, e.g. a NAS that runs at night): set by the owner on the Hosts page, no schedule, as in netra; the agent cannot know. No `state` value of its own: `/api/v1/hosts` is documented for scripts, "off" = `intermittent` + `stale`. The "Hosts reporting" tile leaves out only hosts that are off, never one that never reported (misconfigured, not off). Setting it clears an announced silence, so no "back" later.
 - A message has at most 1000 characters: toolkit passes too long ones on, the service refuses them, and the same one would fail for ever. Pushover's 1024 is the lowest limit, so no rule per channel.
 - A message never holds a log line, only the template through `notify.Plain`: whoever makes an app log something picks the words, a mention or link among them.
 - A failed test notification logs only the channel and a fixed class: toolkit scrubs the credentials it knows, but a service's error text may still hold the channel URL, and API tokens read the hub's log.
@@ -108,6 +109,6 @@ Collects the app logs of self-hosted services (netra, ipverse-core, trakk, flow,
 - Agent requests are shown per minute: a quiet host sends one hello a minute, a talkative one up to ~60 batches; per second it would be fractions. Counted only with a valid host token (scanners would drive the figure), then whatever the answer: a retry is load too.
 - `masked` counts lines, not secrets, as one sum per batch, and only when the batch stored a line: a wholly repeated batch adds nothing, a partly repeated one all of it. Approximate on purpose, no batch id for it.
 - The heatmap shows whole weeks (7 days, 28 at 30 d), never the chosen range: only they fill each weekday and hour equally.
-- `/api/v1/stats/volume`, `/stats/system`, `/api/v1/problems` and `/api/v1/settings/` are closed to API tokens and not in `docs/api.md` (owner's choice): UI only, their shape may change.
+- `/api/v1/stats/volume`, `/stats/system`, `/api/v1/problems`, `/api/v1/settings/` and `PUT /api/v1/hosts/{name}/intermittent` are closed to API tokens and not in `docs/api.md` (owner's choice): UI only, their shape may change.
 - `BACKEND_AUTH_DISABLED` is refused with a public URL: one leftover env line would otherwise put every log on the internet.
 - Sign-in: `BACKEND_ADMIN_TOKEN` is the fallback login, the `/api/v1` Bearer and the session-cookie key (rotation signs everyone out; API tokens outlive it, revoke them apart). OIDC issuer kept byte for byte (go-oidc compares exactly, Authentik's ends in `/`). An IdP down at start must not stop Smaug: token-only until discovery succeeds in the background.

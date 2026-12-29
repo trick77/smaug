@@ -149,6 +149,45 @@ func TestHosts_containers(t *testing.T) {
 	}
 }
 
+func (fx *fixture) putIntermittent(host, body string) int {
+	return fx.do(http.MethodPut, "/api/v1/hosts/"+host+"/intermittent", body, "Authorization", "Bearer "+adminToken,
+		"Content-Type", "application/json").Code
+}
+
+func TestHosts_intermittent(t *testing.T) {
+	fx := newFixture(t)
+	if rec := fx.hello(t, hostToken, validHello()); rec.Code != http.StatusNoContent {
+		t.Fatalf("hello = %d %s", rec.Code, rec.Body)
+	}
+	fx.now = fx.now.Add(agentwire.StaleAfter + time.Second)
+	want := func(when string, on bool) {
+		t.Helper()
+		var got struct{ Hosts []hostRow }
+		fx.admin(t, "/api/v1/hosts", &got)
+		if len(got.Hosts) != 1 || got.Hosts[0].Intermittent != on || got.Hosts[0].State != stateStale {
+			t.Errorf("%s: hosts = %+v, want a stale one with intermittent %v", when, got.Hosts, on)
+		}
+	}
+	want("at first", false)
+	if code := fx.putIntermittent("web1", `{"intermittent":true}`); code != http.StatusNoContent {
+		t.Errorf("set = %d, want 204", code)
+	}
+	want("set", true)
+	for _, body := range []string{"", `{}`, `{"intermittent":null}`, `{"intermittent":false,"x":1}`} {
+		if code := fx.putIntermittent("web1", body); code != http.StatusBadRequest {
+			t.Errorf("%q = %d, want 400", body, code)
+		}
+	}
+	if code := fx.putIntermittent("nope", `{"intermittent":false}`); code != http.StatusNotFound {
+		t.Errorf("unknown host = %d, want 404", code)
+	}
+	want("after what was refused", true)
+	if code := fx.putIntermittent("web1", `{"intermittent":false}`); code != http.StatusNoContent {
+		t.Errorf("unset = %d, want 204", code)
+	}
+	want("unset", false)
+}
+
 // Only a host's own token opens the agent API, the admin token does not.
 func TestHello_unauthorized(t *testing.T) {
 	fx := newFixture(t)
