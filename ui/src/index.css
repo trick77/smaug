@@ -310,12 +310,10 @@ body {
   .t th {
     padding: 10px 14px;
     border-bottom: 1px solid var(--color-border);
-    color: var(--color-faint);
-    font-size: 11.5px;
-    font-weight: 500;
-    letter-spacing: 0.1em;
+    color: var(--color-muted);
+    font-size: 13px;
+    font-weight: 400;
     text-align: left;
-    text-transform: uppercase;
     white-space: nowrap;
   }
   .t td {
@@ -776,18 +774,15 @@ body {
     display: flex;
     flex: 0 1 148px;
     flex-direction: column;
-    gap: 5px;
+    gap: 4px;
     min-width: 140px;
   }
   .field-search {
     flex: 1 1 280px;
   }
   .field-l {
-    color: var(--color-faint);
-    font-size: 11.5px;
-    font-weight: 500;
-    letter-spacing: 0.1em;
-    text-transform: uppercase;
+    color: var(--color-muted);
+    font-size: 13px;
   }
   .ctl {
     width: 100%;
@@ -962,11 +957,8 @@ body {
     padding-top: 10px;
     padding-bottom: 10px;
     border-bottom: 1px solid var(--color-border);
-    color: var(--color-faint);
-    font-size: 11.5px;
-    font-weight: 500;
-    letter-spacing: 0.1em;
-    text-transform: uppercase;
+    color: var(--color-muted);
+    font-size: 13px;
   }
   .row {
     border-bottom: 1px solid var(--color-raised);
@@ -2138,11 +2130,8 @@ body {
     padding-top: 10px;
     padding-bottom: 10px;
     border-bottom: 1px solid var(--color-border);
-    color: var(--color-faint);
-    font-size: 11.5px;
-    font-weight: 500;
-    letter-spacing: 0.1em;
-    text-transform: uppercase;
+    color: var(--color-muted);
+    font-size: 13px;
     white-space: nowrap;
   }
   .ohead > span {
@@ -2450,14 +2439,12 @@ body {
     color: var(--color-ink);
     font: 500 30px/1.25 var(--font-serif);
     font-variant-numeric: tabular-nums;
-    letter-spacing: -0.01em;
     white-space: nowrap;
   }
   .tile-v small {
     margin-left: 4px;
     color: var(--color-faint);
     font: 400 13px var(--font-sans);
-    letter-spacing: normal;
   }
   .tile-d {
     color: var(--color-muted);
@@ -2600,10 +2587,8 @@ body {
     font-variant-numeric: tabular-nums;
   }
   .c-head {
-    fill: var(--color-faint);
-    font: 500 10.5px var(--font-sans);
-    letter-spacing: 0.1em;
-    text-transform: uppercase;
+    fill: var(--color-muted);
+    font: 13px var(--font-sans);
   }
   .c-ln {
     fill: none;
