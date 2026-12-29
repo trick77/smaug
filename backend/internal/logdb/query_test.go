@@ -74,9 +74,13 @@ func TestQuery_logsQL(t *testing.T) {
 		"term":      {Filter{Terms: []string{"Timeout"}}, `*:i("Timeout")`},
 		"two terms": {Filter{Terms: []string{"a", "b"}}, `*:i("a") *:i("b")`},
 		"host":      {Filter{Host: "h"}, `"host":="h"`},
-		"container": {Filter{Container: "c"}, `"container":="c"`},
-		"stream":    {Filter{Stream: "stderr"}, `"stream":="stderr"`},
-		"app":       {Filter{App: "a"}, `("service.name":="a" or "container":="a")`},
+		"container": {Filter{Container: "c"}, `("container":="c" or "container_run":="c")`},
+		"one-off run": {Filter{Container: "app-run-0a1b2c3d4e5f"},
+			`("container":="app-run-0a1b2c3d4e5f" or "container_run":="app-run-0a1b2c3d4e5f")`},
+		"hostile container": {Filter{Container: `c") or *`, Host: "h"},
+			`"host":="h" ("container":="c\") or *" or "container_run":="c\") or *")`},
+		"stream": {Filter{Stream: "stderr"}, `"stream":="stderr"`},
+		"app":    {Filter{App: "a"}, `("service.name":="a" or "container":="a")`},
 		"app and host": {Filter{App: `a") or *`, Host: "h"},
 			`"host":="h" ("service.name":="a\") or *" or "container":="a\") or *")`},
 		"own app": {Filter{OwnApp: "a.b"}, `("service.name":="a.b" or ` +
@@ -91,7 +95,7 @@ func TestQuery_logsQL(t *testing.T) {
 			`"labels.a":="1" "b c":=""`},
 		"all": {Filter{Terms: []string{"x"}, Host: "h", Container: "c", Stream: "stdout", MinLevel: LevelError,
 			Fields: []FieldFilter{{"f", "v"}}},
-			`*:i("x") "host":="h" "container":="c" "stream":="stdout" ` +
+			`*:i("x") "host":="h" ("container":="c" or "container_run":="c") "stream":="stdout" ` +
 				`"log.level":~"(?i)^(error|err|fatal|critical|panic)$" "f":="v"`},
 		"no patterns out":   {Filter{NotPatterns: []string{}}, `*`},
 		"one pattern out":   {Filter{NotPatterns: []string{"a1"}}, `!"pattern":in("a1")`},

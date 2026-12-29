@@ -27,7 +27,7 @@ Newest line first. Filters combine.
 | `limit` | lines per page, 1 to 500. **Default 100** |
 | `since` | how far back, `15m` or `24h` (no days); not together with `start` or `end` |
 | `start`, `end` | RFC 3339 times. Default: the last hour, up to a day ahead for apps whose clock is fast |
-| `host`, `container`, `stream` | exact; `stream` is `stdout`, `stderr` or `journal` (lines of the host's systemd journal; `container` is then the unit, e.g. `docker.service`). `container` is the name without a one-off run's suffix (`-run-<12 hex>`, Compose v1 `_run_<12 hex>`); one run: `field=container_run=<full name>`. Older lines have the full name in `container` and no `container_run` |
+| `host`, `container`, `stream` | exact; `stream` is `stdout`, `stderr` or `journal` (lines of the host's systemd journal; `container` is then the unit, e.g. `docker.service`). `container` is the name without a one-off run's suffix (`-run-<12 hex>`, Compose v1 `_run_<12 hex>`); a one-off run's full name finds that run's lines, stored in `container_run`. Older lines have the full name in `container` and no `container_run` |
 | `q` | whole words in the message or any field, in any case; all of them must occur |
 | `field` | `name=value`, exact, repeatable: `field=labels.id=7`. Escape it: `curl -G --data-urlencode` |
 | `muted` | `hide` leaves out the lines of muted patterns |
