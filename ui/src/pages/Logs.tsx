@@ -662,8 +662,11 @@ function Detail({
 }) {
   const similar = useRef<HTMLButtonElement>(null);
   const [looking, setLooking] = useState(false);
-  // Why there is no dialog: a failure, or lines that cannot be grouped.
-  const [refusal, setRefusal] = useState<Error | "nothing in common">();
+  // Why there is no dialog: a failure, lines that cannot be grouped, or a done
+  // problem. A group takes its decision over: new ones would be done unseen.
+  const [refusal, setRefusal] = useState<
+    Error | "nothing in common" | "done"
+  >();
   // The answer for a closed row, or one of an earlier search, is dropped.
   const live = useRef(false);
   useEffect(() => {
@@ -686,8 +689,9 @@ function Detail({
     try {
       const problem = await getProblem(fields[patternField]);
       if (!live.current) return;
-      if (problem.groupable) onGroup(problem);
-      else setRefusal("nothing in common");
+      if (!problem.groupable) setRefusal("nothing in common");
+      else if (problem.state === "done") setRefusal("done");
+      else onGroup(problem);
     } catch (err) {
       if (live.current) setRefusal(toError(err));
     }
@@ -744,8 +748,9 @@ function Detail({
       ) : (
         refusal && (
           <p className="gd-help" role="status">
-            These lines have nothing in common: this app logs more different
-            messages than Smaug tells apart.
+            {refusal === "done"
+              ? "This problem is done. Grouping would mark the similar ones done too: decide on it on the Overview first."
+              : "These lines have nothing in common: this app logs more different messages than Smaug tells apart."}
           </p>
         )
       )}

@@ -1111,6 +1111,20 @@ describe("Group similar…", () => {
     expect(similar()).toBeEnabled();
   });
 
+  test("a done problem gets a note, no dialog", async () => {
+    lookup.mockResolvedValue(ref({ state: "done" }));
+    await openRow();
+    fireEvent.click(similar());
+    expect(
+      await screen.findByText(
+        "This problem is done. Grouping would mark the similar ones done too: decide on it on the Overview first.",
+      ),
+    ).toBeInTheDocument();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(merge).not.toHaveBeenCalled();
+    expect(similar()).toBeEnabled();
+  });
+
   test("a failed lookup says why and can be tried again", async () => {
     lookup.mockRejectedValueOnce(new Error("no such problem"));
     await openRow();

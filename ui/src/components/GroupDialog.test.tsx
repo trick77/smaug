@@ -137,6 +137,21 @@ test.each([
   expect(screen.getByText(want)).toBeInTheDocument();
 });
 
+test.each([
+  { state: "ignored", lines: 1 },
+  { state: "known", lines: 0 },
+] as const)("a group of a problem that is $state", async ({ state, lines }) => {
+  send.mockResolvedValue(result({ state }));
+  open({ state });
+  pick("amy");
+  await settle();
+  expect(screen.getByText("Matches 2 problems of mailcow")).toBeInTheDocument();
+  expect(
+    screen.queryAllByText("The group stays ignored, like this problem."),
+  ).toHaveLength(lines);
+  expect(screen.queryByText(/^Joins/)).toBeNull();
+});
+
 test("a refused choice says why, another one is tried anew", async () => {
   send.mockRejectedValueOnce(new Error("overlaps another group: login <*>"));
   open();
