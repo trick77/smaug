@@ -226,6 +226,53 @@ func TestGroup_list(t *testing.T) {
 	}
 }
 
+// A group that no other list has costs no read of the hits, only one of its newest line.
+func TestGroup_listReads(t *testing.T) {
+	fx, stats, latest := problemFixture(t)
+	fx.addLogins(t, "bob", "ann")
+	done := fx.mustGroup(t, "bob")
+	fx.mustSet(t, done, "done")
+	stats.seen("ann", 4)
+	latest.lines = []logdb.PatternLine{{ID: "ann", Time: logStart, Msg: "login ann!", Hosts: []string{"ark"}}}
+	doneIDs := []string{done, "bob", "ann"}
+	get := func() (page problemPage) {
+		t.Helper()
+		stats.hitIDs, latest.asked = nil, nil
+		fx.admin(t, problemsPath, &page)
+		return page
+	}
+	page := get()
+	if len(stats.hitIDs) != 0 || !reflect.DeepEqual(latest.asked, [][]string{doneIDs}) {
+		t.Errorf("hits of %v, newest lines of %v, want only the lines of %v", stats.hitIDs, latest.asked, doneIDs)
+	}
+	if len(page.Groups) != 1 || page.Incomplete {
+		t.Fatalf("page = %+v, want one group and complete", page)
+	}
+	if g := page.Groups[0]; g.Line == nil || *g.Line != "login ann!" || g.LastSeen == nil || *g.LastSeen != logTime(logStart) ||
+		!slices.Equal(g.Hosts, []string{"ark"}) {
+		t.Errorf("done group = %+v, want its newest line", g)
+	}
+
+	latest.err = errors.New("down")
+	if page = get(); !page.Incomplete || len(page.Groups) != 1 || page.Groups[0].LastSeen != nil {
+		t.Errorf("newest lines fail = %+v, want the group and incomplete", page)
+	}
+	latest.err = nil
+
+	fx.addPattern(t, store.Pattern{ID: "noise", App: "ark", Level: "warn", Template: "scan bob"})
+	ignored := fx.mustGroup(t, "noise")
+	fx.mustSet(t, ignored, "ignored")
+	stats.buckets = []logdb.PatternBucket{{ID: "noise", Time: fx.now.Add(-problemRange), Count: 3}}
+	page = get()
+	ignoredIDs := []string{ignored, "noise"}
+	if !reflect.DeepEqual(stats.hitIDs, [][]string{ignoredIDs}) || !reflect.DeepEqual(latest.asked, [][]string{ignoredIDs, doneIDs}) {
+		t.Errorf("hits of %v, newest lines of %v, want the hits of %v only", stats.hitIDs, latest.asked, ignoredIDs)
+	}
+	if len(page.Ignored) != 1 || page.Ignored[0].Hits[0] != 3 {
+		t.Errorf("ignored = %+v, want its hits once", page.Ignored)
+	}
+}
+
 // The groups have no limit of their own, the one per app bounds them.
 func TestGroup_listMany(t *testing.T) {
 	fx, _, _ := problemFixture(t)

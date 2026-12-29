@@ -73,7 +73,7 @@ type problemPage struct {
 	// Ignored are all, the latest first.
 	Ignored []*problemRow `json:"ignored"`
 	// Groups are all groups whatever their state, by app and rule, never cut. One that is in another list too is the same
-	// row.
+	// row; one that is only here has no hits.
 	Groups []*problemRow `json:"groups"`
 	// AskedID is the parameter id. Asked is the problem of that id, whatever its state, or the group it is merged into;
 	// null without the parameter or when there is none.
@@ -87,19 +87,20 @@ type problemPage struct {
 	Uncounted bool `json:"uncounted"`
 }
 
-// ids is every row's, once, in the order they matter in.
-func (p *problemPage) ids() []string {
-	var ids []string
+// ids is every row's, once: listed in the order they matter in, groupsOnly those in no list but Groups.
+func (p *problemPage) ids() (listed, groupsOnly []string) {
 	seen := map[string]bool{}
-	for _, list := range [][]*problemRow{p.New, {p.Asked}, p.Known, p.NoLevel, p.Ignored, p.Groups} {
-		for _, row := range list {
+	unseen := func(lists ...[]*problemRow) (ids []string) {
+		for _, row := range slices.Concat(lists...) {
 			if row != nil && !seen[row.ID] {
 				seen[row.ID] = true
 				ids = append(ids, row.ID)
 			}
 		}
+		return ids
 	}
-	return ids
+	listed = unseen(p.New, []*problemRow{p.Asked}, p.Known, p.NoLevel, p.Ignored)
+	return listed, unseen(p.Groups)
 }
 
 // getProblems lists what the apps log at warn and error and what the owner made of it.
@@ -137,7 +138,7 @@ func (a *api) getProblems(w http.ResponseWriter, r *http.Request) {
 	}
 	if countErr != nil {
 		page.Incomplete, page.Uncounted = true, true
-	} else if err := a.addLines(ctx, f, page.ids(), g, rows); err != nil {
+	} else if err := a.addLines(ctx, f, &page, g, rows); err != nil {
 		a.d.Log.WarnContext(r.Context(), "lines of the problems not read", logging.Err(err))
 		page.Incomplete = true
 	}
@@ -245,12 +246,13 @@ func newProblemRow(p store.Pattern, count int64, members int) *problemRow {
 	return row
 }
 
-// addLines fills in what the log store knows of the rows with these ids: their hits in f's range and their newest line,
-// for a group those of its members too. On an error the first ids may have theirs.
-func (a *api) addLines(ctx context.Context, f logdb.Filter, ids []string, g groups, rows map[string]*problemRow) error {
-	long := logdb.Filter{Start: f.End.Add(-problemLineRange), End: f.End}
-	newest := map[string]time.Time{}                                  // by row
-	for chunk := range slices.Chunk(g.lineIDs(ids), maxPatternRows) { // see there
+// addLines fills in what the log store knows of the page's rows: their hits in f's range and their newest line, for a
+// group those of its members too. Rows only in Groups come last and get no hits: nobody shows them, and each has up to
+// maxGroupPatterns ids. On an error the first rows may have theirs.
+func (a *api) addLines(ctx context.Context, f logdb.Filter, page *problemPage, g groups, rows map[string]*problemRow) error {
+	listed, groupsOnly := page.ids()
+	newest := map[string]time.Time{}                                     // by row
+	for chunk := range slices.Chunk(g.lineIDs(listed), maxPatternRows) { // see there
 		err := a.eachHit(ctx, f, chunk, problemRange/problemSlots, problemSlots, func(id string, slot int, n int64) {
 			if row := rows[g.owner(id)]; row != nil { // none when the group ended while the lists were read
 				row.Hits[slot] += n
@@ -259,30 +261,46 @@ func (a *api) addLines(ctx context.Context, f logdb.Filter, ids []string, g grou
 		if err != nil {
 			return err
 		}
-		latest, err := a.d.PatternLatest(ctx, long, chunk)
-		if err != nil {
+		if err := a.addNewest(ctx, f.End, chunk, g, rows, newest); err != nil {
 			return err
 		}
-		for _, l := range latest {
-			id := g.owner(l.ID)
-			row, ok := rows[id]
-			if !ok {
-				continue
-			}
-			row.Hosts = append(row.Hosts, l.Hosts...)
-			slices.Sort(row.Hosts)
-			row.Hosts = slices.Compact(row.Hosts)
-			if row.Line != nil && !l.Time.After(newest[id]) {
-				continue
-			}
-			newest[id] = l.Time
-			msg, at := []rune(l.Msg), logTime(l.Time)
-			if len(msg) > maxProblemLine {
-				msg = append(msg[:maxProblemLine-1], '…')
-			}
-			line := string(msg)
-			row.Line, row.LastSeen = &line, &at
+	}
+	for chunk := range slices.Chunk(g.lineIDs(groupsOnly), maxPatternRows) {
+		if err := a.addNewest(ctx, f.End, chunk, g, rows, newest); err != nil {
+			return err
 		}
+	}
+	return nil
+}
+
+// addNewest fills in the newest line before end and the hosts, by the lines stored under ids. newest has the time of each
+// row's line so far: a group's ids may come in several calls.
+func (a *api) addNewest(ctx context.Context, end time.Time, ids []string, g groups, rows map[string]*problemRow,
+	newest map[string]time.Time,
+) error {
+	latest, err := a.d.PatternLatest(ctx, logdb.Filter{Start: end.Add(-problemLineRange), End: end}, ids)
+	if err != nil {
+		return err
+	}
+	for _, l := range latest {
+		id := g.owner(l.ID)
+		row, ok := rows[id]
+		if !ok {
+			continue
+		}
+		row.Hosts = append(row.Hosts, l.Hosts...)
+		slices.Sort(row.Hosts)
+		row.Hosts = slices.Compact(row.Hosts)
+		if row.Line != nil && !l.Time.After(newest[id]) {
+			continue
+		}
+		newest[id] = l.Time
+		msg, at := []rune(l.Msg), logTime(l.Time)
+		if len(msg) > maxProblemLine {
+			msg = append(msg[:maxProblemLine-1], '…')
+		}
+		line := string(msg)
+		row.Line, row.LastSeen = &line, &at
 	}
 	return nil
 }
