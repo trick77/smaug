@@ -244,8 +244,43 @@ func TestConvert_oneOffApp(t *testing.T) {
 		if got := res.Patterns[1].App; got != "app-run-0a1b2c3d4e5f" { // its own name stays
 			t.Errorf("app that names itself = %q", got)
 		}
-		if got := res.Records[0].Fields["container"]; got != name {
-			t.Errorf("container = %q, want %q", got, name)
+	}
+}
+
+// The runs of a one-off container share a stream, the full name stays beside it. Only the hub sets container_run.
+func TestConvert_oneOffContainer(t *testing.T) {
+	const run, unit = "app-run-0a1b2c3d4e5f", "unit-run-0a1b2c3d4e5f"
+	lines := func() []agentwire.Line {
+		return []agentwire.Line{line(t0, 0, "x"), line(t0, 1, ecs(`,"container_run":"y"`))}
+	}
+	named := func(name string) agentwire.ContainerLines {
+		c := container("c", lines()...)
+		c.Name = name
+		return c
+	}
+	for _, tt := range []struct {
+		name                string
+		in                  agentwire.ContainerLines
+		container, run, app string
+	}{
+		{"one-off", named(run), "app", run, "app"},
+		{"one-off of a service named like one", named(run + "-run-ffffffffffff"), run, run + "-run-ffffffffffff", run},
+		{"normal", named("app-1"), "app-1", "", "app-1"},
+		{"journal", journalOf(unit, lines()...), unit, "", "unit"},
+	} {
+		res := Convert("h", batch(tt.in), nil)
+		if len(res.Records) != 2 {
+			t.Fatalf("%s: %d records, want 2", tt.name, len(res.Records))
+		}
+		for i, rec := range res.Records {
+			got, has := rec.Fields["container_run"]
+			if rec.Fields["container"] != tt.container || got != tt.run || has != (tt.run != "") {
+				t.Errorf("%s, line %d: container %q, container_run %q (%v), want %q, %q", tt.name, i,
+					rec.Fields["container"], got, has, tt.container, tt.run)
+			}
+			if app := res.Patterns[i].App; app != tt.app {
+				t.Errorf("%s, line %d: app = %q, want %q", tt.name, i, app, tt.app)
+			}
 		}
 	}
 }
@@ -583,7 +618,7 @@ func TestConvert_fitsTheStore(t *testing.T) {
 			t.Errorf("record %d: %d bytes encoded, over %d", i, len(raw), logdb.MaxRecordBytes)
 		}
 	}
-	if worst := 6*(maxECSBytes+4*agentwire.MaxField) + 6*logdb.MaxFields + 1024; worst > logdb.MaxRecordBytes {
+	if worst := 6*(maxECSBytes+5*agentwire.MaxField) + 6*logdb.MaxFields + 1024; worst > logdb.MaxRecordBytes {
 		t.Errorf("an ECS record may take %d bytes encoded, over %d", worst, logdb.MaxRecordBytes)
 	}
 }

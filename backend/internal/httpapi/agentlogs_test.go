@@ -592,29 +592,41 @@ func TestLogs_hostWithManyContainers(t *testing.T) {
 	}
 }
 
-// Wherever an agent goes away, its places are free afterwards.
+// Wherever an agent goes away, its places are free afterwards; during the insert its lines are stored, once.
 func TestLogs_agentGone(t *testing.T) {
-	ctx, cancel := context.WithCancel(t.Context())
+	gone, cancel := context.WithCancel(t.Context())
 	defer cancel()
-	inserts := 0
-	fx := newFixture(t, withInsert(func(ctx context.Context, _ []string, _ []logdb.Record) error {
-		if inserts++; inserts > 1 {
-			return nil
+	var recs []logdb.Record
+	fx := newFixture(t, withInsert(func(ctx context.Context, _ []string, rs []logdb.Record) error {
+		cancel() // reaches every context made from the request's before it returns
+		if err := ctx.Err(); err != nil {
+			t.Errorf("the insert ends with the agent: %v", err)
+			return err
 		}
-		cancel()
-		<-ctx.Done()
-		return ctx.Err()
+		if _, ok := ctx.Deadline(); !ok {
+			t.Error("the insert has no time limit")
+		}
+		recs = append(recs, rs...)
+		return nil
 	}))
 	body := encode(t, batch())
-	fx.h.ServeHTTP(httptest.NewRecorder(), logsRequest(ctx, hostToken, bytes.NewReader(body)))
-	fx.wantCursors(t, hostToken, map[string]agentwire.StreamCursors{})
+	fx.h.ServeHTTP(httptest.NewRecorder(), logsRequest(gone, hostToken, bytes.NewReader(body)))
+	if gone.Err() == nil {
+		t.Fatal("the agent did not go away during an insert")
+	}
+	fx.wantCursors(t, hostToken, stored())
 	if rec := fx.post(hostToken, []byte("garbage")); rec.Code != http.StatusBadRequest {
 		t.Errorf("after an agent gone in the insert = %d, want 400", rec.Code)
 	}
+	wantResult(t, fx.post(hostToken, body), agentwire.BatchResult{Duplicate: 3})
+	if len(recs) != 3 {
+		t.Errorf("the log store got %d lines, want each of the 3 once", len(recs))
+	}
 
-	half := io.MultiReader(bytes.NewReader(body[:20]), iotest.ErrReader(io.ErrUnexpectedEOF))
+	next := encode(t, batch(line(2, "stdout", "d")))
+	half := io.MultiReader(bytes.NewReader(next[:20]), iotest.ErrReader(io.ErrUnexpectedEOF))
 	fx.h.ServeHTTP(httptest.NewRecorder(), logsRequest(t.Context(), hostToken, half))
-	wantResult(t, fx.post(hostToken, body), agentwire.BatchResult{Stored: 3})
+	wantResult(t, fx.post(hostToken, next), agentwire.BatchResult{Stored: 1})
 }
 
 // Lines the log store has keep their cursors even when the agent did not wait for the answer.
