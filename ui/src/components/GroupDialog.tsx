@@ -109,8 +109,11 @@ export function GroupDialog({
           Group similar problems
         </h2>
         <p className="gd-help">
-          Pick the words that vary. Each one stands for any one word: lines like
-          this, already logged and later ones, become one problem.
+          Click each word that changes from line to line, like a name or a
+          number. A clicked word turns orange and becomes{" "}
+          <span className="ph">{"<*>"}</span>: any one word fits there. All
+          other words must match exactly. Lines like this, already logged and
+          later ones, become one problem.
         </p>
         <div
           className="gd-words"
