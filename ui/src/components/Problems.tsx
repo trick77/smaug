@@ -10,6 +10,7 @@ import {
   useState,
   useSyncExternalStore,
   type KeyboardEvent,
+  type MouseEvent,
   type ReactNode,
 } from "react";
 import { createPortal } from "react-dom";
@@ -72,31 +73,101 @@ const toneOf = (level: Problem["level"]) =>
 const toneClass = (p: Problem) => `tone-${toneOf(p.level) ?? "quiet"}`;
 const levelText = (p: Problem) => p.level || "no level";
 
+// Whether it is the plain left button, not one for a new tab or window.
+const isPlain = (e: MouseEvent) =>
+  e.button === 0 && !e.metaKey && !e.ctrlKey && !e.shiftKey && !e.altKey;
+
+// textWhilePressed makes a link plain text while the mouse button is down:
+// Chrome and Safari begin no selection on a link. The click finds the link
+// again; a drag of text marked before ends without a mouseup.
+function textWhilePressed(e: MouseEvent<HTMLAnchorElement>) {
+  if (!isPlain(e)) return;
+  const link = e.currentTarget;
+  const href = link.getAttribute("href");
+  if (href === null) return;
+  link.removeAttribute("href");
+  const ends = ["mouseup", "dragend", "blur"];
+  const restore = (end: Event) => {
+    // Whatever had the focus loses it to the press.
+    if (end.type === "blur" && end.target instanceof Element) return;
+    link.setAttribute("href", href);
+    ends.forEach((end) => window.removeEventListener(end, restore, true));
+  };
+  ends.forEach((end) => window.addEventListener(end, restore, true));
+}
+
+// LinesLink leads from what a problem logs to its lines.
+function LinesLink({
+  of: { id },
+  children,
+}: {
+  of: Problem;
+  children: ReactNode;
+}) {
+  const pressed = useRef({ x: 0, y: 0 });
+  // Dragging over the text marks it, for copying: the click that ends it is
+  // none. One on text marked before is: the browser unmarks it only afterwards.
+  // The keyboard's has no detail.
+  const onClick = (e: MouseEvent<HTMLAnchorElement>) => {
+    const marked = window.getSelection();
+    if (
+      e.detail > 0 &&
+      isPlain(e) &&
+      Math.hypot(e.clientX - pressed.current.x, e.clientY - pressed.current.y) >
+        3 &&
+      marked &&
+      !marked.isCollapsed &&
+      e.currentTarget.contains(marked.anchorNode)
+    )
+      e.preventDefault();
+  };
+  return (
+    <Link
+      className="pb-lines"
+      to={logsUrl({ field: `pattern=${id}`, range: "7d" })}
+      title="View its lines in the logs"
+      onMouseDown={(e) => {
+        pressed.current = { x: e.clientX, y: e.clientY };
+        textWhilePressed(e);
+      }}
+      onClick={onClick}
+    >
+      {children}
+    </Link>
+  );
+}
+
 // Message is the problem's newest line, tinted by what varies in it, or its
-// template without one. A group's rule follows its line.
+// template without one. A group's rule follows its line. A blank one says so:
+// the link needs something to click.
 function Message({ of: p }: { of: Problem }) {
-  const line = p.line && printable(p.line);
+  const text = p.line ? printable(p.line) : "";
+  const line = text.trim() && text;
   const parts = useMemo(
     () => (line ? lineParts(line, p.template, p.cut) : undefined),
     [line, p.template, p.cut],
   );
   return (
     <>
-      <p className="pb-msg">
-        {parts ? (
-          parts.map(({ text, kind }, i) =>
-            kind === "text" ? (
-              text
-            ) : (
-              <span key={i} className={`ln-${kind}`}>
-                {text}
-              </span>
-            ),
-          )
-        ) : (
-          <Template text={p.template} />
-        )}
-      </p>
+      <LinesLink of={p}>
+        <span className="pb-msg">
+          {parts ? (
+            parts.map(({ text, kind }, i) =>
+              kind === "text" ? (
+                text
+              ) : (
+                <span key={i} className={`ln-${kind}`}>
+                  {text}
+                </span>
+              ),
+            )
+          ) : p.template.trim() ? (
+            <Template text={p.template} />
+          ) : (
+            "(blank line)"
+          )}
+        </span>
+      </LinesLink>
       {p.group && line && (
         <p className="pb-tpl">
           <Template text={p.template} />
@@ -550,14 +621,6 @@ const Level = ({ of }: { of: Problem }) => (
 const Hosts = ({ names }: { names: string[] }) =>
   names.length > 0 && <span className="pb-hosts">on {names.join(", ")}</span>;
 
-function ViewLines({ of: { id } }: { of: Problem }) {
-  return (
-    <Link to={logsUrl({ field: `pattern=${id}`, range: "7d" })}>
-      View lines
-    </Link>
-  );
-}
-
 type ItemProps = Parameters<typeof useSave>[0] & {
   // The one a link asked for.
   marked: boolean;
@@ -600,7 +663,6 @@ function useItem({ marked, onGroup, ...props }: ItemProps) {
     ),
     actions: (
       <div className="pb-do">
-        <ViewLines of={p} />
         {actionsOf(p).map((action) => (
           <button
             key={action.to}
@@ -739,6 +801,11 @@ function Block({
 function GroupEntry(props: RowProps) {
   const { problem: p, list } = props;
   const { save, busy, failed } = useSave(props);
+  const rule = (
+    <span className="gr-rule">
+      <Template text={p.template} />
+    </span>
+  );
   return (
     <li className={`gr ${toneClass(p)}${props.gone ? " gone" : ""}`}>
       <div>
@@ -749,9 +816,11 @@ function GroupEntry(props: RowProps) {
             {p.state}
           </span>
         </div>
-        <p className="gr-rule">
-          <Template text={p.template} />
-        </p>
+        {p.lastSeen || list.incomplete ? (
+          <LinesLink of={p}>{rule}</LinesLink>
+        ) : (
+          rule
+        )}
         <p className="pb-facts">
           {problemsText(p.members)}.
           {p.lastSeen ? (
@@ -765,7 +834,6 @@ function GroupEntry(props: RowProps) {
         </p>
       </div>
       <div className="pb-do">
-        {(p.lastSeen || list.incomplete) && <ViewLines of={p} />}
         <button
           type="button"
           title={ungroupTitle}

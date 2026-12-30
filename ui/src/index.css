@@ -1666,6 +1666,18 @@ body {
     color: #e58a68;
     font-size: 12px;
   }
+  /* What a problem logs leads to its lines. */
+  .pb-lines {
+    display: block;
+    text-decoration-color: var(--color-line);
+  }
+  /* As high as a finger needs, in the place of a line. */
+  @media (pointer: coarse) {
+    .pb-lines {
+      margin: -12px 0;
+      padding: 12px 0;
+    }
+  }
   /* A stack trace shows its beginning. */
   .pb-msg {
     display: -webkit-box;
@@ -1748,9 +1760,6 @@ body {
     white-space: nowrap;
     cursor: pointer;
   }
-  .pb-do > a {
-    text-decoration: underline 1px var(--color-line);
-  }
   .pb-do > :not(:disabled):is(:hover, :focus-visible, [aria-expanded="true"]) {
     background: var(--color-raised);
     color: var(--color-ink);
@@ -1815,6 +1824,7 @@ body {
     grid-column: 1 / -1;
   }
   .gr-rule {
+    display: block;
     margin: 4px 0 2px;
     color: var(--color-text);
     font: 13px/1.5 var(--font-mono);
