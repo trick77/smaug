@@ -159,7 +159,7 @@ test("a problem says what, where, how long and what to do", async () => {
     "For 3 h, 1,412 times in the last 24 h, increasing. Last 2 min ago.",
   );
   expect(actions(row)).toEqual(["Known", "Done", "Ignore", "⋯"]);
-  expect(within(row).getByRole("link", { name: "View lines" })).toHaveAttribute(
+  expect(within(row).getByRole("link", { name: "dial 42" })).toHaveAttribute(
     "href",
     "/logs?field=pattern%3Ddial&range=7d",
   );
@@ -1189,7 +1189,7 @@ test("the list of all groups holds a done one too, Ungroup ends it", async () =>
   );
   expect(within(entry).getByText("done")).toHaveClass("tag");
   expect(
-    within(entry).getByRole("link", { name: "View lines" }),
+    within(entry).getByRole("link", { name: "login of <*> failed" }),
   ).toHaveAttribute("href", "/logs?field=pattern%3Dg&range=7d");
 
   expect(optionsOf("App")).toEqual(["All apps", "flow", "netra"]);
@@ -1218,7 +1218,7 @@ test("ungrouping from the list of all groups that failed can be tried again", as
   unfold("Groups");
   // The log store was too slow to say.
   expect(screen.getByText("2 problems.")).toBeInTheDocument();
-  expect(screen.getByRole("link", { name: "View lines" })).toHaveAttribute(
+  expect(screen.getByRole("link")).toHaveAttribute(
     "href",
     "/logs?field=pattern%3Dg&range=7d",
   );
@@ -1333,6 +1333,82 @@ test("a decision on a group moves it as a whole, nothing is read again", async (
   expect(within(row).getByText("Group of 2")).toBeInTheDocument();
   expect(actions(row)).toEqual(["Stop ignoring", "⋯"]);
   notReadAgain();
+});
+
+test("a click on a log line leads to its lines, marking its text does not", async () => {
+  await open(problemList({ new: [problem("a"), problem("b")] }));
+  const link = within(rowOf("a 42")).getByRole("link");
+  const path = () => window.location.pathname + window.location.search;
+  const before = path();
+  const selection = window.getSelection()!;
+  try {
+    selection.selectAllChildren(link);
+    fireEvent.mouseDown(link, { clientX: 10 });
+    fireEvent.mouseUp(link, { clientX: 90 });
+    fireEvent.click(link, { detail: 1, clientX: 90 });
+    expect(path()).toBe(before);
+    // A click on text marked before does.
+    fireEvent.mouseDown(link, { clientX: 90 });
+    fireEvent.mouseUp(link, { clientX: 90 });
+    fireEvent.click(link, { detail: 1, clientX: 90 });
+    expect(path()).toBe("/logs?field=pattern%3Da&range=7d");
+    window.history.replaceState(null, "", before);
+    // A new tab stays the browser's: nothing prevents it before the window.
+    let prevented: boolean | undefined;
+    window.addEventListener(
+      "click",
+      (e) => {
+        prevented = e.defaultPrevented;
+        e.preventDefault();
+      },
+      { once: true },
+    );
+    fireEvent.click(link, { detail: 1, clientX: 10, ctrlKey: true });
+    expect(prevented).toBe(false);
+    // Enter on it still does.
+    fireEvent.click(link, { detail: 0 });
+    expect(path()).toBe("/logs?field=pattern%3Da&range=7d");
+    // Text marked elsewhere is no reason to stay.
+    fireEvent.click(within(rowOf("b 42")).getByRole("link"), {
+      detail: 1,
+      clientX: 90,
+    });
+    expect(path()).toBe("/logs?field=pattern%3Db&range=7d");
+  } finally {
+    selection.removeAllRanges();
+    window.history.replaceState(null, "", before);
+  }
+});
+
+test("a log line is no link while the mouse is pressed on it, for marking it", async () => {
+  await open(problemList({ new: [problem("a")] }));
+  const link = within(rowOf("a 42")).getByRole("link");
+  const href = link.getAttribute("href");
+  for (const end of ["mouseup", "dragend"]) {
+    fireEvent.mouseDown(link);
+    // The press takes the focus from another element.
+    fireEvent.blur(more(rowOf("a 42")));
+    expect(link).not.toHaveAttribute("href");
+    fireEvent(link, new Event(end, { bubbles: true }));
+    expect(link).toHaveAttribute("href", href);
+  }
+  fireEvent.mouseDown(link);
+  fireEvent.blur(window);
+  expect(link).toHaveAttribute("href", href);
+  // A new tab needs it.
+  fireEvent.mouseDown(link, { button: 1 });
+  fireEvent.mouseDown(link, { ctrlKey: true });
+  expect(link).toHaveAttribute("href", href);
+});
+
+test("a blank line still leads to its lines", async () => {
+  const line = `${String.fromCharCode(27)}[0m  `;
+  await open(problemList({ noLevel: [problem("a", { line, template: "" })] }));
+  unfold("Level unknown");
+  expect(screen.getByRole("link", { name: "(blank line)" })).toHaveAttribute(
+    "href",
+    "/logs?field=pattern%3Da&range=7d",
+  );
 });
 
 test("a group without its line shows its template once", async () => {

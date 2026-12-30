@@ -147,3 +147,17 @@ test("plain clicks and the back button move the route; the title follows", () =>
   });
   expect(screen.getByText("overview")).toBeInTheDocument();
 });
+
+test("a link whose onClick prevents the default stays on the page", () => {
+  render(
+    <>
+      <Where />
+      <Link to="/hosts" onClick={(e) => e.preventDefault()}>
+        go
+      </Link>
+    </>,
+  );
+  fireEvent.click(screen.getByRole("link", { name: "go" }));
+  expect(window.location.pathname).toBe("/");
+  expect(screen.getByText("overview")).toBeInTheDocument();
+});

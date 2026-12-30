@@ -150,13 +150,16 @@ type LinkProps = Omit<AnchorHTMLAttributes<HTMLAnchorElement>, "href"> & {
 };
 
 // Link is a real anchor whose plain left clicks navigate inside the app; the
-// others (new tab, new window, download) stay with the browser.
-export function Link({ to, ...rest }: LinkProps) {
+// others (new tab, new window, download) stay with the browser. An onClick that
+// prevents the default keeps the page.
+export function Link({ to, onClick, ...rest }: LinkProps) {
   return (
     <a
       {...rest}
       href={to}
       onClick={(e) => {
+        onClick?.(e);
+        if (e.defaultPrevented) return;
         if (e.button !== 0 || e.metaKey || e.ctrlKey || e.shiftKey || e.altKey)
           return;
         e.preventDefault();
