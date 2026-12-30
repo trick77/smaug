@@ -96,7 +96,7 @@ function textWhilePressed(e: MouseEvent<HTMLAnchorElement>) {
   ends.forEach((end) => window.addEventListener(end, restore, true));
 }
 
-// LinesLink leads from what a problem logs to its lines.
+// LinesLink is the cell that says what a problem is, and leads to its lines.
 function LinesLink({
   of: { id },
   children,
@@ -149,25 +149,23 @@ function Message({ of: p }: { of: Problem }) {
   );
   return (
     <>
-      <LinesLink of={p}>
-        <span className="pb-msg">
-          {parts ? (
-            parts.map(({ text, kind }, i) =>
-              kind === "text" ? (
-                text
-              ) : (
-                <span key={i} className={`ln-${kind}`}>
-                  {text}
-                </span>
-              ),
-            )
-          ) : p.template.trim() ? (
-            <Template text={p.template} />
-          ) : (
-            "(blank line)"
-          )}
-        </span>
-      </LinesLink>
+      <p className="pb-msg">
+        {parts ? (
+          parts.map(({ text, kind }, i) =>
+            kind === "text" ? (
+              text
+            ) : (
+              <span key={i} className={`ln-${kind}`}>
+                {text}
+              </span>
+            ),
+          )
+        ) : p.template.trim() ? (
+          <Template text={p.template} />
+        ) : (
+          "(blank line)"
+        )}
+      </p>
       {p.group && line && (
         <p className="pb-tpl">
           <Template text={p.template} />
@@ -688,7 +686,7 @@ function Item(props: ItemProps) {
   return (
     <li ref={item} className={`pb ${className}`}>
       <div className="pb-line">
-        <div className="pb-what">
+        <LinesLink of={p}>
           <div className="pb-who">
             <b>{p.app}</b>
             <Hosts names={p.hosts} />
@@ -697,7 +695,7 @@ function Item(props: ItemProps) {
           </div>
           <Message of={p} />
           <Facts problem={p} uncounted={list.uncounted} />
-        </div>
+        </LinesLink>
         {hits}
         {actions}
       </div>
@@ -714,13 +712,13 @@ function Entry({ hosts, ...props }: ItemProps & { hosts: string[] }) {
   return (
     <li ref={item} className={`en ${className}`}>
       <span className="sr-only">{levelText(p)}</span>
-      <div className="en-main">
+      <LinesLink of={p}>
         <Message of={p} />
         <Facts problem={p} uncounted={list.uncounted}>
           <Tags of={p} />
           {hostsOf([p]).join() !== hosts.join() && <Hosts names={p.hosts} />}
         </Facts>
-      </div>
+      </LinesLink>
       <div className="en-side">
         {hits}
         {actions}
@@ -801,38 +799,38 @@ function Block({
 function GroupEntry(props: RowProps) {
   const { problem: p, list } = props;
   const { save, busy, failed } = useSave(props);
-  const rule = (
-    <span className="gr-rule">
-      <Template text={p.template} />
-    </span>
+  const what = (
+    <>
+      <div className="pb-who">
+        <b>{p.app}</b>
+        <Level of={p} />
+        <span className={p.state === "new" ? "tag tag-new" : "tag"}>
+          {p.state}
+        </span>
+      </div>
+      <p className="gr-rule">
+        <Template text={p.template} />
+      </p>
+      <p className="pb-facts">
+        {problemsText(p.members)}.
+        {p.lastSeen ? (
+          <>
+            {" "}
+            Last line <RelTime at={p.lastSeen} />.
+          </>
+        ) : (
+          !list.incomplete && " No line in the last 7 days."
+        )}
+      </p>
+    </>
   );
   return (
     <li className={`gr ${toneClass(p)}${props.gone ? " gone" : ""}`}>
-      <div>
-        <div className="pb-who">
-          <b>{p.app}</b>
-          <Level of={p} />
-          <span className={p.state === "new" ? "tag tag-new" : "tag"}>
-            {p.state}
-          </span>
-        </div>
-        {p.lastSeen || list.incomplete ? (
-          <LinesLink of={p}>{rule}</LinesLink>
-        ) : (
-          rule
-        )}
-        <p className="pb-facts">
-          {problemsText(p.members)}.
-          {p.lastSeen ? (
-            <>
-              {" "}
-              Last line <RelTime at={p.lastSeen} />.
-            </>
-          ) : (
-            !list.incomplete && " No line in the last 7 days."
-          )}
-        </p>
-      </div>
+      {p.lastSeen || list.incomplete ? (
+        <LinesLink of={p}>{what}</LinesLink>
+      ) : (
+        <div>{what}</div>
+      )}
       <div className="pb-do">
         <button
           type="button"
