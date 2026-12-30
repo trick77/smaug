@@ -1666,17 +1666,23 @@ body {
     color: #e58a68;
     font-size: 12px;
   }
-  /* What a problem logs leads to its lines. */
+  /* The cell that leads to a problem's lines. */
   .pb-lines {
     display: block;
-    text-decoration-color: var(--color-line);
+    min-width: 0;
+    border-radius: 2px;
+    text-decoration: none;
   }
-  /* As high as a finger needs, in the place of a line. */
-  @media (pointer: coarse) {
-    .pb-lines {
-      margin: -12px 0;
-      padding: 12px 0;
+  /* A touch would leave the hover behind. */
+  @media (hover: hover) {
+    .pb-lines:hover {
+      background: var(--color-raised);
+      box-shadow: 0 0 0 6px var(--color-raised);
     }
+  }
+  .pb-lines:active {
+    background: var(--color-raised);
+    box-shadow: 0 0 0 6px var(--color-raised);
   }
   /* A stack trace shows its beginning. */
   .pb-msg {
@@ -1824,7 +1830,6 @@ body {
     grid-column: 1 / -1;
   }
   .gr-rule {
-    display: block;
     margin: 4px 0 2px;
     color: var(--color-text);
     font: 13px/1.5 var(--font-mono);

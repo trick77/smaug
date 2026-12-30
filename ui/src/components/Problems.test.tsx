@@ -159,10 +159,9 @@ test("a problem says what, where, how long and what to do", async () => {
     "For 3 h, 1,412 times in the last 24 h, increasing. Last 2 min ago.",
   );
   expect(actions(row)).toEqual(["Known", "Done", "Ignore", "⋯"]);
-  expect(within(row).getByRole("link", { name: "dial 42" })).toHaveAttribute(
-    "href",
-    "/logs?field=pattern%3Ddial&range=7d",
-  );
+  expect(
+    within(row).getByRole("link", { name: /^dial 42 ?For 3 h, 1,412 times/ }),
+  ).toHaveAttribute("href", "/logs?field=pattern%3Ddial&range=7d");
   // Without a line its template, and it is back.
   const back = screen.getByText("Back after 2 days").closest("li")!;
   expect(back).toHaveTextContent("probe <*>");
@@ -1189,7 +1188,7 @@ test("the list of all groups holds a done one too, Ungroup ends it", async () =>
   );
   expect(within(entry).getByText("done")).toHaveClass("tag");
   expect(
-    within(entry).getByRole("link", { name: "login of <*> failed" }),
+    within(entry).getByRole("link", { name: /login of <\*> failed/ }),
   ).toHaveAttribute("href", "/logs?field=pattern%3Dg&range=7d");
 
   expect(optionsOf("App")).toEqual(["All apps", "flow", "netra"]);
@@ -1368,6 +1367,11 @@ test("a click on a log line leads to its lines, marking its text does not", asyn
     // Enter on it still does.
     fireEvent.click(link, { detail: 0 });
     expect(path()).toBe("/logs?field=pattern%3Da&range=7d");
+    // All of the cell leads there, the buttons beside it do not.
+    window.history.replaceState(null, "", before);
+    fireEvent.click(rowOf("a 42").querySelector(".pb-facts")!);
+    expect(path()).toBe("/logs?field=pattern%3Da&range=7d");
+    expect(link).not.toContainElement(more(rowOf("a 42")));
     // Text marked elsewhere is no reason to stay.
     fireEvent.click(within(rowOf("b 42")).getByRole("link"), {
       detail: 1,
@@ -1405,7 +1409,7 @@ test("a blank line still leads to its lines", async () => {
   const line = `${String.fromCharCode(27)}[0m  `;
   await open(problemList({ noLevel: [problem("a", { line, template: "" })] }));
   unfold("Level unknown");
-  expect(screen.getByRole("link", { name: "(blank line)" })).toHaveAttribute(
+  expect(screen.getByRole("link", { name: /\(blank line\)/ })).toHaveAttribute(
     "href",
     "/logs?field=pattern%3Da&range=7d",
   );
