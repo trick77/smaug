@@ -405,7 +405,13 @@ function FilterBar({
             className={draft.text ? "ctl on" : "ctl"}
             placeholder="Search whole words"
             value={draft.text}
-            onChange={(e) => setDraft({ q: filters.q, text: e.target.value })}
+            onChange={(e) => {
+              const text = e.target.value;
+              setDraft({ q: filters.q, text });
+              // Emptied, by its × or by key, it searches at once: nobody presses
+              // Enter in an empty field.
+              if (!text && filters.q) set({ q: "" });
+            }}
           />
         </label>
         <Select

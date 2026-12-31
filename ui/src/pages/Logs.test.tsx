@@ -436,6 +436,29 @@ test("selects apply at once, the search on Enter; back returns", async () => {
   await waitFor(() => expect(button("Refresh")).toBeEnabled());
 });
 
+test("emptying the field searches without the words at once", async () => {
+  open("/?q=timeout&level=error");
+  await screen.findByText("No lines match");
+  const box = screen.getByRole("searchbox", { name: "Search" });
+  const type = (value: string) => fireEvent.change(box, { target: { value } });
+  const calls = logs.mock.calls.length;
+  type("t");
+  expect(url().get("q")).toBe("timeout");
+  expect(logs).toHaveBeenCalledTimes(calls);
+  type("");
+  expect(box).toHaveValue("");
+  expect(url().has("q")).toBe(false);
+  expect(logs).toHaveBeenCalledTimes(calls + 1);
+  expect(lastQuery()).toMatchObject({ q: "", level: "error" });
+
+  // Words never searched for: the list is without them already.
+  type("time");
+  type("");
+  expect(box).toHaveValue("");
+  expect(logs).toHaveBeenCalledTimes(calls + 1);
+  await waitFor(() => expect(button("Refresh")).toBeEnabled());
+});
+
 test("the Stream select offers the host's journal", async () => {
   open();
   await screen.findByText("No lines match");
