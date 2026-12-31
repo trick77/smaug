@@ -452,7 +452,9 @@ function FilterBar({
           options={named(streams, filters.stream)}
           onChange={(stream) => set({ stream })}
         />
-        {/* Not a submit button: disabled, it would also block Enter. */}
+        {/* For Enter: a form with several text fields is not sent without a
+            submit button. Not Refresh: disabled, it would block Enter. */}
+        <button type="submit" hidden />
         <IconButton
           icon="refresh"
           label="Refresh"
