@@ -120,6 +120,14 @@ const select = (name: string) => screen.getByRole("combobox", { name });
 const facetsIn = () =>
   waitFor(() => expect(optionsOf("App").length).toBeGreaterThan(1));
 const button = (name: string) => screen.getByRole("button", { name });
+// enter does what a browser does on Enter in a form with several text fields: it
+// clicks the submit button, and does nothing without one or with a disabled one.
+// fireEvent.submit would pass either way.
+const enter = (box: HTMLElement) => {
+  const send = box.closest("form")!.querySelector('[type="submit"]');
+  expect(send).toBeEnabled();
+  fireEvent.click(send!);
+};
 const url = () => new URLSearchParams(window.location.search);
 const lastQuery = () => logs.mock.lastCall![0];
 
@@ -369,7 +377,7 @@ test("unknown values in the URL fall back to the defaults", async () => {
   expect(screen.queryByRole("group", { name: "Active filters" })).toBeNull();
 });
 
-test("selects apply at once, the search on submit; back returns", async () => {
+test("selects apply at once, the search on Enter; back returns", async () => {
   open();
   await screen.findByText("No lines match");
   const entries = window.history.length;
@@ -400,14 +408,16 @@ test("selects apply at once, the search on submit; back returns", async () => {
   const box = screen.getByRole("searchbox", { name: "Search" });
   fireEvent.change(box, { target: { value: " timeout " } });
   expect(logs).toHaveBeenCalledTimes(calls);
-  fireEvent.submit(box);
+  enter(box);
   expect(url().get("q")).toBe("timeout");
   expect(box).toHaveValue("timeout");
   expect(logs).toHaveBeenCalledTimes(calls + 1);
   expect(lastQuery().q).toBe("timeout");
-  // The same search again is a refresh, not another history entry.
+  // The same search again is a refresh, not another history entry. Enter works
+  // while a search runs, too.
   const now = window.history.length;
-  fireEvent.submit(box);
+  expect(button("Refresh")).toBeDisabled();
+  enter(box);
   expect(logs).toHaveBeenCalledTimes(calls + 2);
   expect(window.history.length).toBe(now);
   await waitFor(() => expect(button("Refresh")).toBeEnabled());
